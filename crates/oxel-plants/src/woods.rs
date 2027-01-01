@@ -285,6 +285,22 @@ pub struct SawTarget {
     pub radius: f64,
     pub dbh: f64,
 }
+/// Where the bits come down: on the ground or on water.
+struct Land<'a>(&'a Domain);
+impl Under for Land<'_> {
+    fn height(&self, at: Location) -> f64 {
+        let [height, water] = self.0.surface(at);
+        height + water.max(0.)
+    }
+    fn normal(&self, at: Location) -> DVec3 {
+        let s = self.0.sample(at);
+        if s.water > 0.02 {
+            DVec3::Y
+        } else {
+            DVec3::from_array(s.normal)
+        }
+    }
+}
 
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
@@ -500,17 +516,7 @@ impl Woods {
         let wind = DVec3::from_array(air.at(self.bits.origin, 2., now).wind);
         let gravity = pulls(world, self.bits.origin);
         self.bits
-            .step(dt, wind, blasts, gravity, &self.flies, |at| {
-                let s = world.sample(at);
-                Under {
-                    height: s.height + s.water.max(0.),
-                    normal: if s.water > 0.02 {
-                        DVec3::Y
-                    } else {
-                        DVec3::from_array(s.normal)
-                    },
-                }
-            });
+            .step(dt, wind, blasts, gravity, &self.flies, &Land(world));
         // One that no frame shows any more.
         let mut free = self.flown.iter_mut().filter(|f| Arc::strong_count(f) == 1);
         let mut other = Arc::default();

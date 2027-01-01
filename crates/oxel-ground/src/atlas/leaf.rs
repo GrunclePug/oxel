@@ -1452,6 +1452,54 @@ mod tests {
         }
     }
 
+    /// Somebody who looks along a line asks for nothing but heights. They are those of a whole
+    /// look to the last bit: on large cells and finer ones, on tracks that are there or were
+    /// put away, in water, and where no tile is.
+    #[test]
+    fn a_height_alone_is_that_of_a_whole_look() {
+        let wet = |[x, z]: [f64; 2]| Column {
+            water_level: Some(0.05),
+            ..rolling(0.5)([x, z])
+        };
+        let mut w = Domain::new_empty(wet);
+        for i in 0..40 {
+            press(&mut w, Location::new(0.03 * i as f64, 0., 0.4), 4000.);
+        }
+        let blends = || super::super::BLENDS.with(|n| n.get());
+        let mut kinds = [0; 3];
+        for away in [false, true] {
+            let map = &mut w.bed.map;
+            if away {
+                assert!(!map.leaves.is_empty());
+                while !map.leaves.is_empty() {
+                    map.retire_leaf(0);
+                }
+                assert!(!map.reliefs.is_empty());
+            }
+            for n in 0..6000 {
+                let [x, z] = [n % 100, n / 100].map(|v| 0.037 * f64::from(v) - 0.9);
+                let mut at = Location::new(x, 1., z);
+                if n % 7 == 0 {
+                    (at.local[0], at.local[2]) = (0.5 * CELL, 0.5 * CELL);
+                }
+                if n % 11 == 0 {
+                    at = at.translated([300., 0., -200.]);
+                }
+                let s = map.look(at);
+                let before = blends();
+                let [height, water] = map.surface(at);
+                let centre = at.local[0] == 0.5 * CELL && at.local[2] == 0.5 * CELL;
+                assert!(blends() == before || centre, "{at:?} mixed it all");
+                assert_eq!(height.to_bits(), s.height.to_bits(), "{at:?}");
+                assert_eq!(water.to_bits(), s.water.to_bits(), "{at:?}");
+                kinds[0] += usize::from(s.water > 0.);
+                kinds[1] += usize::from(map.finest(at, |_, _, _, _| ()).is_some());
+                kinds[2] += usize::from(!map.ids.contains_key(&super::super::tile(at.cell)));
+            }
+        }
+        assert!(kinds.iter().all(|&n| n > 100), "{kinds:?}");
+    }
+
     /// Somebody who asks for one place beside an old track needs four finer cells at
     /// most, and the same numbers as if the whole leaf were unfolded.
     #[test]

@@ -1114,6 +1114,11 @@ impl Patch {
 #[cfg(test)]
 pub(crate) static TELL_ALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// How often all that a picture knows of a place was mixed on this thread.
+    pub(crate) static BLENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 #[inline]
 fn tells_all() -> bool {
     #[cfg(test)]
@@ -2802,7 +2807,11 @@ impl Atlas {
     }
     /// The same with the finer cells, where there are any and a picture has them.
     pub fn look(&self, p: Location) -> TerrainSample {
-        let finest = if self.shaped(p) { None } else { self.finest(p) };
+        let finest = if self.shaped(p) {
+            None
+        } else {
+            self.finest(p, |v, rise, at, pitch| Self::blend(p, v, rise, at, pitch))
+        };
         let known = Look {
             originals: None,
             map: self,
@@ -2814,8 +2823,36 @@ impl Atlas {
             ..finest.unwrap_or_else(|| self.sample(p))
         }
     }
-    /// The ground between four finer cells. None where no cell around is finer.
-    fn finest(&self, p: Location) -> Option<TerrainSample> {
+    /// The height of [`Self::look`] with how deep the water is, both to the last bit. All the
+    /// rest takes several times as long, and who looks along a line does not need it.
+    pub fn surface(&self, p: Location) -> [f64; 2] {
+        let level = |v: [&GroundCell; 4], rise, [x, z]: [f64; 2], pitch| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let mut height = 0.;
+            for (s, w) in v.into_iter().zip(weights) {
+                height += s.env.water.bed * w;
+            }
+            let (water, _) = level_between(&Self::corners(v, rise), weights, pitch);
+            [height, water]
+        };
+        if !self.shaped(p)
+            && let Some(found) = self.finest(p, level)
+        {
+            return found;
+        }
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return [s.height, s.water];
+        }
+        self.between_cells(p, |v, at| level(v, [0.; 4], at, CELL))
+    }
+    /// What `blend` makes of four finer cells, by how much each was lifted, the place between
+    /// them and their pitch. None where no cell around is finer.
+    fn finest<T>(
+        &self,
+        p: Location,
+        blend: impl FnOnce([&GroundCell; 4], [f64; 4], [f64; 2], f64) -> T,
+    ) -> Option<T> {
         if self.leaves.is_empty() && self.reliefs.is_empty() {
             return None;
         }
@@ -2866,13 +2903,7 @@ impl Atlas {
                     .centre(k)
                     .translated([-pitch * 0.5, 0., -pitch * 0.5]),
             );
-        Some(Self::blend(
-            p,
-            v.each_ref(),
-            rise,
-            [x / pitch, z / pitch],
-            pitch,
-        ))
+        Some(blend(v.each_ref(), rise, [x / pitch, z / pitch], pitch))
     }
     /// `rise` is by how much the ground of a cell was lifted to go on beside a leaf. Its
     /// water stays where it is.
@@ -2894,6 +2925,8 @@ impl Atlas {
         [x, z]: [f64; 2],
         pitch: f64,
     ) -> TerrainSample {
+        #[cfg(test)]
+        BLENDS.with(|n| n.set(n.get() + 1));
         let mut q = TerrainSample {
             phase: p.phase(),
             ..Default::default()

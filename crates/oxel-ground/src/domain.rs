@@ -699,6 +699,11 @@ impl Domain {
     pub fn sample(&self, p: Location) -> TerrainSample {
         self.bed.map.look(p)
     }
+    /// Height of the ground and depth of the water on it, the same as in [`Self::sample`] to
+    /// the last bit and several times cheaper.
+    pub fn surface(&self, p: Location) -> [f64; 2] {
+        self.bed.map.surface(p)
+    }
     /// One base-resolution physics cell, including dormant or generated ground.
     pub fn physics_cell(&self, cell: [i128; 2]) -> crate::GroundCell {
         self.bed.map.full(cell)

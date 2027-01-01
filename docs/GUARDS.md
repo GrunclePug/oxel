@@ -999,3 +999,5 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | oxel-lab | `a_survey_reads_new_patches_at_once_and_the_others_in_turn` | Ears that travel at 12 m/s at 30, 60 and 144 Hz. A patch of water or grass is read when it comes into reach and four times a second after that, under two thirds of all reads before. |
 | oxel-ground | `two_readers_of_a_finished_step_run_at_the_same_time` | Each of two readers waits for the other, a hundred times. |
 | oxel-lab | `the_ears_hear_the_same_beside_the_picture_of_the_ground` | A worker takes the picture of the ground while the ears listen. The pickup drives off for two seconds, and every sample is the same as when the ears listen alone. |
+| oxel-ground | `a_height_alone_is_that_of_a_whole_look` | 12,000 places on large cells, tracks, old tracks, in water and on generated ground. The height and the water alone are those of a whole look to the last bit, and nothing else gets mixed. |
+| oxel-plants | `they_ask_which_way_is_up_where_they_land` | Six kinds of bits fall at 30, 60 and 144 Hz. In the air they ask for the height of the ground alone, and for its slope once for each landing. |
