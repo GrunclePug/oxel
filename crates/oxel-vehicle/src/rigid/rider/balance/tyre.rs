@@ -231,7 +231,7 @@ impl Vehicle {
     /// the gear change. If that much drive would cost more than one
     /// tolerable yaw error, carry this gear through the bend. Always
     /// let it change up before the engine runs out of revs.
-    pub(in crate::rigid::rider) fn on_shoulder(&self, r: &Rider) -> bool {
+    pub(in crate::rigid::rider) fn keeps_gear(&self, r: &Rider) -> bool {
         let gears = &self.build.gears;
         let motor = &self.power.drive;
         let gear = motor.gear;
@@ -262,8 +262,16 @@ impl Vehicle {
             .max(0.)
             .sqrt();
         let lost = (rear.lateral_force.abs() - left).max(0.);
-        let b = self.local_com()[2] - rear.local_position()[2];
-        let a = self.wheels[0].local_position()[2] - self.local_com()[2];
+        let com = self.local_com();
+        let [_, y, b] = sub(com, rear.local_position());
+        let a = self.wheels[0].local_position()[2] - com[2];
+        // On the approach to a lip the clutch impulse can lift the
+        // front before the ramp does. Nf L = W b − X h. Keep this
+        // gear through the climb if the tread could take that pull.
+        let look = r.ways.ledge.sees * dot(self.velocity, self.forward());
+        if tyre.grip * (y + radius) >= b && s.ahead.climbing(look, a + b) {
+            return true;
+        }
         let yaw = self.build.body.inertia[1] + self.wheels[0].mass() * a * a + rear.mass() * b * b;
         lost * gears.takes * b > yaw * r.ways.bars.turns
     }

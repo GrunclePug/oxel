@@ -327,11 +327,11 @@ impl Vehicle {
         input
     }
 
-    /// Keep the gear while the machine pitches, in the air and
-    /// where an upshift would break the rear tyre loose in a bend.
+    /// Hold the gear through rough ground, in flight and where an
+    /// upshift would break the rear tyre loose in a bend.
     pub(super) fn shaken(&self, rider: &Rider) -> bool {
         let pitches = dot(self.angular_velocity, rotate(self.orientation, X)).abs();
-        pitches > rider.ways.hand.shakes || !self.wheels[1].grounded || self.on_shoulder(rider)
+        pitches > rider.ways.hand.shakes || !self.wheels[1].grounded || self.keeps_gear(rider)
     }
 
     /// Torque the rear tyre can spare for spinning a slower crank.
