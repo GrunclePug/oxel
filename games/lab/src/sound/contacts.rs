@@ -52,7 +52,6 @@ pub(super) struct Contacts {
     nozzles: [Option<DVec3>; 3],
     debris: Option<Diagnostics>,
     pub brush: Option<(Location, Brush)>,
-    pub saw: Option<(Location, f64)>,
     stroke: Option<(Tool, f64)>,
     cracks: [Option<Slot>; 16],
 }
@@ -358,9 +357,6 @@ impl Contacts {
                     );
                 }
             }
-        }
-        if let Some((at, diameter)) = self.saw.take() {
-            self.events.push(path(at, false), Blow::saw(diameter));
         }
         let last = self.stroke.take();
         if let Some((at, brush)) = self.brush.take() {

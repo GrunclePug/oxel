@@ -32,32 +32,12 @@ params! {
         pub shovel_dip: f64 = 0.06, "shovel bite depth" [0.02..=0.2, unit::CENTIMETRE, 0.01];
         /// Shovelful strength multiplier while the blade bites the ground.
         pub shovel_rate: f64 = 2.5, "shovel bite rate" [0.5..=6.0, "", 0.1];
-        /// How long a chainsaw cut takes to sweep through a stem.
-        pub saw_cycle: f64 = 0.85, "chainsaw cut" [0.25..=3.0, "s", 0.05];
-        /// How long the chainsaw stays raised after finishing a cut.
-        pub saw_linger: f64 = 1.6, "chainsaw hold" [0.4..=4.0, "s", 0.1];
-        /// Comfortable standoff from the near bark when sawing a trunk.
-        pub saw_standoff: f64 = 0.72, "saw bark standoff" [0.45..=1.0, "m", 0.02];
-        /// Base duration of a chainsaw cut before diameter scaling.
-        pub saw_cut_base: f64 = 0.45, "saw cut base time" [0.1..=2.0, "s", 0.05];
-        /// Extra cut time per metre of trunk diameter.
-        pub saw_cut_per_m: f64 = 3.5, "saw cut time per metre" [0.5..=10.0, "s/m", 0.2];
-        /// Contact tolerance around the trunk bark for the guide bar.
-        pub saw_pad: f64 = 0.03, "saw bar contact margin" [0.005..=0.1, "m", 0.005];
         /// Walk-up deceleration distance while stepping to a tree trunk.
         pub saw_pace_span: f64 = 0.35, "saw step brake span" [0.1..=1.0, "m", 0.05];
         /// Maximum walk-up speed share when approaching a tree to saw.
         pub saw_pace_max: f64 = 0.65, "saw approach pace" [0.2..=1.0, "", 0.05];
-        /// Distance tolerance around the bark standoff before starting the cut.
-        pub saw_near_band: f64 = 0.12, "saw start standoff band" [0.04..=0.3, "m", 0.02];
-        /// Facing tolerance before starting the chainsaw cut.
-        pub saw_yaw_tol: f64 = 0.25, "saw facing tolerance" [0.05..=0.6, "rad", 0.02];
-        /// Extra distance beyond standoff that cancels an active cut without severing.
-        pub saw_abort_far: f64 = 0.45, "saw abort distance" [0.2..=1.0, "m", 0.05];
-        /// Vertical tolerance between guide bar height and target cut spot.
-        pub saw_vert_band: f64 = 0.4, "saw vertical contact band" [0.1..=0.8, "m", 0.05];
-        /// Lowest height above ground for a sawn stump.
-        pub saw_min_height: f64 = 0.15, "minimum stump height" [0.05..=0.5, "m", 0.02];
+        /// Upper bound on the sawyer's hand speed placing or withdrawing the saw.
+        pub saw_speed: f64 = 1.2, "saw hand speed" [0.5..=2.0, "m/s", 0.05];
         /// How long it takes to raise a tool into the hands or put it away.
         pub draw_time: f64 = 0.22, "tool draw time" [0.05..=1.0, "s", 0.02];
         /// Downward drop when visibly putting a tool away beside the hip.
@@ -189,7 +169,7 @@ params! {
 }
 
 params! {
-    /// Physical handle offsets and cut sweep of the forestry chainsaw.
+    /// Physical handle offsets and carry posture of the forestry chainsaw.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct SawRig {
         /// Front wrap handle lateral offset.
@@ -202,8 +182,6 @@ params! {
         pub rear_y: f64 = 0.03, "rear y" [-0.05..=0.1, "m", 0.01];
         /// Rear throttle grip offset behind housing.
         pub rear_z: f64 = -0.16, "rear z" [-0.3..=-0.05, "m", 0.01];
-        /// Guide bar tip forward reach.
-        pub tip_z: f64 = 0.42, "bar reach" [0.25..=0.7, "m", 0.02];
         /// Carry lateral offset from hips.
         pub carry_x: f64 = -0.14, "carry x" [-0.4..=0.4, "m", 0.02];
         /// Carry vertical offset from hips.
@@ -218,58 +196,6 @@ params! {
         pub carry_rz: f64 = 0.08, "carry roll" [-0.5..=0.5, "rad", 0.02];
         /// Chainsaw wet mass.
         pub mass: f64 = 5.6, "chainsaw mass" [2.0..=10.0, "kg", 0.2];
-        /// Fallback cut target vertical offset.
-        pub fallback_y: f64 = -0.15, "fallback y" [-0.6..=0.4, "m", 0.05];
-        /// Fallback cut target forward distance.
-        pub fallback_z: f64 = 0.85, "fallback z" [0.4..=1.2, "m", 0.05];
-        /// Vertical cut clamp minimum.
-        pub min_y: f64 = -0.65, "min cut y" [-0.9..=0.0, "m", 0.05];
-        /// Vertical cut clamp maximum.
-        pub max_y: f64 = 0.45, "max cut y" [0.0..=0.8, "m", 0.05];
-        /// Bar length subtracted when aiming the motor housing.
-        pub bar_back: f64 = 0.28, "bar setback" [0.15..=0.6, "m", 0.02];
-        /// Nearest motor housing distance during cut.
-        pub min_z: f64 = 0.28, "min cut z" [0.15..=0.5, "m", 0.02];
-        /// Farthest motor housing distance during cut.
-        pub max_z: f64 = 0.72, "max cut z" [0.4..=0.9, "m", 0.02];
-        /// Sideways cut clamp.
-        pub max_x: f64 = 0.45, "max cut x" [0.2..=0.7, "m", 0.05];
-        /// Two-stroke engine vibration amplitude at the bar.
-        pub buzz_amp: f64 = 0.004, "buzz amplitude" [0.0..=0.02, "m", 0.001];
-        /// Engine buzz frequency.
-        pub buzz_hz: f64 = 38., "buzz frequency" [10.0..=80.0, "Hz", 1.];
-        /// Ready-pose offsets and angles.
-        pub ready_x: f64 = -0.14, "ready x" [-0.3..=0.1, "m", 0.02];
-        /// Ready-pose height offset.
-        pub ready_y: f64 = 0.08, "ready y" [-0.1..=0.2, "m", 0.02];
-        /// Ready-pose pullback.
-        pub ready_z: f64 = -0.12, "ready z" [-0.3..=0.0, "m", 0.02];
-        /// Ready pitch.
-        pub ready_rx: f64 = 0.05, "ready pitch" [-0.4..=0.4, "rad", 0.01];
-        /// Ready yaw.
-        pub ready_ry: f64 = 0.22, "ready yaw" [-0.6..=0.6, "rad", 0.02];
-        /// Ready roll.
-        pub ready_rz: f64 = -0.08, "ready roll" [-0.4..=0.4, "rad", 0.02];
-        /// Through-cut lateral sweep.
-        pub through_x: f64 = 0.12, "through x" [0.0..=0.3, "m", 0.02];
-        /// Through-cut pitch.
-        pub through_rx: f64 = 0.02, "through pitch" [-0.4..=0.4, "rad", 0.01];
-        /// Through-cut yaw.
-        pub through_ry: f64 = -0.20, "through yaw" [-0.6..=0.6, "rad", 0.02];
-        /// Through-cut roll.
-        pub through_rz: f64 = 0.04, "through roll" [-0.4..=0.4, "rad", 0.01];
-        /// Phase where cut engagement begins.
-        pub p_engage: f64 = 0.2, "engage phase" [0.05..=0.4, "", 0.05];
-        /// Phase where stem severs.
-        pub p_sever: f64 = 0.72, "sever phase" [0.5..=0.9, "", 0.02];
-        /// Phase where saw withdraws.
-        pub p_exit: f64 = 0.82, "exit phase" [0.6..=0.95, "", 0.02];
-        /// Extra bar feed past the far bark at cut completion (fraction of bar setback).
-        pub cut_feed: f64 = 0.4, "cut through feed" [0.1..=0.8, "", 0.05];
-        /// Lateral kerf sweep share during a bark-contact cut.
-        pub cut_sweep: f64 = 0.35, "cut sweep share" [0.0..=1.0, "", 0.05];
-        /// Yaw sweep share during a bark-contact cut.
-        pub cut_yaw: f64 = 0.4, "cut yaw share" [0.0..=1.0, "", 0.05];
     }
 }
 
@@ -389,8 +315,8 @@ params! {
         wrap_l: f64 = 0.11, "wrap left x" [0.06..=0.16, "m", 0.005];
         /// Chainsaw wrap handle right rail x.
         wrap_r: f64 = -0.07, "wrap right x" [-0.14..=-0.03, "m", 0.005];
-        /// Chainsaw guide bar lateral offset.
-        bar_x: f64 = -0.04, "bar lateral offset" [-0.08..=0.0, "m", 0.005];
+        /// Place the bar on the clutch side just inside the cover, leaving room for the throttle hand on a bank.
+        bar_x: f64 = -0.075, "bar lateral offset" [-0.08..=0.0, "m", 0.005];
         /// Chainsaw guide bar centre z.
         bar_cz: f64 = 0.34, "bar centre z" [0.2..=0.5, "m", 0.01];
         /// Chainsaw guide bar half-length.
@@ -398,9 +324,9 @@ params! {
         /// Chainsaw guide bar half-height.
         bar_hh: f64 = 0.038, "bar half height" [0.02..=0.06, "m", 0.002];
         /// Chainsaw guide bar half-thickness.
-        bar_ht: f64 = 0.004, "bar half thickness" [0.002..=0.01, "m", 0.001];
+        bar_ht: f64 = 0.003, "bar half thickness" [0.002..=0.01, "m", 0.001];
         /// Chainsaw chain rail half-thickness.
-        chain_ht: f64 = 0.006, "chain half thickness" [0.003..=0.012, "m", 0.001];
+        chain_ht: f64 = 0.0045, "chain half thickness" [0.003..=0.012, "m", 0.001];
         /// Hook clevis half-width.
         clevis_hx: f64 = 0.018, "clevis half width" [0.01..=0.04, "m", 0.002];
         /// Hook clevis half-height.
@@ -444,6 +370,7 @@ impl SawRig {
 pub enum ToolKind {
     Shovel,
     Chainsaw,
+    FellingLever,
     Hook,
     Rope,
     Custom(u32),
@@ -454,7 +381,7 @@ pub enum ToolKind {
 pub enum ActionStyle {
     /// Four-phase dig cycle: wind-up, thrust and bite, scoop, toss.
     Dig,
-    /// Two-handed brace and sweep across a cut target.
+    /// Two-handed placement on a cut, with either a saw or a lever.
     Saw,
     /// Carried taut in both hands toward an anchor or load.
     Carry,
@@ -518,6 +445,39 @@ impl ToolSpec {
     /// before the next step of the arm solver picks up the new targets.
     pub fn grip_gap(&self, who: &Person, target: Placed) -> f64 {
         who.shown().handle_gap(self.hands(target))
+    }
+
+    /// While changing level, the housing can move only as far as the
+    /// shorter reach of the two arms. In the frame of the housing, each
+    /// shoulder bounds a ball of feasible translations of the whole saw.
+    fn hold(&self, who: &Person, pose: Placed, guiding: bool) -> Vec3 {
+        use crate::skeleton::{Joint, PERSON};
+        let body = who.shown().pose();
+        let [u, f, h] = [Joint::UpperArmL, Joint::ForearmL, Joint::HandL]
+            .map(|j| PERSON.fitted(j as usize, who.stature.scale()));
+        // While walking or straightening up, leave room for the shoulders
+        // to swing on the next step before the saw is placed again.
+        let reach = (norm(sub(f, u)) + norm(sub(h, f))) * if guiding { 0.98 } else { 0.80 };
+        let handles = self.hands(Placed {
+            at: [0.; 3],
+            ..pose
+        });
+        let shoulders = [Joint::UpperArmL, Joint::UpperArmR];
+        let mut at = pose.at;
+        for _ in 0..3 {
+            for (handle, joint) in handles.into_iter().zip(shoulders) {
+                let Some(t) = handle else {
+                    continue;
+                };
+                let centre = sub(body.joints[joint as usize].at, t.wrist(who.reach, t.along));
+                let out = sub(at, centre);
+                let span = norm(out);
+                if span > reach {
+                    at = add(centre, scale(out, reach / span));
+                }
+            }
+        }
+        at
     }
 
     /// Squat and bow until *both* wrists are within reach. The shoulders
@@ -622,10 +582,30 @@ impl ToolSpec {
                     curl: 1.,
                 }),
             ],
-            tip: [0., r.rear_y, r.tip_z],
+            tip: r.bar()[1],
             carry_at: [r.carry_x, r.carry_y, r.carry_z],
             carry_euler: [r.carry_rx, r.carry_ry, r.carry_rz],
             mass: r.mass,
+        }
+    }
+
+    /// Cross handle of a felling lever or a mechanical wedge.
+    pub fn felling_lever() -> Self {
+        Self {
+            kind: ToolKind::FellingLever,
+            style: ActionStyle::Saw,
+            grips: [1., -1.].map(|side| {
+                Some(HandleGrip {
+                    at: [side * 0.10, 0.12, -0.12],
+                    palm: [0., -1., 0.],
+                    thumb: [-side, 0., 0.],
+                    curl: 1.,
+                })
+            }),
+            tip: [0., 0., 0.26],
+            carry_at: [-0.12, -0.1, 0.42],
+            carry_euler: [0.; 3],
+            mass: 3.2,
         }
     }
 
@@ -695,7 +675,7 @@ pub struct Bite {
     pub bite_dt: f64,
     /// True once hands have closed enough to show the tool without floating.
     pub visible: bool,
-    /// True on the single tick a discrete cut (such as sawing a trunk) completes.
+    /// True on the single tick a discrete shovel stroke completes.
     pub finished: bool,
     /// World pose of the tool relative to the person's hips.
     pub pose: Placed,
@@ -726,12 +706,10 @@ pub struct Wield {
     target: Option<Location>,
     /// Optional world anchor (for rope/winch line back to a vehicle).
     anchor: Option<Location>,
-    /// Running clock for engine vibration on powered tools.
+    /// Running clock for sway in the carry pose.
     clock: f64,
     /// Ensures a discrete cut triggers once per stroke.
     cut_done: bool,
-    /// When set, drives the chainsaw bar directly into a trunk of this radius and cut depth (0..=1).
-    saw_cut: Option<(f64, f64)>,
 }
 
 impl Wield {
@@ -759,7 +737,6 @@ impl Wield {
             self.stowing = true;
             self.swinging = false;
             self.phase = 0.;
-            self.saw_cut = None;
             self.cut_done = true;
         }
     }
@@ -784,10 +761,6 @@ impl Wield {
         self.target
     }
 
-    pub fn set_saw_cut(&mut self, cut: Option<(f64, f64)>) {
-        self.saw_cut = cut;
-    }
-
     pub fn clear(&mut self) {
         self.spec = None;
         self.phase = 0.;
@@ -797,13 +770,12 @@ impl Wield {
         self.target = None;
         self.anchor = None;
         self.cut_done = false;
-        self.saw_cut = None;
     }
 
-    /// Start a single stroke toward `target` (for discrete actions like sawing a tree).
+    /// Start a single shovel stroke toward `target`.
     pub fn trigger(&mut self, target: Location) {
         self.target = Some(target);
-        if !self.swinging {
+        if !self.swinging && self.spec.is_some_and(|s| s.style == ActionStyle::Dig) {
             self.swinging = true;
             self.phase = 0.;
             self.cut_done = false;
@@ -814,7 +786,6 @@ impl Wield {
     pub fn stop_stroke(&mut self) {
         self.swinging = false;
         self.phase = 0.;
-        self.saw_cut = None;
         self.cut_done = true;
     }
 
@@ -825,6 +796,23 @@ impl Wield {
         person: &mut Person,
         target: Option<Location>,
         active: bool,
+        dt: f64,
+    ) -> Option<Bite> {
+        self.position(person, target, active, None, dt)
+    }
+
+    /// Place the chain on a plane set by the wood. The target is relative to
+    /// the hips as drawn. The caller checks the bar and both hands before feed.
+    pub fn guide(&mut self, person: &mut Person, goal: Placed, dt: f64) -> Option<Bite> {
+        self.position(person, None, false, Some(goal), dt)
+    }
+
+    fn position(
+        &mut self,
+        person: &mut Person,
+        target: Option<Location>,
+        active: bool,
+        guide: Option<Placed>,
         dt: f64,
     ) -> Option<Bite> {
         let Some(spec) = self.spec else {
@@ -858,13 +846,8 @@ impl Wield {
             self.target = target;
         }
 
-        let min_c = self.tuning.min_cycle;
-        let cycle = match spec.style {
-            ActionStyle::Dig => self.tuning.shovel_cycle.max(min_c),
-            ActionStyle::Saw => self.tuning.saw_cycle.max(min_c),
-            ActionStyle::Carry => 1.,
-        };
-        if active && !self.swinging && spec.style != ActionStyle::Carry {
+        let cycle = self.tuning.shovel_cycle.max(self.tuning.min_cycle);
+        if active && !self.swinging && spec.style == ActionStyle::Dig {
             self.swinging = true;
             self.phase = 0.;
             self.cut_done = false;
@@ -873,7 +856,7 @@ impl Wield {
         let mut finished = false;
         let phase_before = self.phase;
         let mut bite_dt = 0.;
-        if self.swinging && !(spec.style == ActionStyle::Saw && self.saw_cut.is_some()) {
+        if self.swinging {
             let phase_end = self.phase + dt / cycle;
             if spec.style == ActionStyle::Dig {
                 let r = ShovelRig::default();
@@ -909,7 +892,11 @@ impl Wield {
             }
         }
 
-        let hips = person.hips();
+        let hips = if spec.style == ActionStyle::Saw {
+            person.shown().place
+        } else {
+            person.hips()
+        };
         let yaw_q = turn(Y, person.yaw());
         let inv_yaw = turn(Y, -person.yaw());
 
@@ -928,33 +915,67 @@ impl Wield {
         } else {
             match spec.style {
                 ActionStyle::Dig => self.shovel_pose(spec, hips, inv_yaw),
-                ActionStyle::Saw => {
-                    let (at, rot, cutting, done_now) = self.saw_pose(spec, hips, inv_yaw);
-                    if done_now && !self.cut_done {
-                        finished = true;
-                        self.cut_done = true;
-                    }
-                    (at, rot, cutting)
-                }
+                ActionStyle::Saw => match guide {
+                    None => (spec.carry_at, euler(spec.carry_euler), false),
+                    Some(p) => (rotate(inv_yaw, p.at), compose(inv_yaw, p.turn), true),
+                },
                 ActionStyle::Carry => self.carry_pose(spec, hips, inv_yaw),
             }
         };
 
-        let goal_at = clamp_to_reach(spec, goal_at, goal_rot);
+        if guide.is_some() {
+            // Limit translation and rotation by the distance a hand can
+            // travel. A feeding chain tracks slow motion without phase lag.
+            let travel = self.tuning.saw_speed * dt;
+            let span = norm(sub(goal_at, self.at));
+            let cosine = self
+                .rot
+                .iter()
+                .zip(goal_rot)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+                .abs();
+            let angle = 2. * cosine.min(1.).acos();
+            let far = spec
+                .grips
+                .into_iter()
+                .flatten()
+                .map(|g| norm(g.at))
+                .fold(0., f64::max);
+            let alpha = (travel / (span + angle * far).max(1e-9)).min(1.);
+            self.at = lerp3(self.at, goal_at, alpha);
+            self.rot = slerp(self.rot, goal_rot, alpha);
+        } else {
+            let goal_at = clamp_to_reach(spec, goal_at, goal_rot);
+            let alpha = 1. - (-dt / self.tuning.pose_tau.max(0.001)).exp();
+            self.at = lerp3(self.at, goal_at, alpha);
+            self.rot = slerp(self.rot, goal_rot, alpha);
+        }
 
-        let alpha = 1. - (-dt / self.tuning.pose_tau.max(0.001)).exp();
-        self.at = [0, 1, 2].map(|k| self.at[k] + (goal_at[k] - self.at[k]) * alpha);
-        self.rot = slerp(self.rot, goal_rot, alpha);
-
-        let world_at = rotate(yaw_q, self.at);
+        let mut world_at = rotate(yaw_q, self.at);
         let world_rot = normalized(compose(yaw_q, self.rot));
+        if spec.style == ActionStyle::Saw {
+            world_at = spec.hold(
+                person,
+                Placed {
+                    at: world_at,
+                    turn: world_rot,
+                },
+                guide.is_some() || self.stowing,
+            );
+            self.at = rotate(inv_yaw, world_at);
+        }
         let pose = Placed {
             at: world_at,
             turn: world_rot,
         };
 
         person.hands = spec.hands(pose);
-        let visible = if self.stowing {
+        let visible = if spec.style == ActionStyle::Saw
+            && person.grasps.iter().any(|(share, _)| *share < 1.)
+        {
+            false
+        } else if self.stowing {
             self.drawn > 0.
         } else {
             self.drawn >= 0.5
@@ -1078,74 +1099,6 @@ impl Wield {
         }
     }
 
-    fn saw_pose(&self, spec: ToolSpec, hips: Location, inv_yaw: Quat) -> (Vec3, Quat, bool, bool) {
-        let r = self.saw_rig;
-        if !self.swinging {
-            return (spec.carry_at, euler(spec.carry_euler), false, false);
-        }
-        let local_target = self
-            .target
-            .map(|t| rotate(inv_yaw, t.relative_to(hips)))
-            .unwrap_or([0., r.fallback_y, r.fallback_z]);
-        let (min_y, max_y) = (r.min_y.min(r.max_y), r.min_y.max(r.max_y));
-        let (min_z, max_z) = (r.min_z.min(r.max_z), r.min_z.max(r.max_z));
-        let ty = local_target[1].clamp(min_y, max_y);
-        let tx = local_target[0].clamp(-r.max_x.abs(), r.max_x.abs());
-        let buzz = r.buzz_amp * (self.clock * r.buzz_hz * TAU).sin();
-
-        if let Some((radius, depth)) = self.saw_cut {
-            // Place the guide bar directly on the near bark at depth 0 and feed it straight
-            // through the trunk diameter as depth approaches 1.
-            let m = MeshDims::default();
-            let bar_reach = m.bar_cz + m.bar_hl;
-            let bark_z = local_target[2] - radius;
-            let depth = depth.clamp(0., 1.);
-            let z_start = (bark_z - bar_reach + r.bar_back * 0.25).clamp(min_z, max_z);
-            let z_end =
-                (bark_z + 2. * radius - bar_reach + r.bar_back * r.cut_feed).clamp(z_start, max_z);
-            let z = z_start + (z_end - z_start) * depth;
-            let sweep = r.ready_x * r.cut_sweep + (r.through_x - r.ready_x) * r.cut_sweep * depth;
-            let at = [tx - m.bar_x + sweep, ty + buzz, z];
-            let rot = slerp(
-                euler([r.ready_rx, r.ready_ry * r.cut_yaw, r.ready_rz]),
-                euler([r.through_rx, r.through_ry * r.cut_yaw, r.through_rz]),
-                depth,
-            );
-            return (at, rot, true, depth >= 1.);
-        }
-
-        let tz = (local_target[2] - r.bar_back).clamp(min_z, max_z);
-        let p = self.phase;
-        let ready_at = [tx + r.ready_x, ty + r.ready_y, tz + r.ready_z];
-        let ready_rot = euler([r.ready_rx, r.ready_ry, r.ready_rz]);
-        let through_at = [tx + r.through_x, ty + buzz, tz + 0.1];
-        let through_rot = euler([r.through_rx, r.through_ry, r.through_rz]);
-
-        if p < r.p_engage {
-            let s = smooth(p / r.p_engage);
-            (
-                lerp3(spec.carry_at, ready_at, s),
-                slerp(euler(spec.carry_euler), ready_rot, s),
-                false,
-                false,
-            )
-        } else if p < r.p_exit {
-            let s = smooth((p - r.p_engage) / (r.p_exit - r.p_engage));
-            let at = lerp3(ready_at, through_at, s);
-            let at = [at[0], at[1] + buzz, at[2]];
-            let rot = slerp(ready_rot, through_rot, s);
-            (at, rot, true, p > r.p_sever)
-        } else {
-            let s = smooth((p - r.p_exit) / (1. - r.p_exit));
-            (
-                lerp3(through_at, spec.carry_at, s),
-                slerp(through_rot, euler(spec.carry_euler), s),
-                false,
-                true,
-            )
-        }
-    }
-
     fn carry_pose(&self, spec: ToolSpec, hips: Location, inv_yaw: Quat) -> (Vec3, Quat, bool) {
         let r = HookRig::default();
         let mut at = spec.carry_at;
@@ -1244,9 +1197,16 @@ pub struct ToolMesh {
 }
 
 /// Built-in procedural tool meshes in fixed order:
-/// `0`: chainsaw, `1`: winch hook, `2`: unit rope segment (1 m along `+Z`).
+/// `0`: chainsaw, `1`: winch hook, `2`: unit rope along `+Z`, `3`: lever,
+/// `4`: wedge.
 pub fn shapes() -> Vec<ToolMesh> {
-    vec![chainsaw_mesh(), hook_mesh(), rope_mesh()]
+    vec![
+        chainsaw_mesh(),
+        hook_mesh(),
+        rope_mesh(),
+        lever_mesh(),
+        wedge_mesh(),
+    ]
 }
 
 impl ToolMesh {
@@ -1342,6 +1302,47 @@ fn norm32(a: [f32; 3]) -> [f32; 3] {
     [a[0] / l, a[1] / l, a[2] / l]
 }
 
+fn lever_mesh() -> ToolMesh {
+    let mut m = ToolMesh::default();
+    let d = MeshDims::default();
+    let orange = d.saw_orange.pack();
+    let steel = d.saw_steel.pack();
+    m.push_box([0., 0., 0.23], [0.027, 0.0035, 0.03], steel);
+    m.push_cylinder([[0., 0., 0.20], [0., 0.12, -0.12]], 0.015, 10, orange);
+    m.push_cylinder(
+        [[-0.16, 0.12, -0.12], [0.16, 0.12, -0.12]],
+        0.014,
+        12,
+        steel,
+    );
+    for side in [-1., 1.] {
+        m.push_cylinder(
+            [[side * 0.045, 0.12, -0.12], [side * 0.16, 0.12, -0.12]],
+            0.017,
+            12,
+            d.saw_dark.pack(),
+        );
+    }
+    m
+}
+
+fn wedge_mesh() -> ToolMesh {
+    let mut m = ToolMesh::default();
+    let paint = MeshDims::default().saw_orange.pack();
+    // Narrow leading lip in the kerf and a taller striking end.
+    m.push_box([0., 0., 0.], [0.032, 0.004, 0.085], paint);
+    for corner in &mut m.corners {
+        let depth = (0.085 - corner.at[2]) / 0.17;
+        if corner.at[1] > 0. {
+            corner.at[1] += 0.023 * depth;
+        }
+        if corner.normal[1] > 0. {
+            corner.normal = norm32([0., 1., 0.023 / 0.17]);
+        }
+    }
+    m
+}
+
 fn chainsaw_mesh() -> ToolMesh {
     let mut m = ToolMesh::default();
     let d = MeshDims::default();
@@ -1395,7 +1396,7 @@ fn chainsaw_mesh() -> ToolMesh {
     // Brushed steel guide bar, nose sprocket and chain rails extending along +Z.
     m.push_box([bx, cy, bcz], [bht, bhh, bhl], steel);
     m.push_cylinder(
-        [[bx, cy, bcz + bhl], [bx + 2. * bht, cy, bcz + bhl]],
+        [[bx - bht, cy, bcz + bhl], [bx + bht, cy, bcz + bhl]],
         bhh,
         12,
         steel,
@@ -1499,81 +1500,34 @@ mod tests {
     }
 
     #[test]
-    fn chainsaw_completes_cut_and_keeps_both_hands_on_handles() {
-        let mut who = Person::new(Location::ZERO, 0.);
-        let mut wield = Wield::default();
-        let spec = ToolSpec::chainsaw();
-        wield.equip(Some(spec));
-        let stem = Location::new(0.0, 0.75, 0.85);
-        wield.trigger(stem);
-        let mut finished = 0;
-        let mut worst_hand_err = 0.0f64;
-        for step in 0..90 {
-            let dt = 1. / 60.;
-            let bite = wield.step(&mut who, None, false, dt).unwrap();
-            who.grasp(dt, 0.);
-            if bite.finished {
-                finished += 1;
-            }
-            if step > 20 {
-                let pose = who.shown().pose();
-                for (i, grip) in spec.grips.iter().enumerate() {
-                    let g = grip.unwrap();
-                    let handle = add(bite.pose.at, rotate(bite.pose.turn, g.at));
-                    let hand_j = if i == 0 { Joint::HandL } else { Joint::HandR };
-                    let err = norm(sub(pose.joints[hand_j as usize].at, handle));
-                    worst_hand_err = worst_hand_err.max(err);
+    fn chainsaw_follows_a_plane_with_both_hands_and_waits_for_feed() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut who = Person::new(Location::ZERO, 0.);
+            let mut wield = Wield::default();
+            wield.equip(Some(ToolSpec::chainsaw()));
+            let goal = Placed {
+                at: [-0.04, 0.04, 0.38],
+                turn: turn(Z, 0.5 * std::f64::consts::PI),
+            };
+            for step in 0..2 * hz {
+                let goal = Placed {
+                    at: add(goal.at, [0.06 * f64::from(step) * dt, 0., 0.]),
+                    ..goal
+                };
+                let bite = wield.guide(&mut who, goal, dt).unwrap();
+                who.grasp(dt, 0.);
+                assert!(!bite.finished);
+                if step < hz {
+                    continue;
                 }
+                let [a, b] = bite.bar.unwrap();
+                assert!(b.relative_to(a)[1].abs() < 1e-6);
+                assert!(norm(sub(bite.pose.at, goal.at)) < 1e-6);
+                assert!(dot(rotate(bite.pose.turn, X), Y) > 0.9999);
+                assert!(who.shown().grip_gap() < 0.01);
             }
         }
-        assert_eq!(finished, 1, "chainsaw should sever stem once per stroke");
-        assert!(
-            worst_hand_err < 0.15,
-            "hand drifted {worst_hand_err:.3} m from chainsaw handle"
-        );
-    }
-
-    #[test]
-    fn chainsaw_bar_meets_bark_and_deepens_through_trunk() {
-        let mut who = Person::new(Location::ZERO, 0.);
-        let mut wield = Wield::default();
-        wield.equip(Some(ToolSpec::chainsaw()));
-        let radius = 0.08;
-        let bark_z = wield.tuning.saw_standoff;
-        let trunk = Location::new(0., 0.75, bark_z + radius);
-        wield.trigger(trunk);
-
-        let step_at = |wield: &mut Wield, who: &mut Person, depth: f64| -> [Location; 2] {
-            wield.set_saw_cut(Some((radius, depth)));
-            let mut bar = [Location::ZERO; 2];
-            for _ in 0..30 {
-                let b = wield.step(who, Some(trunk), false, 1. / 60.).unwrap();
-                who.grasp(1. / 60., 0.);
-                if let Some(seg) = b.bar {
-                    bar = seg;
-                }
-            }
-            bar
-        };
-
-        let start = step_at(&mut wield, &mut who, 0.);
-        let end = step_at(&mut wield, &mut who, 1.);
-        // At depth 0 the bar reaches the near bark; at depth 1 it advances through the trunk.
-        let z0 = start[1].relative_to(Location::ZERO)[2];
-        let z1 = end[1].relative_to(Location::ZERO)[2];
-        assert!(
-            z0 >= bark_z - 0.03 && z0 <= bark_z + radius + 0.08,
-            "bar tip at depth 0 should rest on near bark {bark_z:.2}: got {z0:.3}"
-        );
-        assert!(
-            z1 > z0 + radius,
-            "bar should deepen into trunk from {z0:.3} to {z1:.3}"
-        );
-        assert!(
-            z1 >= bark_z + radius,
-            "bar tip at depth 1 should pass trunk centre {:.2}: got {z1:.3}",
-            bark_z + radius
-        );
     }
 
     #[test]
@@ -1614,7 +1568,7 @@ mod tests {
     #[test]
     fn procedural_tool_meshes_are_valid() {
         let all = shapes();
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 5);
         for mesh in &all {
             assert!(!mesh.corners.is_empty());
             assert!(!mesh.indices.is_empty());
@@ -1638,6 +1592,8 @@ mod tests {
             if let Some(b) = wield.step(&mut who, None, false, 1. / 60.) {
                 carried_y = b.pose.at[1];
             }
+            // The walker closes the hands during the movement step.
+            who.grasp(1. / 60., 0.);
         }
         wield.stow();
         assert!(wield.is_stowing());
@@ -1666,10 +1622,10 @@ mod tests {
 
         let mut rig = Tuned::new(SawRig::default());
         board.read(&mut rig);
-        let faults = Order::Set("cut through feed".into(), Value::Number(0.6)).obey(&mut rig);
-        assert!(faults.is_empty() && (rig.cut_feed - 0.6).abs() < 1e-9);
+        let faults = Order::Set("front x".into(), Value::Number(0.12)).obey(&mut rig);
+        assert!(faults.is_empty() && (rig.front_x - 0.12).abs() < 1e-9);
 
-        // Live SawRig controls move the carried pose/grips, and inverted menu bounds do not panic.
+        // Live SawRig controls move the carried pose and the grips.
         let mut live = Wield::default();
         live.equip(Some(ToolSpec::chainsaw()));
         for _ in 0..40 {
@@ -1687,14 +1643,5 @@ mod tests {
             (moved_at[0] - base_at[0]).hypot(moved_at[1] - base_at[1]) > 0.05,
             "live SawRig carry controls must move carried pose: {base_at:?} -> {moved_at:?}"
         );
-        // Inverted valid menu endpoints (min_z = 0.5, max_z = 0.4) must not panic in either cut path.
-        live.saw_rig.min_z = 0.5;
-        live.saw_rig.max_z = 0.4;
-        let trunk = Location::new(0., 0.85, 0.8);
-        live.trigger(trunk);
-        live.set_saw_cut(Some((0.18, 0.5)));
-        assert!(live.step(&mut who, Some(trunk), true, 1. / 60.).is_some());
-        live.set_saw_cut(None);
-        assert!(live.step(&mut who, Some(trunk), true, 1. / 60.).is_some());
     }
 }

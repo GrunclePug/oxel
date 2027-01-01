@@ -24,6 +24,10 @@ pub const STUMP: f64 = 0.15;
 pub const POWER: f64 = 2100.;
 /// Free length of the guide bar ahead of the housing, m.
 pub const BAR: f64 = 0.44;
+/// Full width of the two chain rails, including the teeth, m.
+pub const GUIDE: f64 = 0.085;
+/// Radius of the sprocket beyond the ends of the straight rails, m.
+pub const NOSE: f64 = 0.038;
 
 /// Which plane is being sawn. A crosscut uses Lower and Back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +81,12 @@ pub struct Pass {
 impl Pass {
     pub fn backwards(&self) -> bool {
         self.to < self.at
+    }
+
+    /// The two rails are GUIDE apart in the plane, which can be inclined
+    /// along both s and t. Resolve that width perpendicular to the bar.
+    fn pocket(c: Cut) -> f64 {
+        c.depth - GUIDE * ((1. + c.bank.powi(2)) / (1. + c.bank.powi(2) + c.climbs.powi(2))).sqrt()
     }
 
     fn limits(&self, at: f64) -> [f64; 2] {
@@ -225,7 +235,10 @@ impl Survey {
         let upper = cut(-back, apex, -60.);
         let behind = cut(back, rear, 0.);
         let moment = self.moment.dot(way) - self.weight * self.bearing();
-        let bore = self.diameter >= 0.17 && moment > 0.4 * self.resistance();
+        let strap = (0.15 * self.diameter).clamp(0.04, 0.08);
+        let bore = self.diameter >= 0.17
+            && Pass::pocket(behind) > strap
+            && moment > 0.4 * self.resistance();
         let planes = [lower, upper, behind];
         Sawing {
             source: (stem.name, stem.seed),
@@ -239,11 +252,7 @@ impl Survey {
             mass: self.mass,
             offset: self.centre.with_y(0.),
             area_cost: specific_work(&stem.tree),
-            strap: if bore {
-                (0.15 * self.diameter).clamp(0.04, 0.08)
-            } else {
-                0.
-            },
+            strap: if bore { strap } else { 0. },
             support: !bore && self.diameter >= 0.15 && moment < self.resistance(),
             lift: 0.,
             operator: None,
@@ -538,6 +547,8 @@ pub struct Chain {
     /// Distance along the bar from the centre line to the near bark.
     pub near: f64,
     pub end: DVec3,
+    /// Chain travel where the chips actually emerge from the bark.
+    pub out: DVec3,
 }
 
 impl Pass {
@@ -551,21 +562,52 @@ impl Pass {
         let across = nose.cross(normal);
         let forward = along + c.climbs * DVec3::Y;
         let rail = forward.dot(across).signum() * if self.backwards() { -1. } else { 1. };
-        let centre = c.entry(tree, bow) + self.at * forward;
+        let at = self.at;
+        let centre = c.entry(tree, bow) + at * forward;
         let slope = (1. + c.bank.powi(2)).sqrt();
         let sweep = Sweep::new(tree, bow, c);
-        let exit = if self.half && rail > 0. {
-            0.
+        // Pull the whole guide out before turning it. On the wider rear
+        // chord the trailing rail can still be buried when the edge is free.
+        let other =
+            at + (c.depth - Self::pocket(c)).copysign(if self.backwards() { 1. } else { -1. });
+        let drift = (c.bank * c.climbs * (at - other) / slope).abs();
+        let mut near = sweep.widest(at.min(other), at.max(other), self.side) * slope + drift;
+        // The section used for power follows the secant through the
+        // cut. On a crooked stem its bark can curve out over that line.
+        // At both rails and across the nose, project the actual bow and
+        // taper onto the withdrawal line, following the bank along it.
+        for j in 0..=4 {
+            let edge = centre - across * (rail * GUIDE * f64::from(j) / 4.);
+            for _ in 0..3 {
+                let height = edge.y - nose.y * near;
+                let axis = bow.at(false, height) - edge;
+                let r = tree.diameter(height) * 0.5;
+                let span = (r * r - axis.dot(along).powi(2)).max(0.).sqrt();
+                let until = slope * (span + self.side * axis.dot(tangent));
+                if until <= near {
+                    break;
+                }
+                near = until;
+            }
+        }
+        // A buried nose takes the chips round the sprocket. They leave
+        // on the returning rail at the near bark, not inside the stem.
+        let buried = self.half;
+        let out = if buried { -1. } else { rail };
+        let exit = if buried && rail > 0. {
+            other.max(0.)
         } else {
-            sweep.chord(self.at, -rail * self.side) * slope * rail
+            at
         };
+        let distance = sweep.chord(exit, -out * self.side) * slope;
         Chain {
             centre,
             rail,
             radius: sweep.reach(c),
-            near: sweep.chord(self.at, self.side) * slope,
+            near,
             turn: DQuat::from_mat3(&DMat3::from_cols(normal, across, nose)),
-            end: centre + exit * nose,
+            end: c.entry(tree, bow) + exit * forward + distance * out * nose,
+            out: out * nose,
         }
     }
 }

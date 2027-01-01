@@ -416,8 +416,6 @@ pub struct Field {
     files: Option<store::Files>,
     /// Which news of `nature`, `marks` and `soil` the worlds have.
     weighed: [u64; 3],
-    /// Tree stem currently being sawed by the person's chainsaw: `(target, which, height, heading)`.
-    pending_cut: Option<(Location, oxel_plants::forest::Which, f64, f64)>,
     /// What sticks to the crafts, and the time of a tick that has not acted on it yet, s.
     wardrobe: Option<Box<Wardrobe>>,
     habits: Tuned<oxel_coat::Habits>,
@@ -553,7 +551,6 @@ impl Field {
             storage: Tuned::default(),
             files: None,
             weighed: [0; 3],
-            pending_cut: None,
             wardrobe: None,
             habits: Tuned::default(),
             due: None,
@@ -1177,6 +1174,15 @@ impl Field {
         }
         let cold = self.report.map.temperature < 1.;
         let woods = self.woods.as_mut().map(|w| w.see(&self.world, cold));
+        if let (Some(trees), Some(seen), Some(person)) = (
+            &self.woods,
+            &woods,
+            crafts.iter_mut().find(|c| c.card.is_person()),
+        ) {
+            person.parts.extend(seen.pieces.iter().filter_map(|piece| {
+                crate::craft::person::SawJob::wedge(&trees.forest, &self.world, piece)
+            }));
+        }
         let due = self.due.take();
         let settings = oxel_coat::Settings {
             on: self.features.coats && self.habits.on,
@@ -1480,20 +1486,18 @@ impl Field {
                             .tree_tool(crate::craft::TreeTool::DropHook);
                         return vec![];
                     }
-                    // Near a tree: walk up until the guide bar lies on the bark, then saw through.
-                    if let Some(target) = self
-                        .woods
-                        .as_ref()
-                        .and_then(|w| w.find_saw(&self.world, here.at, aim))
+                    if let Some(woods) = &self.woods
+                        && let Some(target) = woods.find_saw(&self.world, here.at, aim)
                     {
-                        self.pending_cut =
-                            Some((target.at, target.which, target.dbh, target.radius));
+                        let job = crate::craft::person::SawJob::begin(
+                            &woods.forest,
+                            &self.world,
+                            target.which,
+                            here.heading(),
+                        );
                         self.crafts[self.helm]
                             .1
-                            .tree_tool(crate::craft::TreeTool::Saw {
-                                at: target.at,
-                                radius: target.radius,
-                            });
+                            .tree_tool(crate::craft::TreeTool::Saw(job));
                         return vec![];
                     }
                     // Near a vehicle with winch hooks: pick up the winch hook and rope in both hands.
@@ -1823,7 +1827,7 @@ impl Simulation for Field {
             };
             let out = self.crafts[self.helm]
                 .1
-                .use_tool(&self.world, tool_order, dt);
+                .use_tool(&mut self.world, tool_order, dt);
             if let Some((at, brush, time)) = out.bite {
                 if let Some(link) = &mut self.link {
                     link.stroke(at, brush.tool);
@@ -1834,21 +1838,6 @@ impl Simulation for Field {
                 if let Some(woods) = &self.woods {
                     woods.forest.watch(&mut self.world, Some(at));
                 }
-            }
-            if out.saw_cancelled {
-                self.pending_cut = None;
-            }
-            if let Some(bar_at) = out.sawed
-                && let Some((cut_at, which, dbh, _radius)) = self.pending_cut.take()
-                && let Some(woods) = &self.woods
-            {
-                let here = self.crafts[self.helm].1.show(&self.world);
-                let rel = cut_at.relative_to(here.at);
-                let heading = rel[0].atan2(rel[2]);
-                let min_h = oxel_walker::ToolTuning::default().saw_min_height;
-                let cut_h = woods.stem_height(&self.world, which, cut_at, bar_at, min_h);
-                woods.cut(&mut self.world, which, cut_h, heading);
-                self.sound.saw(Some((cut_at, dbh)));
             }
         }
         if self.link.is_none() {
@@ -3834,36 +3823,49 @@ pub(crate) mod tests {
         let pieces_far = field.state().woods.map_or(0, |w| w.pieces.len());
         assert_eq!(pieces_far, 0, "out of reach should cut nothing");
 
-        // Place person 1.9 m west of the pine at (15, -46): walks up to ~0.8 m and fells it.
+        // Start 1.9 m west of the pine, out of reach of the bark.
         let trunk = Location::new(15., 0., -46.);
         field.put(person, Location::new(13.1, 0., -46.), 0.);
         field.command(vec![orders(false)]);
         (0..10).for_each(|_| assert!(field.step(DT)));
         field.command(vec![Command::Tree(None)]);
-        let mut approached = false;
-        let mut cut_while_far = false;
-        for _ in 0..240 {
+        let mut first = None;
+        let mut paused = false;
+        let mut parted = false;
+        for frame in 0..60 * 60 {
             assert!(field.step(DT));
             let state = field.state();
             let here = &state.crafts[state.helm];
             let [dx, _, dz] = trunk.relative_to(here.at);
-            let dist = dx.hypot(dz);
-            let pieces = state.woods.as_ref().map_or(0, |w| w.pieces.len());
-            if dist > 1.15 && pieces > 0 {
-                cut_while_far = true;
+            let woods = state.woods.as_ref().expect("pine wood");
+            if !woods.chains.is_empty() {
+                assert!(dx.hypot(dz) < 1.15, "the bar worked out of reach");
+                first.get_or_insert(frame);
             }
-            if dist < 0.95 {
-                approached = true;
+            if !paused && first.is_some_and(|start| frame - start >= 10) {
+                let cuts = woods.pieces[0].cuts;
+                assert!(cuts.notch[1].is_some() && !cuts.open);
+                field.command(vec![drives(-1.)]);
+                for _ in 0..12 {
+                    assert!(field.step(DT));
+                    let woods = field.state().woods.expect("pine wood");
+                    assert!(woods.chains.is_empty());
+                    assert_eq!(woods.pieces[0].cuts, cuts);
+                }
+                field.command(vec![orders(false), Command::Tree(None)]);
+                paused = true;
+            }
+            if woods.pieces.len() >= 2 {
+                let stump = &woods.pieces[0];
+                assert!((0.149..0.21).contains(&stump.span()[1]));
+                assert!(stump.end_cuts[1].open && stump.end_cuts[1].back.is_some());
+                assert_eq!(stump.end_cuts[1], woods.pieces[1].end_cuts[0]);
+                parted = true;
+                break;
             }
         }
-        assert!(!cut_while_far, "tree was cut before the person walked up");
-        assert!(approached, "person did not walk up to the pine trunk");
-        let pieces_after = field.state().woods.map_or(0, |w| w.pieces.len());
-        assert!(
-            pieces_after >= 2,
-            "pine should be felled after bar-in-wood cut, got {pieces_after}"
-        );
-        // Chainsaw stays visibly in the hands well past saw_linger until put away.
+        assert!(paused && parted, "pine never fell after resuming the cut");
+        // The worker still carries the saw after leaving the stump.
         for _ in 0..140 {
             assert!(field.step(DT));
         }

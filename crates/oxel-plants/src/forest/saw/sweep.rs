@@ -57,6 +57,14 @@ impl Sweep {
         (half + side * self.middle(at)).max(0.)
     }
 
+    /// Maximum side * t over both rails and the sprocket. The peak of
+    /// the ellipse is displaced from its centre by its linear drift.
+    pub fn widest(self, low: f64, high: f64, side: f64) -> f64 {
+        let slope = self.shift[1] * side;
+        let peak = self.centre + self.radius * slope / slope.hypot(self.stretch);
+        self.chord(peak.clamp(low, high), side)
+    }
+
     /// Maximum half span, including a moving midpoint, measured along the bar.
     pub fn reach(self, cut: Cut) -> f64 {
         let drift = self.middle(0.).abs().max(self.middle(cut.depth).abs());

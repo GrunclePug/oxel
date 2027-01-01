@@ -518,13 +518,12 @@ fn bar_reach_and_chip_exit_follow_the_rail_on_a_banked_cut() {
     for side in [1., -1.] {
         pass.side = side;
         let rail = pass.chain(&stem.tree, &bow);
-        let exit = rail.end.distance(rail.centre);
-        if rail.rail > 0. {
-            assert_eq!(exit, 0.);
-        } else {
-            assert!(exit <= rail.radius + 1e-8);
-            assert!(exit > pass.at);
-        }
+        let end = rail.end;
+        let bark = 0.5 * stem.tree.diameter(end.y);
+        assert!(((end - bow.at(false, end.y)).with_y(0.).length() - bark).abs() < 0.002);
+        // Either working edge of a buried nose returns to the near side.
+        assert!(rail.out.dot(rail.turn * DVec3::Z) < -0.999);
+        assert!(rail.end.distance(rail.centre) > 0.15);
     }
 }
 

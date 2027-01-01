@@ -117,10 +117,39 @@ world snapshot, propagation paths and mixer as a live game.
   `another_sawyer_can_continue_the_same_tree_after_a_pause` checks that
   a second operator inherits the exact kerf after eight seconds away
   and that one tick can only pay for one advance.
+
+[Walking and reach](../games/lab/src/craft/person/felling/tests.rs) are checked
+on the resulting skeleton and tool.
+
+- `a_sawyer_changes_sides_bends_at_the_knees_and_leaves_the_lay` follows
+  the boots, palms and blade through the three cuts at 30, 60 and 144 Hz.
+  It requires a pelvis below 65 cm, feet moving less than 1 mm while cutting,
+  both handles within 1 cm and the bar within 2° of its plane. The operator
+  must leave along a 45° route to at least 3.85 m from the stump.
+- `a_sawyer_draws_the_whole_bar_out_after_a_deep_stroke` finishes 36 and
+  54 cm pines, including a pull of at least 25 cm. The bar must be clear
+  before rotating. At most nine withdrawals cover both sides of three
+  faces, the straps and the lift. Both grips stay within 1 cm through
+  approach, insertion, cutting and withdrawal.
+- `a_sawyer_can_reach_the_three_faces_on_a_bank` measures 1,800 poses on
+  two groups of 100 other trees, both directions of a two-sided cut and banks to 20°.
+  Joints and the close mesh must clear both trunk and ground. The skin
+  check uses the rendered bone weights and allows 10 µm of rounding
+  error. After withdrawal the nose must be over 30 mm clear of the
+  near bark along the rail, and clear the curved trunk at every sample.
 - [Boot placement](../crates/oxel-walker/src/step.rs)
   `a_working_stance_moves_the_foot_off_its_mark` closes the last 6 cm of
   a stance with the rear boot already in position. A boot off by 49 mm or
   turned by 0.56 rad still calls for a step and prevents a powered stroke.
+- `a_sawyer_leaves_a_wedge_in_a_cut_clear_of_the_returning_guide` checks
+  the gap between the wedge and the trailing rail on every returning stroke,
+  including when an operator leaves the wedge for another.
+- [The lake field test](../games/lab/src/field.rs)
+  `chainsaw_walks_up_to_bark_and_cuts_nothing_out_of_reach` presses the
+  actual G command. The upper kerf must stay exactly as it was for all
+  12 ticks of interruption and a new G must produce matching ends at a
+  height of 15–21 cm. On fa3340dfd the first changed stem was already in
+  two pieces and the pelvis stayed above 85 cm.
 - [Saw sound](../crates/oxel-audio/src/live/impacts.rs)
   `saw_bogs_down_under_load_and_pays_by_the_second` and
   `a_running_saw_leaves_voices_for_the_break` check pitch, energy per

@@ -187,7 +187,7 @@ impl Bits {
             .find(|l| l.span[1] >= chain.end.y)
             .unwrap_or_else(|| piece.links.last().expect("a piece has a link"));
         let at = link.put(chain.end);
-        let out = link.turn * (chain.turn * (DVec3::Z * chain.rail));
+        let out = link.turn * chain.out;
         if self.all.is_empty() {
             self.origin = piece.origin;
         }
