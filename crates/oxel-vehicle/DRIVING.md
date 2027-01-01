@@ -149,6 +149,13 @@ must overcome the trail and spin of the front wheel. Both the fork and
 the trunk exchange momentum with the frame. All loads still go through the
 ordinary contact and joint solvers.
 
+On landing, both tyre loads can rise faster than the rider feels them.
+In steady pitch the front load would be (bN − hX)/(a + b), with drive X
+and total normal load N. Use at least the weight for N. When both tyres
+take the impact, compare their current loads and the drive at the same
+instant. A jolt that triples all three still leaves the same fraction
+of the steering available.
+
 For a wheelie let z and u be the distances ahead of and above the rear
 hub to the mass centre and W the weight normal to the ground. With
 shaft torque t and rear pull X the rising moment is D = t + uX − Wz.
