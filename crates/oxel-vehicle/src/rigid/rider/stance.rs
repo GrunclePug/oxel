@@ -58,13 +58,13 @@ pub struct Stance {
     pub(super) loose: f64,
     pub(super) drives: f64,
     pub(super) light: f64,
-    /// How far they pull the front lever, 0 to 1.
+    /// Former front lever setting. Keep its place in saved rows.
     pub(super) lever: f64,
     /// How deep each boot sank in where it last stood, m.
     pub(super) sunk: [f64; 2],
     /// How far it has spun without getting on, m.
     pub(super) spun: f64,
-    /// They hold the brake against a slope.
+    /// Former hill hold. Keep its place in saved rows.
     pub(super) holds: bool,
     /// How fast they mean to roll, rad/s.
     pub(super) swings: f64,

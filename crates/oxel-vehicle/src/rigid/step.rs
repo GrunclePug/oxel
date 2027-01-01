@@ -443,9 +443,13 @@ impl Vehicle {
             Some(rider) => self.rides(rider, hands, ground, h),
             None => self.loose_help(hands, driven()).0,
         };
-        let bites = h / build.aids.bites.max(h);
         let pressed = f64::from(u8::from(hands.controls.brake));
-        self.braking += (pressed - self.braking).clamp(-bites, bites);
+        if build.rider.is_some() {
+            self.braking = pressed;
+        } else {
+            let bites = h / build.aids.bites.max(h);
+            self.braking += (pressed - self.braking).clamp(-bites, bites);
+        }
         self.pressed = hands.controls.brake || hands.controls.handbrake;
         let mean = driven().map(|i| self.wheels[i].omega).sum::<f64>() / count;
         let around = Around {
@@ -569,8 +573,6 @@ impl Vehicle {
             eases: 1.,
             bears: f64::INFINITY,
             posture: [0.; 3],
-            covers: 0.,
-            lever: 1.,
         }
     }
     /// Whether nothing holds a wheel up, neither the ground nor a body that lies on it. The
@@ -598,22 +600,10 @@ impl Vehicle {
             let rolls = w.mount.tyre.loss * w.normal_load * w.mount.tyre.radius;
             (w.mount.brake * bites).max((w.mount.drags - rolls) * h)
         });
-        if hands.lever < 1. {
-            let [front, _] = build.end_axles();
-            for i in front.all() {
-                brakes[i] *= hands.lever;
-            }
-        }
         if input.handbrake {
             let [_, rear] = build.end_axles();
             for i in rear.all() {
                 brakes[i] = self.wheels[i].mount.brake * h;
-            }
-        }
-        if hands.covers > 0. {
-            let [_, rear] = build.end_axles();
-            for i in rear.all() {
-                brakes[i] = brakes[i].max(self.wheels[i].mount.brake * hands.covers * h);
             }
         }
         let free_guides: [bool; W] = from_fn(|i| self.hangs(i));

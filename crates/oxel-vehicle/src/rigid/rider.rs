@@ -75,11 +75,6 @@ pub(super) struct Hands {
     pub bears: f64,
     /// Where the rider is moving their weight, in frame axes.
     pub posture: Vec3,
-    /// How far their right foot presses the rear brake against a nose that comes up, over what
-    /// it does for a stop.
-    pub covers: f64,
-    /// How far their right hand pulls the front lever as they brake, 0 to 1.
-    pub lever: f64,
 }
 /// What the ground under the rear wheel holds, over its load, where it does not give way.
 fn under_grip(v: &Vehicle) -> f64 {
@@ -289,7 +284,13 @@ impl Vehicle {
                 ..hands
             };
         }
-        if self.fallen || down {
+        if down && !self.fallen {
+            // While riding over a guard, leave both hand controls to
+            // the player until the bank-angle switch actually trips.
+            self.feels.gas = input.throttle.max(0.);
+            return Hands { angle: front.steer, ..hands };
+        }
+        if self.fallen {
             let angle = front.steer;
             self.feels.soles = [None; 2];
             self.feels.gas = 0.;
@@ -309,50 +310,16 @@ impl Vehicle {
                 ..hands
             };
         }
-        let ways = &rider.ways;
-        let ahead = dot(self.velocity, self.forward());
-        // To go back they stop first. Boots that push while it still rolls on get left behind.
-        let input = if input.throttle < 0. && ahead > ways.feet.back {
-            Controls {
-                throttle: 0.,
-                brake: true,
-                ..input
-            }
-        } else {
-            input
-        };
-        // The wrist turns the grip as far as the player asks, whatever the machine does.
-        let wrist = ways.hand.wrist * dt;
-        let asked = input.throttle.max(0.) - self.feels.gas;
-        self.feels.gas += asked.clamp(-wrist, wrist);
-        let throttle = if input.throttle < 0. {
-            input.throttle
-        } else {
-            self.feels.gas
-        };
+        let input = self.pedals(rider, input);
+        self.feels.gas = input.throttle.max(0.);
         let angle = self.steers(rider, input, ground, dt);
         let sees = self.looks(ground, dt);
         self.walks(rider, input, ground, dt);
-        // Nobody lets it roll back down a slope: they hold it until they are asked to go.
-        let still = input.throttle.abs() <= ways.feet.means;
-        let brake = input.brake
-            || self.stance.as_deref_mut().is_some_and(|s| {
-                s.holds = still && (s.holds || ahead < -ways.feet.back) && ahead < ways.feet.back;
-                s.holds
-            });
-        let posture = self.places_weight(rider, sees, falling);
-        let lever = self.squeezes(rider, brake, ground, dt);
         Hands {
-            controls: Controls {
-                throttle,
-                brake,
-                ..input
-            },
             angle,
-            posture,
+            controls: input,
+            posture: self.places_weight(rider, sees, falling),
             bears: self.lets_in(rider),
-            covers: self.covers(rider, ground),
-            lever,
             ..hands
         }
     }
@@ -362,6 +329,23 @@ impl Vehicle {
     pub(super) fn rolls(&self, rider: &Rider) -> f64 {
         let radius = self.wheels[1].mount.tyre.radius;
         rider.ways.hand.spins * dot(self.velocity, self.forward()).max(0.) / radius
+    }
+
+    /// The back-up command means stop before pushing. On a hill the
+    /// rider holds the lever at a standstill with a boot bearing. No
+    /// throttle, however small, shares a step with that hold.
+    fn pedals(&self, r: &Rider, mut input: Controls) -> Controls {
+        let still = r.ways.feet.back;
+        if input.throttle < 0. && dot(self.velocity, self.forward()) > still {
+            input.throttle = 0.;
+            input.brake = true;
+        } else if input.throttle == 0.
+            && self.velocity[0].hypot(self.velocity[2]) < still
+            && self.stance.as_deref().is_some_and(|s| s.boots().iter().any(|&load| load > 0.))
+        {
+            input.brake = true;
+        }
+        input
     }
 
     /// Nobody changes gear as the machine is thrown about, on a ramp or in the air.
@@ -380,72 +364,6 @@ impl Vehicle {
             return f64::INFINITY;
         }
         rider.ways.hand.drags * self.holds_behind() * rear.normal_load * rear.mount.tyre.radius
-    }
-
-    /// The throttle stays where the player has it. They know the pull that lifts the front wheel
-    /// off the ground from where their weight is, and the foot on the rear brake holds what the
-    /// engine gives beyond that.
-    fn covers(&self, rider: &Rider, ground: &impl Road) -> f64 {
-        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
-        if !rear.grounded || self.feels.gas == 0. {
-            return 0.;
-        }
-        let how = &rider.ways.hand;
-        let radius = rear.mount.tyre.radius;
-        let up = rear.normal;
-        let ahead = unit_or(cross(rotate(self.orientation, X), up), Z);
-        let foot = sub(rear.position, scale(up, radius));
-        let middle = sub(self.center_of_mass(), foot);
-        let (along, high) = (dot(middle, ahead), dot(middle, up).max(0.1));
-        let mass = self.mass();
-        let base = front.mount.at[2] - rear.mount.at[2];
-        let nose = (front.clear(ground) - rear.clear(ground)) / base;
-        let rises = -dot(self.angular_velocity, unit_or(cross(up, ahead), X));
-        // And bring it back down as fast as they can press.
-        let turns = self.build.body.inertia[0] + mass * dot(middle, middle);
-        let sinks = turns * how.lowers * (how.lowers * nose.max(0.) + 2. * rises);
-        // More of it has to stay there to steer.
-        let keeps = 1. - how.light - how.bends * self.feels.aims.abs();
-        let lifts = (keeps * mass * self.gravity * up[1] * along - sinks) / high;
-        let pulls = (self.power.pulls() / radius).min(self.holds_behind() * rear.normal_load);
-        ((pulls - lifts) * radius / rear.mount.brake.max(1.)).clamp(0., how.presses)
-    }
-
-    /// How hard the hand pulls the front lever, 0 to 1: so far that the rear wheel stays on the
-    /// ground, and less as soon as the front one slips more than its tread can hold.
-    fn squeezes(&mut self, rider: &Rider, brakes: bool, ground: &impl Road, dt: f64) -> f64 {
-        let how = &rider.ways.hand;
-        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
-        let speed = dot(self.velocity, self.forward()).max(0.);
-        let up = front.normal;
-        let ahead = unit_or(cross(rotate(self.orientation, X), up), Z);
-        let radius = front.mount.tyre.radius;
-        let middle = sub(
-            self.center_of_mass(),
-            sub(front.position, scale(up, radius)),
-        );
-        let (along, high) = (-dot(middle, ahead), dot(middle, up).max(0.1));
-        let mass = self.mass();
-        let tail =
-            (rear.clear(ground) - front.clear(ground)) / (front.mount.at[2] - rear.mount.at[2]);
-        let rises = dot(self.angular_velocity, unit_or(cross(up, ahead), X));
-        let turns = self.build.body.inertia[0] + mass * dot(middle, middle);
-        let sinks = turns * how.lowers * (how.lowers * tail.max(0.) + 2. * rises);
-        let lifts = ((1. - how.light) * mass * self.gravity * up[1] * along - sinks) / high;
-        let most = (lifts * radius / front.mount.brake.max(1.)).clamp(0., 1.);
-        let slips = -front.patch_speed.slip / speed.max(rider.crawls);
-        let grounded = front.grounded;
-        let Some(s) = self.stance.as_deref_mut() else {
-            return 1.;
-        };
-        if !brakes {
-            s.lever = how.first;
-        } else if grounded {
-            let eases = (1. - slips / how.skids).clamp(-2., 1.);
-            let rate = if eases < 0. { how.releases } else { how.pulls };
-            s.lever = (s.lever + eases * rate * dt).clamp(0.05, 1.);
-        }
-        s.lever.min(most)
     }
 
     /// What share of its grip the rear wheel needs for the pull of the engine.

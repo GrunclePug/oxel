@@ -33,17 +33,11 @@ they asked for, so they do not plant a boot to undo it. In the air the
 hands line up the front tyre for landing. Moving the torso exchanges
 angular momentum with the machine until the wheels take load again.
 
-The throttle is the player's alone. The wrist turns it as far as the key or
-the trigger asks, at five full turns a second, whatever the wheels, the bars
-or the ground do. The clutch of the automatic box bites by the speed of the
-crank. Only where the rear wheel has to speed up a slower crank, after a shift at speed,
-does the left hand let it in gently, so that the tyre does not drag. So first gear lifts the front wheel on a road and
-digs on loose ground, and the rider answers that with their weight and the
-bars. Once the nose is up although they are over the bars, the right foot
-presses the rear brake against the engine. At a start in which the rear wheel
-only spins, both boots are out until the machine gets going, as at the start
-of a motocross race. The same rider serves keys and pad, even on a
-second full press. B controls the rear brake. The bike has ABS as on the
+The player's throttle and brake reach the machine on the same step,
+even during a wheelie or a slide. A request to walk back stops a
+forward roll first. With a boot planted and the throttle closed, the
+rider holds the lever at a standstill and releases it at the first
+request for gas. B controls the rear brake. The bike has ABS as on the
 [2024 Ténéré 700](https://cdn2.yamaha-motor.eu/prod/product-assets/2024/XTZ700/Factsheets/2024-XTZ700_en.pdf).
 Its 204 kg wet mass, 689 cm³ twin, 54 kW at 9,000 rpm and suspension travel
 follow the [manufacturer's data](https://cdn2.yamaha-motor.eu/prod/product-assets/2021/XTZ700/Factsheets/2021-XTZ700_en-GB.pdf).

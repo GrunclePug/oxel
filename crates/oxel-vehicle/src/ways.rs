@@ -8,7 +8,7 @@ params! {
     pub struct Ways {
         /// Both hands on the bars.
         pub bars: Bars = Bars::default(), "bars";
-        /// The hand on the throttle.
+        /// When to change gear.
         pub hand: Hand = Hand::default(), "throttle";
         /// Where they move their weight.
         pub trunk: Trunk = Trunk::default(), "trunk";
@@ -86,11 +86,9 @@ params! {
     }
 }
 params! {
-    /// The throttle. It is the player's.
+    /// Taking the next gear while the wheel spins.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Hand {
-        /// How fast a wrist turns it, in whole turns of the grip.
-        pub wrist: f64 = 5., "wrist" [1.0..=50., "1/s", 0.5];
         /// They take the next gear by how fast the machine goes, or this many times as fast
         /// while the rear wheel spins.
         pub spins: f64 = 1.3, "shifts up at a spin of" [1.0..=10., "", 0.1];
@@ -98,23 +96,6 @@ params! {
         pub drags: f64 = 0.5, "lets the clutch drag up to" [0.1..=2., unit::PERCENT, 0.05];
         /// They keep the gear while the machine pitches faster than this.
         pub shakes: f64 = 0.6, "keeps the gear from a pitch of" [0.1..=10., "rad/s", 0.1];
-        /// The right foot holds what the engine gives beyond the pull that leaves so much of its
-        /// load on the front wheel.
-        pub light: f64 = 0.12, "keeps on the front wheel" [0.0..=0.5, unit::PERCENT, 0.01];
-        /// And so much more of it in the tightest bend.
-        pub bends: f64 = 0.25, "keeps more of it in a bend" [0.0..=0.5, unit::PERCENT, 0.01];
-        /// How much harder than for a stop that foot can press.
-        pub presses: f64 = 2., "presses the rear brake by" [0.0..=4., unit::PERCENT, 0.05];
-        /// How far they pull the front lever at first.
-        pub first: f64 = 0.4, "front brake at first" [0.05..=1., unit::PERCENT, 0.05];
-        /// The slip of the front tread, over the speed, at which they pull no harder.
-        pub skids: f64 = 0.2, "front wheel slips up to" [0.02..=1., unit::PERCENT, 0.01];
-        /// How quickly they pull harder.
-        pub pulls: f64 = 4., "squeezes the lever" [0.1..=30., "1/s", 0.5];
-        /// And how quickly they let go of a wheel that skids.
-        pub releases: f64 = 12., "releases the lever" [0.1..=60., "1/s", 0.5];
-        /// How quickly that foot, or the hand on the lever, brings the wheel in the air back down.
-        pub lowers: f64 = 4., "brings a wheel down" [0.0..=15., "rad/s", 0.5];
     }
 }
 params! {
