@@ -232,6 +232,8 @@ pub enum Command {
 pub struct Report {
     pub remote: Option<Arc<crate::join::Remote>>,
     pub notice: Option<&'static str>,
+    /// Why their motorcycle does not do what they want of it.
+    pub says: Option<&'static str>,
     pub offline: bool,
     pub save_error: Option<Arc<str>>,
     pub features: Features,
@@ -483,6 +485,7 @@ impl Field {
             report: Report {
                 remote: None,
                 notice: None,
+                says: None,
                 offline: false,
                 save_error: None,
                 features: Features::default(),
@@ -636,8 +639,8 @@ impl Field {
         self.report.remote = (!self.report.offline).then_some(shown);
         self.report.notice = link
             .lagging
-            .then_some("World saves are over five seconds behind")
-            .or(link.says.map(|why| why.line()));
+            .then_some("World saves are over five seconds behind");
+        self.report.says = link.says.map(|why| why.line());
         if link.target.kind.key() != card.key {
             let link = self.link.take().expect("session");
             if let Some(wardrobe) = &mut self.wardrobe {
@@ -939,6 +942,18 @@ impl Field {
         self.whites = weather::Whites::default();
         self.look();
     }
+    /// The key takes hold of whatever they can reach. A motorcycle that lies there comes before
+    /// the wheel stop beside it, or they pull at that.
+    fn choose_hold(&mut self) {
+        let bike = self.crafts.iter().position(|(c, _)| c.key == "motorcycle");
+        let claims = bike.is_some_and(|i| {
+            let both = self.crafts.get_disjoint_mut([self.helm, i]);
+            both.is_ok_and(|[(_, walker), (_, bike)]| {
+                walker.walker().is_some_and(|who| bike.claims(who))
+            })
+        });
+        self.crafts[self.helm].1.spare_things(claims);
+    }
     fn enter(&mut self, card: &'static Card) {
         // The yard for new ships is on the map, and so is the pickup.
         if self.home.is_some()
@@ -967,7 +982,13 @@ impl Field {
             return;
         }
         let leaving = self.helm;
+        let stands = if card.is_person() {
+            self.crafts[leaving].1.off()
+        } else {
+            None
+        };
         let known = self.crafts.iter().position(|(c, _)| *c == card);
+        let mut holds = None;
         self.helm = known.unwrap_or_else(|| {
             let (from, craft) = &self.crafts[self.helm];
             let here = craft.show(&self.world);
@@ -998,9 +1019,13 @@ impl Field {
             // the bike. Keep the usual dry, clear fallback positions.
             if from.key == "motorcycle" && card.is_person() {
                 let left = DQuat::from_array(here.turn) * DVec3::X;
-                let side = if left.y > 0.5 { -1. } else { 1. };
+                let side = stands.unwrap_or(if left.y > 0.5 { -1. } else { 1. });
                 let (s, c) = here.heading().sin_cos();
-                for gap in [0.94, 1.17, 1.42] {
+                // Where there is no room on that side they get off on the other one.
+                for (side, gap) in [side, -side]
+                    .into_iter()
+                    .flat_map(|side| [0.75, 0.94, 1.17, 1.42].map(|gap| (side, gap)))
+                {
                     let by = gap * side;
                     let at = here.at.translated([by * c, 0., -by * s]);
                     let space = self.report.crafts.iter().all(|c| {
@@ -1011,6 +1036,7 @@ impl Field {
                         x.hypot(z) > 0.6 * (c.card.reach + card.reach)
                     });
                     if space && clear(&at) {
+                        holds = stands.map(|_| side);
                         return self.put(card, at, here.heading() - side * 0.5 * PI);
                     }
                 }
@@ -1035,6 +1061,9 @@ impl Field {
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
+        if let Some(side) = holds {
+            self.crafts[leaving].1.steps_off(side);
+        }
         if let Ok([(_, from), (_, into)]) = self.crafts.get_disjoint_mut([leaving, self.helm]) {
             if let Some(person) = from.walker() {
                 into.exchange(person, true);
@@ -1759,6 +1788,9 @@ impl Simulation for Field {
                 craft.attend(worker);
             }
         }
+        if on_foot && self.link.is_none() {
+            self.choose_hold();
+        }
         let helm = self.hands(orders.helm, dt);
         for (i, (_, craft)) in self.crafts.iter_mut().enumerate() {
             craft.steer((i == self.helm).then_some(&helm), dt);
@@ -1824,14 +1856,17 @@ impl Simulation for Field {
                 self.sound.saw(Some((cut_at, dbh)));
             }
         }
-        if self.link.is_none()
-            && let Some(i) = self.crafts.iter().position(|(c, _)| c.key == "motorcycle")
-        {
-            if let Ok([(_, walker), (_, bike)]) = self.crafts.get_disjoint_mut([self.helm, i]) {
+        if self.link.is_none() {
+            let bike = self.crafts.iter().position(|(c, _)| c.key == "motorcycle");
+            if let Some(i) = bike
+                && let Ok([(_, walker), (_, bike)]) = self.crafts.get_disjoint_mut([self.helm, i])
+            {
                 let who = if on_foot { walker.walker() } else { None };
                 bike.guide(who, &helm, dt);
             }
-            self.report.notice = self.crafts[i].1.says();
+            // The way out for whoever is stuck comes before anything about the bike.
+            let who = self.crafts[self.helm].1.says();
+            self.report.says = who.or(bike.and_then(|i| self.crafts[i].1.says()));
         }
         self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
@@ -2788,6 +2823,50 @@ pub(crate) mod tests {
                 "{hz} Hz moved {travel:?}"
             );
             assert!(after.seated.is_empty());
+        }
+    }
+
+    /// The picture of the player: they knelt at a wheel stop with both hands on it for good,
+    /// and the motorcycle lay beside them.
+    #[test]
+    fn the_key_picks_up_the_motorcycle_and_not_the_wheel_stop() {
+        let [machine, person] = ["motorcycle", "person"].map(|c| Card::find(c).unwrap());
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut field = grounds();
+            field.command(vec![Command::Enter(person), drives(0.)]);
+            assert!(field.step(dt));
+            let lays = |card, [x, z]: [f64; 2], heading, lean, above| Command::Lay {
+                card,
+                at: Location::new(x, 0., z),
+                heading,
+                tilt: [lean, 0.],
+                above,
+                bars: 0.,
+            };
+            field.command(vec![
+                lays(machine, [38.8, -2.5], 0.1, -1.3, 0.05),
+                lays(person, [36.74, -1.99], 1.81, 0., 0.),
+            ]);
+            for tick in 0..14 * hz {
+                if tick == 3 * hz / 2 {
+                    let Command::Orders(o) = drives(0.) else {
+                        unreachable!()
+                    };
+                    field.command(vec![Command::Tap(Helm {
+                        tapped: [egui::Key::F].into_iter().collect(),
+                        ..o.helm
+                    })]);
+                }
+                assert!(field.step(dt));
+            }
+            let bike = field.crafts.iter().find(|(c, _)| *c == machine).unwrap();
+            let shown = bike.1.show(&field.world);
+            let (turn, at) = (shown.turn, shown.at);
+            let up = glam::DQuat::from_array(turn) * glam::DVec3::Y;
+            let who = field.crafts[field.helm].1.walker().unwrap();
+            let gap = who.hips().relative_to(at);
+            assert!(up.y > 0.9, "{hz} Hz: up {up:.2}, they are at {gap:.1?}");
         }
     }
 

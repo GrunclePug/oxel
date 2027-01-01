@@ -59,6 +59,7 @@ impl Actor {
     }
     fn pose(&self, bodies: &Bodies, world: &Domain) -> Pose {
         let mut hubs = Vec::new();
+        let mut squat = [0; 2];
         let (at, turn, velocity, asleep) = match self {
             Self::Rig(v) => return v.picture(),
             Self::Boat(b) => {
@@ -67,6 +68,9 @@ impl Actor {
             }
             Self::Feet(p) => {
                 hubs = p.falling_joints();
+                squat = p
+                    .heaving()
+                    .map_or(squat, |v| v.map(|x| (100. * x).round() as u8));
                 (p.at(), DQuat::from_rotation_y(p.yaw()), p.velocity(), false)
             }
             Self::Wood(w) => return w.pose(bodies, world),
@@ -77,6 +81,7 @@ impl Actor {
             velocity,
             stand: 0,
             hubs,
+            squat,
             asleep,
         }
     }
@@ -406,8 +411,17 @@ impl Roster {
                 && let Some(was) = previous
             {
                 let origin = self.entries[was].actor.pose(&self.bodies, world);
+                let stands = self.stands(was);
+                let mut yaw = 0.;
                 let turn = DQuat::from_array(origin.turn);
-                let step = if self.entries[was].tag.kind == Kind::Motorcycle {
+                let step = if let Some(side) = stands {
+                    // They stand there with their hands on it.
+                    let way = turn * glam::DVec3::Z;
+                    let heading = libm::atan2(way.x, way.z);
+                    yaw = heading - side * std::f64::consts::FRAC_PI_2;
+                    let left = glam::DVec3::Y.cross(way);
+                    left.normalize_or(glam::DVec3::X) * (0.75 * side)
+                } else if self.entries[was].tag.kind == Kind::Motorcycle {
                     // A bar can be on the ground. Step out horizontally
                     // on that side to get the lower hand under it.
                     let left = turn * glam::DVec3::X;
@@ -424,7 +438,7 @@ impl Roster {
                 let bed = world.sample(at);
                 at.local[1] = bed.height + bed.water;
                 if let Actor::Feet(person) = &mut self.entries[id].actor {
-                    person.relocate(at, 0.);
+                    person.relocate(at, yaw);
                 }
             }
             if kind == Kind::Person && id == new_id && self.decks.is_empty() {
@@ -437,6 +451,15 @@ impl Roster {
                 v.take(seat.into(), Keys::Owner)?;
             }
             e.driver = Some(seat);
+            if let Some(was) = previous
+                && self.stands(was).is_some()
+            {
+                if kind == Kind::Person {
+                    self.parts(seat, was, id);
+                } else {
+                    self.drops(was);
+                }
+            }
         }
         if let Some((on, f)) = input.finish {
             // Only the guest driven before or after this command belongs
@@ -456,6 +479,7 @@ impl Roster {
             self.entries[id].finish = self.entries[was].finish.map(crate::Finish::dismounted);
         }
         if matches!(input.action, Some(crate::Action::Rescue)) {
+            self.gets_up(seat, world);
             self.rescue(seat, world);
         } else if kind == Kind::Person
             && let Some(action) = input.action

@@ -3,7 +3,7 @@
 mod distant;
 mod marks;
 mod picture;
-const VERSION: u16 = 14;
+const VERSION: u16 = 15;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
@@ -180,6 +180,9 @@ pub struct Pose {
     pub hubs: Vec<(Location, [f64; 4])>,
     /// Side stand stroke. A fully deployed shoe is 255.
     pub stand: u8,
+    /// How far down the hips of a walker are who lifts something, cm, and how far the back
+    /// bows, in hundredths of a radian. Both 0 for everybody else.
+    pub squat: [u8; 2],
     pub asleep: bool,
 }
 

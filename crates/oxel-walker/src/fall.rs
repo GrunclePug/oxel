@@ -4,6 +4,7 @@
 mod contact;
 mod control;
 mod dynamics;
+pub mod free;
 mod motor;
 pub mod plan;
 mod segment;
@@ -190,7 +191,7 @@ impl Person {
             mobility,
             free: [0.; 6],
         };
-        let pieces = Pieces::new(parts.map(|(at, r)| {
+        let pieces = Pieces::new(parts.map(|(at, r, _)| {
             crate::solid::part(Shape::ball(r), 0., 0.).at((at - tree.center).to_array())
         }));
         Some((body, pieces))
@@ -450,6 +451,17 @@ impl Person {
             v: guide.force * h,
             w: guide.torque * h,
         };
+        for press in &goal.presses {
+            // Along the limb from its socket, which is where the body takes the reaction.
+            let holds = if press.limb < 2 { Chest } else { Pelvis } as usize;
+            let back = -press.force * h;
+            push[holds].v += back;
+            push[holds].w += (press.at - tree.link[holds].joint).cross(back);
+            let at = V::from(self.hip) + press.at;
+            let deck = &mut self.decks[press.deck];
+            deck.push(at.to_array(), (-back).to_array(), self.origin, ahead);
+            self.books.feet = (V::from(self.books.feet) + back).to_array();
+        }
         solve.apply(&mut push);
         for (s, step) in motion.iter_mut().zip(&push) {
             s.v += step.v;

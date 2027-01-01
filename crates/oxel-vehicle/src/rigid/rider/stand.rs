@@ -18,6 +18,8 @@ const SHOE: Vec3 = [0.047, -0.106, -0.331];
 pub(super) const TOUCHES: f64 = 0.25;
 /// Thickness of the plate that is bolted under the shoe, m.
 const PLATE: f64 = 0.005;
+/// Nobody leaves a bike whose weight is closer than this to going over the stand, m.
+const SPARE: f64 = 0.04;
 
 /// How the stand turns about its hinge, `out` of the way down.
 fn swings(out: f64) -> Quat {
@@ -56,7 +58,21 @@ impl Vehicle {
             || (!self.is_level() && (self.chassis_grounded || self.speed() < how.still))
     }
 
-    /// Whether it stands there without anybody: the shoe bears its share, and it moves no more.
+    /// How far its weight is inside the triangle of both tyres and the foot of the stand, m.
+    /// Beyond that it goes over the stand, or over its tyres to the other side.
+    pub fn stand_spare(&self) -> Option<f64> {
+        let flat = |[x, _, z]: Vec3| [x, 0., z];
+        let front = self.wheels[0].point;
+        let from = |p: Vec3| flat(sub(p, front));
+        let weight = from(self.center_of_mass());
+        let inside = |edge: Vec3| dot(cross(unit_or(edge, Z), weight), Y);
+        let rear = self.wheels[self.wheels.len() - 1].point;
+        // The stand is on the left. Seen from the front tyre the weight is between the two.
+        Some(inside(from(self.stand_shoe()?)).min(-inside(from(rear))))
+    }
+
+    /// Whether it stands there without anybody: the shoe bears its share, the weight is well
+    /// inside of it, and it moves no more.
     pub fn rests_on_stand(&self) -> bool {
         let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
             return false;
@@ -64,6 +80,7 @@ impl Vehicle {
         let how = &r.ways.feet;
         s.stand.down
             && s.stand.load > 0.03 * self.mass() * self.gravity
+            && self.stand_spare().is_some_and(|m| m > SPARE)
             && self.creeps() < how.still
             && self.lean()[1].abs() < how.quiet
             && !self.chassis_grounded
@@ -97,11 +114,6 @@ impl Vehicle {
     fn is_level(&self) -> bool {
         let steep = self.build.rider.map_or(0., |r| r.ways.feet.steep);
         self.up()[1] > steep.cos()
-    }
-
-    /// Lean at which the shoe of the stand is sure to bear on the ground that it is over, rad.
-    pub fn leans_on_stand(&self) -> f64 {
-        TOUCHES + self.stance.as_deref().map_or(0., |s| s.slope)
     }
 
     /// Put the stand down before getting out of the saddle. This cannot

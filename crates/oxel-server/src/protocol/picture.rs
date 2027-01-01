@@ -10,6 +10,7 @@ struct Picture {
     velocity: [f64; 3],
     hubs: Vec<([i32; 3], [i16; 4])>,
     stand: u8,
+    squat: [u8; 2],
     asleep: bool,
 }
 
@@ -29,6 +30,7 @@ pub(super) fn serialize<S: Serializer>(p: &Pose, s: S) -> Result<S::Ok, S::Error
             })
             .collect(),
         stand: p.stand,
+        squat: p.squat,
         asleep: p.asleep,
     }
     .serialize(s)
@@ -57,6 +59,7 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Pose, D::Er
         velocity: p.velocity,
         hubs,
         stand: p.stand,
+        squat: p.squat,
         asleep: p.asleep,
     })
 }
@@ -108,6 +111,7 @@ mod tests {
                         velocity: p.velocity(),
                         hubs,
                         stand: 0,
+                        squat: [0; 2],
                         asleep: false,
                     },
                 }
@@ -192,6 +196,7 @@ mod tests {
                 velocity: p.velocity(),
                 hubs: p.falling_joints(),
                 stand: 0,
+                squat: [0; 2],
                 asleep: false,
             }
         };

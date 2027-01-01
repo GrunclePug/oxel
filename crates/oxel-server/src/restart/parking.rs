@@ -50,6 +50,9 @@ pub struct Rig {
     // Transient edge since the last handoff to the writer.
     left: bool,
     sleeping: bool,
+    // Whether the driver wants to get off a motorcycle.
+    parts: bool,
+    parting: oxel_walker::motorcycle::Parting,
 }
 
 #[derive(Default)]
@@ -102,6 +105,8 @@ impl Rig {
             pushes: vec![],
             left: false,
             sleeping: false,
+            parts: false,
+            parting: Default::default(),
         }
     }
 
@@ -123,6 +128,7 @@ impl Rig {
     pub fn drive(&mut self, player: u64, input: Controls) -> Result<()> {
         ensure!(self.seat.driver == Some(player), "not driving this vehicle");
         self.body.side_stand(false);
+        self.parts = false;
         self.seat.controls = input;
         Ok(())
     }
@@ -141,19 +147,29 @@ impl Rig {
         let ground = Dry(world, origin);
         let yaw = self.body.faces([x, z], self.body.yaw(), &ground);
         self.body.relocate(x, z, yaw, &Dry(world, origin));
-        self.body.rest_on_stand();
+        world.let_go(self.body.first);
+        if self.seat.driver.is_none() {
+            self.body.rest_on_stand();
+        }
         self.hold = Default::default();
         self.park.wake();
     }
 
     pub fn ready_to_leave(&mut self) -> bool {
-        if self.body.can_dismount() {
+        if self.parting.lets_go(&self.body) {
             return true;
         }
+        self.parts = true;
         self.brake();
         self.seat.controls.steer = 0.;
         self.body.side_stand(true);
         false
+    }
+
+    /// One tick in which the driver may be waiting to get off.
+    pub fn waits(&mut self, dt: f64) {
+        let wants = self.parts && self.seat.driver.is_some();
+        self.parting.step(wants, &self.body, dt);
     }
 
     pub fn leave(&mut self, player: u64) {
@@ -266,6 +282,8 @@ impl Rig {
             pending,
             detail: Detail::Full,
             sleeping: park.asleep(),
+            parts: false,
+            parting: Default::default(),
             park,
             hold: Default::default(),
             solid: [None, None],
@@ -323,6 +341,7 @@ impl Rig {
                 .map(|w| (at(w.position), w.orientation))
                 .collect(),
             stand: (self.body.stand_travel() * 255.).round() as u8,
+            squat: [0; 2],
             asleep: self.park.asleep(),
         }
     }

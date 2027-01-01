@@ -172,6 +172,12 @@ pub trait Craft: Send {
     fn dismount(&self) -> Option<&'static Card> {
         None
     }
+    /// The side on which they get off, 1 for its left, if it matters.
+    fn off(&self) -> Option<f64> {
+        None
+    }
+    /// They got off on that side and have their hands on it.
+    fn steps_off(&mut self, _side: f64) {}
     fn can_mount(&self) -> bool {
         true
     }
@@ -181,6 +187,12 @@ pub trait Craft: Send {
     }
     /// A walker can put both hands on a stopped motorcycle.
     fn guide(&mut self, _who: Option<&mut oxel_walker::Person>, _helm: &Helm, _dt: f64) {}
+    /// What they want to take hold of is this and no thing that is nearer.
+    fn claims(&self, _who: &oxel_walker::Person) -> bool {
+        false
+    }
+    /// Their hands leave the things around them alone.
+    fn spare_things(&mut self, _spares: bool) {}
     /// Why that did not work, for the player.
     fn says(&self) -> Option<&'static str> {
         None

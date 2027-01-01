@@ -539,10 +539,10 @@ pub(super) fn parts(
     tree: &Tree,
     body: &Skeleton,
     scale: f64,
-) -> impl Iterator<Item = (V, f64)> + use<> {
+) -> impl Iterator<Item = (V, f64, usize)> + use<> {
     pads(tree, body, scale)
         .into_iter()
-        .map(|p| (p.center, p.radius))
+        .map(|p| (p.center, p.radius, p.joint))
 }
 
 /// The world's collision solver returns one wrench about the centre of

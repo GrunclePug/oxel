@@ -87,6 +87,8 @@ pub struct Remote {
     pub guests: Vec<Shown>,
     pub timber: Vec<poles::Seen>,
     pub parked: Vec<(&'static Card, Location)>,
+    /// Theirs lies on its side.
+    pub down: bool,
     leader: Option<Location>,
 }
 
@@ -426,9 +428,7 @@ impl Game {
             }
             // Nobody mounts it where it lies. Once they have picked it up they may not want to.
             self.says = view.says;
-            if self.says == Some(Why::LiftIt) && mine.kind == Kind::Person {
-                self.input.craft = Some(Kind::Person);
-            }
+            self.input.craft = still_wants(self.input.craft, self.says, mine.kind);
             self.target = mine;
             self.previous = std::mem::replace(&mut self.latest, view.guests);
             self.interval = self.received.elapsed().as_secs_f64().clamp(0.01, 0.25);
@@ -549,6 +549,8 @@ impl Game {
                 && let Some(card) = Card::find(row.kind.key())
             {
                 picture.parked.push((card, pose.at));
+                let up = DQuat::from_array(pose.turn) * DVec3::Y;
+                picture.down |= row.kind == Kind::Motorcycle && up.y < 0.8;
             }
             match row.kind {
                 Kind::Pickup => {
@@ -612,6 +614,26 @@ impl Game {
             anyhow::bail!("{e}");
         }
         Ok(())
+    }
+}
+
+/// What they ask for after the host has answered. Who is told to lift the motorcycle stays what
+/// they are. Any other vehicle that they ask for meanwhile has nothing to do with that.
+fn still_wants(asked: Option<Kind>, says: Option<Why>, now: Kind) -> Option<Kind> {
+    if says == Some(Why::LiftIt) && asked == Some(Kind::Motorcycle) {
+        Some(now)
+    } else {
+        asked
+    }
+}
+#[test]
+fn a_motorcycle_on_its_side_keeps_nobody_out_of_the_pickup() {
+    let lift = Some(Why::LiftIt);
+    for now in [Kind::Person, Kind::Pickup] {
+        assert_eq!(still_wants(Some(Kind::Motorcycle), lift, now), Some(now));
+        assert_eq!(still_wants(Some(Kind::Buggy), lift, now), Some(Kind::Buggy));
+        let asked = Some(Kind::Motorcycle);
+        assert_eq!(still_wants(asked, None, now), asked);
     }
 }
 
@@ -748,6 +770,7 @@ mod tests {
             velocity: [0.; 3],
             hubs: vec![],
             stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let driving = guest(sedan.as_mut(), &world, &pose, true, 0.);
@@ -766,6 +789,7 @@ mod tests {
             velocity: [0.; 3],
             hubs: vec![],
             stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let folded = guest(bike.as_mut(), &world, &pose, true, 0.);
@@ -798,6 +822,7 @@ mod tests {
                 velocity: [0., 0., -0.62],
                 hubs: vec![],
                 stand: 0,
+                squat: [0; 2],
                 asleep: false,
             };
             let mut low = [1_f64; 2];
@@ -852,6 +877,7 @@ mod tests {
                     velocity: [0.; 3],
                     hubs: vec![],
                     stand: 0,
+                    squat: [0; 2],
                     asleep: false,
                 };
                 for _ in 0..hz / 2 {
@@ -884,6 +910,7 @@ mod tests {
             velocity: pose.velocity,
             hubs: wheels.iter().map(|w| (w.position, w.orientation)).collect(),
             stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let trim = oxel_server::Trim {
@@ -1153,6 +1180,7 @@ mod tests {
                 hubs: vec![(at, turn); 4],
                 velocity: [0.; 3],
                 stand: 0,
+                squat: [0; 2],
                 asleep: false,
             }
         };
@@ -1182,6 +1210,7 @@ mod tests {
             velocity: start.velocity,
             hubs: start.wheels.map(|w| (w.position, w.orientation)).to_vec(),
             stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let mut error = 1.;
@@ -1218,6 +1247,7 @@ fn a_falling_neighbour_keeps_their_hips_and_shoulders_above_the_floor() {
             .map(|j| (pose.place.translated(j.at), j.turn))
             .collect(),
         stand: 0,
+        squat: [0; 2],
         asleep: false,
     };
     let seen = guest(peer.as_mut(), &world, &down, true, 0.)
@@ -1243,6 +1273,7 @@ fn a_falling_neighbour_or_owner_is_released_only_once() {
         velocity: [0.; 3],
         hubs: vec![],
         stand: 0,
+        squat: [0; 2],
         asleep: false,
     };
     actor.release(
@@ -1293,6 +1324,7 @@ fn a_neighbour_moves_continuously_into_and_out_of_a_fall() {
         velocity: [0.; 3],
         hubs: vec![],
         stand: 0,
+        squat: [0; 2],
         asleep: false,
     };
     let pose = p.shown().pose();
