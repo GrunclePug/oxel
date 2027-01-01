@@ -290,7 +290,7 @@ pub fn plain() -> Rows {
 /// The gauges over the bar, from a table: error over wave height, with one
 /// shift of time for all.
 pub fn bar(cell: f64) -> Rows {
-    let table = include_str!("../../../../oxel-hydro/data/sea/bar.csv");
+    let table = include_str!("../../../../../oxel-hydro/data/sea/bar.csv");
     let rows: Vec<Vec<f64>> = table
         .lines()
         .filter(|l| !l.starts_with(['#', 't']))

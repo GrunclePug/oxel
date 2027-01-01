@@ -61,7 +61,7 @@ pub fn four(law: Law, blades: usize, area: f64, pitch: f64) -> [f64; 2] {
         ..wageningen(1., blades, area, pitch)
     };
     let table: Vec<_> = numbers(include_str!(
-        "../../../../oxel-boat/data/fourquadrant_table.csv"
+        "../../../../../oxel-boat/data/fourquadrant_table.csv"
     ))
     .into_iter()
     .filter(|r| r[0] == blades as f64 && r[1] == area && r[2] == pitch)
@@ -131,12 +131,13 @@ pub fn open_water() -> Rows {
 
 /// VP1304 of SVA Potsdam: five blades, skewed, controllable pitch.
 pub fn vp1304() -> Propeller {
-    let mut table: Vec<[f64; 5]> =
-        numbers(include_str!("../../../../oxel-boat/data/pptc_geometry.csv"))
-            .iter()
-            .map(|r| [r[0], r[3], r[5], r[13], r[11]])
-            .filter(|r| r.iter().all(|x| x.is_finite()))
-            .collect();
+    let mut table: Vec<[f64; 5]> = numbers(include_str!(
+        "../../../../../oxel-boat/data/pptc_geometry.csv"
+    ))
+    .iter()
+    .map(|r| [r[0], r[3], r[5], r[13], r[11]])
+    .filter(|r| r.iter().all(|x| x.is_finite()))
+    .collect();
     if table.last().expect("the table has rows")[0] < 1. {
         let t = *table.last().expect("the table has rows");
         table.push([1., 0., t[2], t[3], t[4]]);
@@ -187,7 +188,7 @@ pub fn cavitation() -> Rows {
     }
     let kca = kca514();
     let tests = numbers(include_str!(
-        "../../../../oxel-boat/data/kca514_cavitation.csv"
+        "../../../../../oxel-boat/data/kca514_cavitation.csv"
     ));
     for (id, sigma) in [
         ("prop.cav.kca2", 2.0),
@@ -381,7 +382,7 @@ pub fn side_and_jet() -> Rows {
     }
     out.push(("prop.jet.books".into(), (given - thrust).abs() / size));
     // The hole deepens until the water at its bottom has one known speed.
-    let tests = numbers(include_str!("../../../../oxel-boat/data/scour.csv"));
+    let tests = numbers(include_str!("../../../../../oxel-boat/data/scour.csv"));
     let tests: Vec<_> = tests.iter().take(9).collect();
     let share = |r: &Vec<f64>, height: f64| on_bed(r[6], 0.01 * r[2], 0.01 * height)[0];
     let end = tests[..3]

@@ -14,7 +14,7 @@ mod weather;
 mod winter;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-sky/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../../oxel-sky/data/expected.json")));
 
 pub const RIGS: &[Rig] = &[
     air::EARTH,

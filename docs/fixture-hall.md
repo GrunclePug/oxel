@@ -14,7 +14,7 @@ The [scene checks](../crates/oxel-validation/tests/scenes/scenes.rs) also
 exercise 30 and 144 Hz. The [specific guards](GUARDS.md#hall-guards) cover
 the quantities that need more than a completed run. For the experiments
 with reference data, see the [source notes](../crates/oxel-validation/data/scenes/SOURCES.md)
-and the [companion rigs](../crates/oxel-validation/src/subjects).
+and the [companion rigs](../crates/oxel-validation/src/rigs/subjects).
 The table distinguishes direct measurements from similarity scaling,
 design inputs, fitted laws and predictions. The experiment takes the stated
 inputs. Comparison curves never set body positions or velocities.

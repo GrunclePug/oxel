@@ -247,7 +247,7 @@ fn drive(bench: &mut Bench, ground: Column) {
             .collect();
         let row: String = means
             .iter()
-            .map(|(mean, _)| format!("{:>10}", crate::short(*mean)))
+            .map(|(mean, _)| format!("{:>10}", crate::rigs::short(*mean)))
             .collect();
         println!("{:<14}{row} {unit}", what);
         let (usual, doubt) = means[RATES.len() - 1];

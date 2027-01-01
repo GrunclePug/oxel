@@ -52,7 +52,7 @@ pub fn rows(text: &str) -> Vec<Row> {
 macro_rules! table {
     ($name:literal) => {
         crate::subjects::sky::table::rows(include_str!(concat!(
-            "../../../../oxel-sky/data/",
+            "../../../../../oxel-sky/data/",
             $name
         )))
     };

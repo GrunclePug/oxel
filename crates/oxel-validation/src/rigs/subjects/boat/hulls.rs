@@ -29,7 +29,9 @@ pub fn fridsma_tank(deadrise: f64, slender: f64, load: f64, from_stem: f64) -> T
 }
 /// Errors of drag over weight and of trim for one figure of the report.
 fn figure(name: &str) -> [f64; 2] {
-    let table = rows(include_str!("../../../../oxel-boat/data/fridsma_calm.csv"));
+    let table = rows(include_str!(
+        "../../../../../oxel-boat/data/fridsma_calm.csv"
+    ));
     let number = |r: &[&str], i: usize| r[i].parse::<f64>().unwrap_or(f64::NAN);
     let mut runs: Vec<(String, i64)> = table
         .iter()

@@ -86,7 +86,7 @@ pub const RIGS: &[Rig] = &[
 /// Pre-set benchmark targets from `crates/oxel-bodies/data/bolts/expected.json`.
 static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
     Targets::read(include_str!(
-        "../../../oxel-bodies/data/bolts/expected.json"
+        "../../../../oxel-bodies/data/bolts/expected.json"
     ))
 });
 

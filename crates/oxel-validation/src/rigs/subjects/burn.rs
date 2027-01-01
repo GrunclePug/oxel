@@ -138,7 +138,7 @@ pub const RIGS: &[Rig] = &[
 
 static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
     Targets::read(include_str!(
-        "../../../oxel-vehicle/data/burn/expected.json"
+        "../../../../oxel-vehicle/data/burn/expected.json"
     ))
 });
 static GAS: LazyLock<Gas> = LazyLock::new(Gas::nasa);
@@ -153,7 +153,7 @@ const SEA: f64 = 101_325.;
 
 fn equilibrium(b: &mut Bench) {
     let (mut worst, mut shares) = ([0f64; 2], 0f64);
-    for line in include_str!("../../../oxel-vehicle/data/burn/cea.tsv")
+    for line in include_str!("../../../../oxel-vehicle/data/burn/cea.tsv")
         .lines()
         .skip(1)
     {
@@ -700,17 +700,18 @@ fn sand_crater(b: &mut Bench) {
         std::collections::BTreeMap::<&str, Vec<[f64; 2]>>::new(),
         vec![],
     );
-    let rows: Vec<(&str, Vec<f64>)> = include_str!("../../../oxel-vehicle/data/burn/craters.tsv")
-        .lines()
-        .skip(1)
-        .map(|line| {
-            let (who, rest) = line
-                .split_once('\t')
-                .expect("a crater starts with the name of who dug it");
-            let numbers = rest.split('\t').map(|x| x.parse().unwrap_or(f64::NAN));
-            (who, numbers.collect())
-        })
-        .collect();
+    let rows: Vec<(&str, Vec<f64>)> =
+        include_str!("../../../../oxel-vehicle/data/burn/craters.tsv")
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let (who, rest) = line
+                    .split_once('\t')
+                    .expect("a crater starts with the name of who dug it");
+                let numbers = rest.split('\t').map(|x| x.parse().unwrap_or(f64::NAN));
+                (who, numbers.collect())
+            })
+            .collect();
     // One run for all times of a series.
     for series in rows.chunk_by(|a, b| a.0 == b.0 && a.1[..9] == b.1[..9]) {
         let (who, v) = (series[0].0, &series[0].1);
@@ -1415,9 +1416,11 @@ fn four() -> Make {
 
 fn petrol_stand(b: &mut Bench) {
     let (big, small) = (Make::v6(&GAS), four());
-    let lv3 = Test::read(include_str!("../../../oxel-vehicle/data/burn/epa-lv3.tsv"));
+    let lv3 = Test::read(include_str!(
+        "../../../../oxel-vehicle/data/burn/epa-lv3.tsv"
+    ));
     let mazda = Test::read(include_str!(
-        "../../../oxel-vehicle/data/burn/epa-mazda.tsv"
+        "../../../../oxel-vehicle/data/burn/epa-mazda.tsv"
     ));
     for (id, make, tests) in [
         ("c-v6-torque", &big, &lv3),

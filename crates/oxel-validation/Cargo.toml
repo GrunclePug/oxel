@@ -34,9 +34,15 @@ oxel-walker = { workspace = true, optional = true }
 [dev-dependencies]
 libtest-mimic.workspace = true
 
+[[bin]]
+name = "oxel-validation"
+path = "src/main.rs"
+required-features = ["rigs"]
+
 [[test]]
 name = "rigs"
 harness = false
+required-features = ["rigs"]
 
 [[test]]
 name = "scenes_scenes"

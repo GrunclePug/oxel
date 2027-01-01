@@ -81,7 +81,7 @@ pub const RIGS: &[Rig] = &[
 ];
 
 pub(super) static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-space/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../../oxel-space/data/expected.json")));
 static SKY: LazyLock<Arc<Sky>> = LazyLock::new(|| Arc::new(Sky::solar()));
 const EARTH: usize = 2;
 const MOON: usize = 3;

@@ -13,8 +13,11 @@ mod lips;
 mod tank;
 mod wind;
 
-static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-hydro/data/sea/expected.json")));
+static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
+    Targets::read(include_str!(
+        "../../../../oxel-hydro/data/sea/expected.json"
+    ))
+});
 
 /// Readings by the id of their target.
 type Rows = Vec<(String, f64)>;

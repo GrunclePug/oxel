@@ -15,7 +15,7 @@ pub(super) use props::vp1304;
 type Rows = Vec<(String, f64)>;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-boat/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../../oxel-boat/data/expected.json")));
 
 /// What the model misses, by the reason.
 const GAPS: &[(&str, &[&str])] = &[

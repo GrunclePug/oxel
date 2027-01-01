@@ -40,7 +40,7 @@ pub const RIGS: &[Rig] = &[
 
 static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
     Targets::read(include_str!(
-        "../../../oxel-space/data/terrain/expected.json"
+        "../../../../oxel-space/data/terrain/expected.json"
     ))
 });
 static WORLD: LazyLock<World> = LazyLock::new(|| {

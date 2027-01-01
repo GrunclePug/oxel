@@ -150,11 +150,11 @@ impl std::fmt::Display for Table {
                     .map(|i| {
                         format!(
                             " {:>10}",
-                            crate::short(row.got[i]) + if row.holds(i) { "" } else { "!" }
+                            crate::rigs::short(row.got[i]) + if row.holds(i) { "" } else { "!" }
                         )
                     })
                     .collect();
-                let [low, high] = [*row.range.start(), *row.range.end()].map(crate::short);
+                let [low, high] = [*row.range.start(), *row.range.end()].map(crate::rigs::short);
                 let mark = if row.misses { "MISS" } else { "" };
                 writeln!(
                     f,
@@ -186,7 +186,7 @@ impl std::fmt::Display for Table {
                 a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
             });
             if let Some(((what, row), i)) = worst {
-                let [was, is] = [row.got[USUAL], row.got[i]].map(crate::short);
+                let [was, is] = [row.got[USUAL], row.got[i]].map(crate::rigs::short);
                 writeln!(
                     sum,
                     "| {name} | 1/{from} | 1/{to} | {what} | {was} | {is} at 1/{} |",

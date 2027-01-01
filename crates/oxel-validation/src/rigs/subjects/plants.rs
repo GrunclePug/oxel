@@ -101,7 +101,7 @@ pub const RIGS: &[Rig] = &[
 ];
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-plants/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../../oxel-plants/data/expected.json")));
 
 /// Misses that nobody has closed, by the reason. Each is compared all the same.
 const GAPS: &[(&str, &[&str])] = &[
@@ -412,7 +412,7 @@ fn stumps(bench: &mut Bench) {
 }
 
 /// DBH, height and measured period of 24 spruces near Davos (Jonsson 2007).
-const DAVOS: [[f64; 3]; 24] = include!("../../../oxel-plants/data/davos.in");
+const DAVOS: [[f64; 3]; 24] = include!("../../../../oxel-plants/data/davos.in");
 fn sway(bench: &mut Bench) {
     let period = |kind, d, h| {
         let tree = Tree::new(kind, d, h);

@@ -71,7 +71,7 @@ pub fn shoal(cell: f64) -> Rows {
         let [a, b] = sums[i].map(|v| v / total);
         8f64.sqrt() * (b - a * a).max(0.).sqrt() / height
     };
-    let table: Vec<[f64; 4]> = include_str!("../../../../oxel-hydro/data/sea/shoal.csv")
+    let table: Vec<[f64; 4]> = include_str!("../../../../../oxel-hydro/data/sea/shoal.csv")
         .lines()
         .skip(3)
         .map(|l| {

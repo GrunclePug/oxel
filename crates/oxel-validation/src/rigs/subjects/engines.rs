@@ -4,10 +4,10 @@ use crate::{Bench, Rig, tick, ticks};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{CELL, Column, Domain, Location, systems::Slot};
 
-#[path = "../../../oxel-bodies/examples/flat.rs"]
+#[path = "../../../../oxel-bodies/examples/flat.rs"]
 #[expect(dead_code, reason = "its `main` is for the example alone")]
 mod flat;
-#[path = "../../../oxel-bodies/examples/guest.rs"]
+#[path = "../../../../oxel-bodies/examples/guest.rs"]
 #[expect(dead_code, reason = "its `main` is for the example alone")]
 mod guest;
 use flat::{Flat, Form};

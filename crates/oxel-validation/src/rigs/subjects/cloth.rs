@@ -16,7 +16,7 @@ type Rows = Vec<(String, f64)>;
 
 static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
     Targets::read(include_str!(
-        "../../../oxel-bodies/data/cloth/expected.json"
+        "../../../../oxel-bodies/data/cloth/expected.json"
     ))
 });
 

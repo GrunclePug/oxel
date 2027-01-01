@@ -11,7 +11,7 @@ use oxel_sky::{
 };
 use std::time::Instant;
 
-#[path = "../../oxel-validation/src/subjects/sky/weather/year.rs"]
+#[path = "../../oxel-validation/src/rigs/subjects/sky/weather/year.rs"]
 mod year;
 use year::{WINTER, Year, latitude};
 

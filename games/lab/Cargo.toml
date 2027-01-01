@@ -17,7 +17,7 @@ pads = ["oxel-input/pads"]
 tempfile.workspace = true
 
 [dependencies]
-oxel-input.workspace = true
+oxel-input = { workspace = true, features = ["window"] }
 anyhow.workspace = true
 bytemuck.workspace = true
 clap.workspace = true
