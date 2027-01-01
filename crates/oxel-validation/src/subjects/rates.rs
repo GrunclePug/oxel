@@ -128,7 +128,7 @@ impl Geology for Level {
 }
 
 /// `rate` says how many ticks a second there are at a time.
-fn run(ground: Column, rate: impl Fn(f64) -> f64) -> [f64; WHAT.len()] {
+fn run(ground: Column, full: f64, rate: impl Fn(f64) -> f64) -> [f64; WHAT.len()] {
     let mut world = Domain::new_with_pickup(Level(
         ground,
         if ground.snow_depth > 0. { -8. } else { 12. },
@@ -147,7 +147,7 @@ fn run(ground: Column, rate: impl Fn(f64) -> f64) -> [f64; WHAT.len()] {
             } else if past(start) {
                 0.6
             } else {
-                1.
+                full
             },
             steer: if past(start) && !past(start + curve) {
                 0.6
@@ -216,27 +216,45 @@ fn falters(time: f64) -> f64 {
     }
 }
 
+/// Two drives that differ by a hair in the throttle leave clouds 3 % apart, at any tick
+/// length. So each tick length drives this often, and the means are compared.
+const STARTS: usize = 4;
+
 fn drive(bench: &mut Bench, ground: Column) {
-    let all: Vec<_> = (0..=RATES.len())
-        .into_par_iter()
-        .map(|i| match RATES.get(i) {
-            Some(&rate) => run(ground, |_| rate),
-            None => run(ground, falters),
-        })
-        .collect();
+    // One start after the other: six of these worlds at once fill enough memory.
+    let all = std::array::from_fn::<_, STARTS, _>(|n| {
+        let full = 1. - 0.004 * n as f64;
+        (0..=RATES.len())
+            .into_par_iter()
+            .map(|i| match RATES.get(i) {
+                Some(&rate) => run(ground, full, |_| rate),
+                None => run(ground, full, falters),
+            })
+            .collect::<Vec<_>>()
+    });
     let head: String = RATES.iter().map(|r| format!("{r:>10}")).collect();
     println!("{:<14}{head}{:>10}", "ticks a second", "60-15-60");
     for (k, (what, unit, by)) in WHAT.iter().enumerate() {
-        let row: String = all
+        // The mean of each tick length, and the square of its standard error over the mean.
+        let means: Vec<_> = (0..=RATES.len())
+            .map(|i| {
+                let n = STARTS as f64;
+                let got = all.each_ref().map(|drives| drives[i][k]);
+                let mean = got.iter().sum::<f64>() / n;
+                let off: f64 = got.iter().map(|v| (v - mean).powi(2)).sum();
+                (mean, off / (n - 1.) / n / mean.powi(2).max(1e-18))
+            })
+            .collect();
+        let row: String = means
             .iter()
-            .map(|r| format!("{:>10}", crate::short(r[k])))
+            .map(|(mean, _)| format!("{:>10}", crate::short(*mean)))
             .collect();
         println!("{:<14}{row} {unit}", what);
-        let usual = all[RATES.len() - 1][k];
+        let (usual, doubt) = means[RATES.len() - 1];
         if usual == 0. {
             continue;
         }
-        for (i, got) in all
+        for (i, (got, unsure)) in means
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != RATES.len() - 1)
@@ -244,11 +262,13 @@ fn drive(bench: &mut Bench, ground: Column) {
             let name = RATES
                 .get(i)
                 .map_or("60, then 15".into(), |r| format!("{r}"));
+            // What these few drives cannot tell from chance is no fault.
+            let by = by + 2. * (doubt + unsure).sqrt();
             bench
                 .within(
                     &format!("{what} at {name}/s over that at 240/s"),
                     "",
-                    got[k] / usual,
+                    got / usual,
                     1. - by..=1. + by,
                 )
                 .must();
