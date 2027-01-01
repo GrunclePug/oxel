@@ -47,7 +47,7 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
     if FULL {
         let up_uv = fract(shift + vec2f(0.5) + f32(sample_frame % 4096u) * vec2f(0.381966011, 0.618033989));
         let up = hemisphere(n, up_uv);
-        if up.y > 0. && open_budget(origin, up, what, 10., 96u, false) {
+        if up.y > 0. && open_budget(origin, up, what, 96u) {
             incoming += sky_light(up) * 0.25;
         }
     }

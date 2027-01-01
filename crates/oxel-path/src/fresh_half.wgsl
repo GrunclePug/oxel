@@ -71,7 +71,7 @@ fn gather(pixel: vec2i, p: vec3f, n: vec3f, owner: f32, span: f32) -> vec4f {
         // A thin or newly revealed face may have no matching sample. Test
         // its sky visibility here, so a dark post cannot borrow bright sky.
         let up = hemisphere(n, uv);
-        if up.y > 0. && open_budget(origin, up, what, 10., 96u, false) {
+        if up.y > 0. && open_budget(origin, up, what, 96u) {
             indirect = sky_light(up);
         }
     }

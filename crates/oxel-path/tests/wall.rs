@@ -1023,6 +1023,14 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         usage: BufferUsages::STORAGE,
         contents: bytemuck::cast_slice(&[0_f32; 4]),
     });
+    let material = "
+        @group(0) @binding(5) var<storage,read> colours: array<vec4f>;
+        fn surface(hit:RayIntersection,p:vec3f,way:vec3f)->Surface {
+            if hit.instance_custom_data==0u {return Surface(-way,colours[0].rgb);}
+            return actor(hit,p,way);
+        }
+        fn mask(dice:f32)->u32 {return 255u;}
+        ";
     let mut combined = Bounce::combined(
         &device,
         Scene {
@@ -1032,7 +1040,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
             normals: &normals,
             albedo: &albedo,
         },
-        MATERIAL,
+        material,
         oxel_path::Guides {
             motion: Some((&motion, [W, H])),
             paint: &paint,
@@ -1098,7 +1106,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
             .map(|p| half::f16::from_le_bytes([p[0], p[1]]).to_f32())
             .collect()
     };
-    let mut step_frame = |radius: f32| -> Vec<f32> {
+    let run = |combined: &mut Bounce, radius: f32, view: View| -> Vec<f32> {
         let mut cmd = device.create_command_encoder(&Default::default());
         let colour = output.create_view(&Default::default());
         let guide = combined.filter().unwrap().geometry();
@@ -1123,7 +1131,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         combined.frame(
             &queue,
             &mut pass,
-            base_view,
+            view,
             oxel_path::Motion {
                 previous: Some(clip),
                 jitter: [0.; 2],
@@ -1136,6 +1144,8 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         }
         read_2d(cmd)
     };
+
+    let mut step_frame = |radius| run(&mut combined, radius, base_view);
 
     // 32 settled frames under sparse cutout canopy (radius=0.12 spreads sun rays across leaf gaps)
     let mut settled = Vec::new();
@@ -1229,14 +1239,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
             normals: &normals,
             albedo: &albedo,
         },
-        "
-        @group(0) @binding(5) var<storage,read> colours: array<vec4f>;
-        fn surface(hit:RayIntersection,p:vec3f,way:vec3f)->Surface {
-            if hit.instance_custom_data==0u {return Surface(-way,colours[0].rgb);}
-            return actor(hit,p,way);
-        }
-        fn mask(dice:f32)->u32 {return 255u;}
-        ",
+        material,
         oxel_path::Guides {
             motion: None,
             paint: &paint,
@@ -1280,6 +1283,35 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
     // Half the incident energy is already reflected by this grey leaf.
     let limited = sample(-127, 3., true) / cover;
     assert!((0.47..0.53).contains(&limited), "leaf energy {limited}");
+
+    // The same cutout, now entirely transparent and fourteen metres over
+    // the receiver. Every UV points at the hole at (0, 0). A distance
+    // threshold must not turn that hole into a dark leaf.
+    for face in records.as_chunks_mut::<5>().0 {
+        face[2..].fill(pack_uv(0., 0.));
+    }
+    queue.write_buffer(&paint.faces, offset_bytes, bytemuck::cast_slice(&records));
+    tlas[0].as_mut().unwrap().transform = [64., 0., 0., 48., 0., 1., 0., 13., 0., 0., 64., 0.];
+    tlas[1].as_mut().unwrap().transform[3] = 140.;
+    let mut cmd = device.create_command_encoder(&Default::default());
+    cmd.build_acceleration_structures([], [&tlas]);
+    queue.submit([cmd.finish()]);
+    combined.forget();
+    let open = run(
+        &mut combined,
+        0.001,
+        View {
+            direct: [0.; 3],
+            diffuse: [std::f32::consts::PI; 3],
+            reach: 96.,
+            ..base_view
+        },
+    );
+    let sky = open.iter().sum::<f32>() / open.len() as f32;
+    assert!(
+        sky > 0.98,
+        "distant holes in the crown returned {sky} of the sky"
+    );
 }
 
 /// A solid railing under a dappled tree crown: pixels where one sun ray hits the solid railing
