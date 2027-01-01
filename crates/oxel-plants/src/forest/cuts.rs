@@ -24,6 +24,10 @@ pub struct Cut {
     /// On a stem wider than the bar, `[strap, depth]` for t < 0. Otherwise the main
     /// values apply across the whole stem. Two equal limits leave that half uncut.
     pub other: Option<[f64; 2]>,
+    /// A plunge in progress, `[side, t_at_tip]`. The nose cuts from the entry
+    /// bark (side = ±1, the sign of t there) through t_at_tip. With `other`
+    /// only the entering half is clipped. Otherwise the nose can cross t = 0.
+    pub tip: Option<[f64; 2]>,
     /// Width of the slot measured normal to the plane, m.
     pub kerf: f64,
 }
@@ -31,12 +35,18 @@ pub struct Cut {
 impl Cut {
     /// Extent of the slot at a lateral distance along the bar.
     pub fn limits(&self, t: f64) -> [f64; 2] {
-        if t < 0.
-            && let Some(other) = self.other
+        let [strap, depth] = if t < 0. {
+            self.other.unwrap_or([self.strap, self.depth])
+        } else {
+            [self.strap, self.depth]
+        };
+        if let Some([side, tip]) = self.tip
+            && (self.other.is_none() || (t < 0.) == (side < 0.))
+            && side * (t - tip) < 0.
         {
-            return other;
+            return [depth; 2];
         }
-        [self.strap, self.depth]
+        [strap, depth]
     }
 }
 
