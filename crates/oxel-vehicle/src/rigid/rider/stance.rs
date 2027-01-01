@@ -248,8 +248,10 @@ impl Stance {
             .max(0.)
             .sqrt();
         // The ground falls away from under the tyres to where the boot stands, and it sinks in.
+        // They count on the same on the other side.
         let out = x + self.clear * self.rest.abs().sin();
-        let deep = self.sunk[usize::from(side < 0.)] + boot::LUG;
+        let [left, right] = self.sunk;
+        let deep = left.max(right) + boot::LUG;
         let drop = height + side * out * self.slope.sin() + deep - span - ANKLE[1];
         let lift = drop.min(BALL_AHEAD.hypot(ANKLE[1]) - ANKLE[1]);
         let down = (height - (drop - lift).max(0.)) / height.hypot(width);
@@ -305,7 +307,7 @@ impl Stance {
         }
         if near > 0.
             && !self.stand.down
-            && far(self, self.side) > how.farthest.max(far(self, -self.side))
+            && far(self, self.side) > how.farthest.max(far(self, -self.side) + how.level)
         {
             self.side = -self.side;
         }
@@ -342,8 +344,16 @@ impl Stance {
         ((self.aside / how.slides - from) / 0.3).clamp(0., 1.)
     }
 
-    /// Boots come off the pegs and go back there. `tips` is the lean that nothing holds.
-    fn move_feet(&mut self, r: &Rider, bore: [f64; 2], speed: f64, tips: f64, dt: f64) {
+    /// Boots come off the pegs and go back there. `strays` is how far it goes over against what
+    /// they mean to do, and `tips` the lean that nothing holds.
+    fn move_feet(
+        &mut self,
+        r: &Rider,
+        bore: [f64; 2],
+        speed: f64,
+        [strays, tips]: [f64; 2],
+        dt: f64,
+    ) {
         let walks = self.steps.walks();
         let how = &r.ways.feet;
         let slow = speed < how.until * r.dabs || self.skids(r, speed) > 0.;
@@ -351,7 +361,7 @@ impl Stance {
         let spins = speed < r.dabs && self.slips[1] > how.spins;
         for (i, side) in SIDES.into_iter().enumerate() {
             // A foot goes out on the side to which it falls, and nobody lifts one that bears.
-            let catch = slow && side * tips > r.tips;
+            let catch = slow && side * strays > r.tips;
             let bears = slow && bore[i] > 50.;
             let out = catch || bears || spins || side == self.side || walks;
             let target = f64::from(u8::from(out));
@@ -413,6 +423,12 @@ impl Landing {
                 ((d - self.leg * self.leg) / (2. * h.max(f64::MIN_POSITIVE))).clamp(-1., 1.);
             (b.atan2(a) - cosine.acos()).max(0.)
         };
+    }
+
+    /// How much of its strength a leg that is nearly straight still has to give, 0 to 1. The
+    /// last of it goes over the height of two rows of lugs.
+    pub fn bears(&self) -> f64 {
+        ease((self.spare - 0.5 * boot::LUG) / (2. * boot::LUG))
     }
 
     /// A heel lifts clear as soon as a row of lugs separates from the ground.
@@ -523,6 +539,21 @@ impl Vehicle {
             stance.shift = stance.across(&r, stance.side) * stance.side;
         }
         self.stance = Some(stance);
+    }
+
+    /// The side to which they still have to go over at a stop, until the foot bears on which they
+    /// mean to stand, and how far, -1 to 1.
+    pub(super) fn goes_over(&self, r: &Rider) -> f64 {
+        let Some(s) = self.stance.as_deref() else {
+            return 0.;
+        };
+        let speed = self.velocity[0].hypot(self.velocity[2]);
+        let stays = (1. - speed / r.ways.feet.stays).max(0.);
+        let bears = s.loaded[usize::from(s.side < 0.)] > 0.;
+        if s.stand.down || s.steps.walks() || bears || self.feels.gas > 0. {
+            return 0.;
+        }
+        stays * s.side * (1. - s.side * (self.tips() - s.level) / r.tips).clamp(0., 1.)
     }
 
     /// From the foot peg to the ground, with no second decision in the artist's rig.
@@ -640,7 +671,7 @@ impl Vehicle {
         }
         self.walks(&r, input, ground, dt);
         if let Some(stance) = self.stance.as_deref_mut() {
-            stance.move_feet(&r, [0.; 2], speed, 0., dt);
+            stance.move_feet(&r, [0.; 2], speed, [0.; 2], dt);
         }
         if backs {
             // It leans to the boot that bears.
@@ -709,13 +740,16 @@ impl Vehicle {
         let Some(stance) = self.stance.as_deref_mut() else {
             return;
         };
-        // Whoever goes over to one side pushes off the other boot, until one of them bears.
-        let plans = if stance.stand.down || bore == [0.; 2] {
+        // Whoever goes over to one side pushes off the other boot, until one of them bears or it
+        // leans there by itself.
+        let plans = if stance.stand.down {
             1.
+        } else if bore == [0.; 2] {
+            moves.max(1. - (stance.side * tips / r.tips).clamp(0., 1.))
         } else {
             moves
         };
-        let feels = tips + r.ways.feet.feels * (falling - plans * swings);
+        let feels = [plans * swings, 0.].map(|plan| tips + r.ways.feet.feels * (falling - plan));
         stance.move_feet(r, bore, speed, feels, dt);
         if stance.travel == [0.; 2] {
             self.feels.soles = [None; 2];
@@ -800,13 +834,17 @@ impl Vehicle {
             let out = self.feet()[foot];
             let still = speed < how.stays && out > 0.99 && bore[foot] > 0.;
             let landing = if out == 0. {
+                let s = self.stance.as_deref_mut().expect("somebody rides");
+                s.steps.raise(foot);
                 None
             } else if walks {
                 self.stride_at(r, foot, ground)
             } else {
                 self.foothold(r, side, ground).map(|at| {
                     let s = self.stance.as_deref_mut().expect("somebody rides");
-                    let at = s.steps.keep(foot, at, still, 0.5 * r.boot + how.gives);
+                    let far = still.then_some(0.5 * r.boot + how.gives);
+                    let share = dt / how.reaches[1];
+                    let at = s.steps.keep(foot, self.position, at, far, share);
                     (self.land(side, at, 0., ground), true)
                 })
             };
@@ -819,7 +857,7 @@ impl Vehicle {
             // hangs over a drop. Load starts in the last two lug heights
             // of travel, and only where a straight leg actually reaches.
             self.aim_boot(foot, &land);
-            let ready = ready(out) * ease((land.spare - 0.5 * boot::LUG) / (2. * boot::LUG));
+            let ready = ready(out) * land.bears();
             // Between them the boots bear the lift and turn it upright. One alone does the latter.
             let load = (0.5 * (both + side * difference)).max(one[foot]);
             let load = load.clamp(0., leg) * ready;

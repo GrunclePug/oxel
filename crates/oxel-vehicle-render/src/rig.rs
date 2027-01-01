@@ -900,8 +900,10 @@ mod tests {
                     let now = toes(&v);
                     for (a, b) in previous.into_iter().zip(now) {
                         let speed = (a - b).length() / dt;
+                        // One that has to catch a fall comes from its peg in 0.14 s, which is as
+                        // fast as a kick, and the others take their time.
                         assert!(
-                            speed < 3.,
+                            speed < 4.5,
                             "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
                         );
                     }
@@ -986,7 +988,8 @@ mod tests {
         let mut missed = Vec::new();
         let kind = &crate::MOTORCYCLE;
         for height in [1.50, 1.60, 1.76, 1.92, 2.05] {
-            for steer in [0., -0.3, 0.3] {
+            // Turned far enough that they change to the foot of that side.
+            for steer in [0., -0.35, 0.35] {
                 let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &Level);
                 v.stance.as_mut().unwrap().person.height = height;
                 for _ in 0..180 {
@@ -1000,7 +1003,11 @@ mod tests {
                         &mut Level,
                     );
                 }
-                let side = usize::from(steer < 0.);
+                // With straight bars they pick either.
+                let side = usize::from(v.feels.soles[0].is_none());
+                if steer != 0. {
+                    assert_eq!(side, usize::from(steer < 0.), "{height} m, bars {steer}");
+                }
                 let target = vec(v.feels.soles[side].expect("foot on the road"));
                 let seat = kind.rig().seat(&v, kind.sits);
                 let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, Some(&v));

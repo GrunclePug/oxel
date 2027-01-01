@@ -134,7 +134,10 @@ params! {
         /// How far they lean towards the balance at a stand.
         pub balances: f64 = 1.4, "balances at a stand" [0.0..=5., "", 0.1];
         /// How much the roll counts there.
-        pub settles: f64 = 0.35, "settles at a stand" [0.0..=2., "s", 0.05];
+        pub settles: f64 = 1., "settles at a stand" [0.0..=2., "s", 0.05];
+        /// How hard they throw it over to the foot on which they mean to stand, until that one
+        /// bears.
+        pub goes: f64 = 0.3, "goes over to a foot with" [0.0..=1., "", 0.05];
         /// How far uphill they lean across a slope.
         pub uphill: f64 = 1.5, "leans uphill" [0.0..=4., "", 0.1];
         /// How much of a hip that slides off the seat moves their middle.
@@ -229,7 +232,7 @@ params! {
         pub over: f64 = 3., "changes feet at" [1.0..=5., "", 0.1];
         /// Leaning so much further than they mean to at a stop, they set the foot as far out as
         /// ever. Before that they set it closer.
-        pub props: f64 = 0.3, "foot far out at" [0.05..=1., unit::DEGREE, 0.01];
+        pub props: f64 = 0.15, "foot far out at" [0.05..=1., unit::DEGREE, 0.01];
         /// What a leg bears whose boot slides along the ground.
         pub dabs: f64 = 1600., "strength of a leg on the move" [0.0..=5000., "N", 50.];
         /// How stiff it is then, over the leg of a machine that stands. A hard kick takes the
@@ -240,7 +243,7 @@ params! {
         /// They stand on the foot that is nearer to the ground if it is by this much lean.
         pub level: f64 = 0.02, "stands on the nearer foot by" [0.0..=0.3, unit::DEGREE, 0.005];
         /// A foot that needs a lean of more than this is out of reach, if the other is not.
-        pub farthest: f64 = 0.12, "leans for a foot up to" [0.05..=0.5, unit::DEGREE, 0.01];
+        pub farthest: f64 = 0.08, "leans for a foot up to" [0.05..=0.5, unit::DEGREE, 0.01];
         /// A boot stays where it stands while the machine goes no faster than this.
         pub stays: f64 = 0.12, "stands below" [0.01..=1., "m/s", 0.01];
         /// Until it has moved on by this much and half a boot.
@@ -255,6 +258,9 @@ params! {
         pub swings: f64 = 0.8, "steps back in" [0.1..=2., "s", 0.02];
         /// And to set both of them for a push out of a hole.
         pub sets: f64 = 0.42, "sets a boot to heave in" [0.1..=2., "s", 0.02];
+        /// Share of the way after which a boot on its way comes down at once, where the machine
+        /// falls to that side.
+        pub stabs: f64 = 0.3, "stabs it down from" [0.0..=1., unit::PERCENT, 0.05];
         /// How high they lift a boot for the next step.
         pub lifts: f64 = 0.078, "lifts the boot" [0.01..=0.3, unit::CENTIMETRE, 0.005];
         /// How high over the ground it waits for its turn.
@@ -270,7 +276,7 @@ params! {
         /// Share of the way across the saddle that their hips go with it.
         pub sways: f64 = 0.5, "sways by" [0.0..=1., unit::PERCENT, 0.05];
         /// How long a leg takes to push with all it has.
-        pub builds: f64 = 0.3, "builds up the push in" [0.02..=1., "s", 0.02];
+        pub builds: f64 = 0.24, "builds up the push in" [0.02..=1., "s", 0.02];
         /// How long they can heave with both legs before they set them anew.
         pub longest: f64 = 1.2, "heaves for up to" [0.2..=4., "s", 0.1];
         /// How much of the machine they lift by the bars as they heave.
@@ -294,6 +300,8 @@ params! {
         pub spun: f64 = 8., "heaves after a spin of" [1.0..=100., "m", 1.];
         /// They get up to push once a wheel sits in a hole that is so deep.
         pub sunk: f64 = 0.06, "heaves from a hole of" [0.0..=0.3, unit::CENTIMETRE, 0.01];
+        /// How far before and behind a wheel they look for the rim of its hole, in radii.
+        pub rims: f64 = 1.4, "looks for the rim at" [1.0..=3., "", 0.1];
         /// While it goes no faster than this.
         pub on_below: f64 = 0.9, "heaves below" [0.0..=3., "m/s", 0.05];
     }

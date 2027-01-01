@@ -686,12 +686,17 @@ impl Vehicle {
             let moving = ((trunk.into - trunk.under * upright) * steer - trunk.stays * lean
                 + trunk.damps * (falling - s.swings))
                 .clamp(-trunk.most, trunk.most);
+            // While they walk it, it has to rock over from boot to boot.
+            let rocks = if s.steps.walks() { s.swings } else { 0. };
+            // And until a boot finds the ground they throw their weight to its side.
             let standing = ((self.feels.wanted - lean) * trunk.balances
-                - trunk.settles * falling
+                + trunk.goes * self.goes_over(rider)
+                - trunk.settles * (falling - rocks)
                 - trunk.uphill * s.slope)
                 .clamp(-0.5, 0.5);
             let flies = f64::from(u8::from(!(front.grounded && rear.grounded)));
-            let rolls = (speed / rider.crawls).clamp(0., 1.) + 0.5 * steer.abs();
+            // At a stand turned bars make no bend.
+            let rolls = (speed / rider.crawls).clamp(0., 1.) * (1. + steer.abs());
             let rolls = rolls.min(1.).max(flies);
             standing + (moving - standing) * rolls
         };

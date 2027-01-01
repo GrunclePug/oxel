@@ -101,7 +101,7 @@ comes off the ground once nothing presses on it. In a hole that a wheel has dug
 they get off the saddle and lean over the bars, plant both boots beside the
 rear of the engine and heave with both legs while the player keeps the
 throttle open. That takes their weight off the rear wheel's sinkage and adds
-up to 800 N along the ground. Six pushes in a row that gain nothing end it, until the
+up to 900 N along the ground. Ten pushes in a row that gain nothing end it, until the
 throttle has been closed.
 A slow stop and a normal dismount give the rider time to put down the
 stand. Its steel shoe has to find ground that can take the load.
