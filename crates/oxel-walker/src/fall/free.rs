@@ -66,6 +66,8 @@ params! {
 
 /// From the wrist to the palm of a bent hand, m.
 const PALM: f64 = 0.09;
+/// Half as thick as a forearm and a shin are on their way to the wrist and the ankle, m.
+const THICK: [f64; 2] = [0.045, 0.055];
 
 /// What one limb gives to what lies on them.
 #[derive(Clone, Copy)]
@@ -350,9 +352,12 @@ pub(super) fn presses(
             continue;
         }
         // Only what is on it pushes it. The rest is on its way there.
+        let [bend, tip] = [end - 2, end].map(|j| tree.link[j].joint);
+        let bone = [0.5, 0.75, 1.].map(|share| (bend.lerp(tip, share), THICK[usize::from(leg)]));
         let parts = contact::parts(tree, body, scale)
             .filter(|(.., joint)| [end - 2, end].contains(joint))
-            .map(|(at, r, _)| (at, r));
+            .map(|(at, r, _)| (at, r))
+            .chain(bone.map(|(at, r)| (at, r * scale)));
         let Some((at, off)) = meets(p, deck, sides, parts, ahead) else {
             continue;
         };

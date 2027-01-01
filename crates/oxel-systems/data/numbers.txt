@@ -444,7 +444,7 @@
   46 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/fall/contact.rs
  240 crates/oxel-walker/src/fall/control.rs
-  34 crates/oxel-walker/src/fall/free.rs
+  30 crates/oxel-walker/src/fall/free.rs
  130 crates/oxel-walker/src/fall/motor.rs
   80 crates/oxel-walker/src/fall/segment.rs
   15 crates/oxel-walker/src/fall/transfer.rs
@@ -454,7 +454,7 @@
   84 crates/oxel-walker/src/motorcycle.rs
   21 crates/oxel-walker/src/person.rs
   63 crates/oxel-walker/src/pose.rs
-   9 crates/oxel-walker/src/room.rs
+  17 crates/oxel-walker/src/room.rs
   15 crates/oxel-walker/src/seat.rs
   65 crates/oxel-walker/src/skeleton.rs
   25 crates/oxel-walker/src/solid.rs
