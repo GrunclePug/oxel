@@ -514,6 +514,38 @@ impl Atlas {
     pub fn unfold(&self, key: Key) -> Vec<GroundCell> {
         self.unfold_with(key, self.reliefs.get(&key).map(|r| &**r))
     }
+    /// The wanted of four finer cells in a square, as [`Self::unfold`] has them. It
+    /// works out the cells above those alone, one to four of the 64 of a leaf.
+    pub(super) fn unfold_four(
+        &self,
+        near: [Key; 4],
+        mut wanted: [bool; 4],
+        out: &mut [GroundCell; 4],
+    ) {
+        let split = self.split;
+        let above = near.map(|k| split.cell(k));
+        let mut fold = Fold::default();
+        for i in 0..4 {
+            if !wanted[i] {
+                continue;
+            }
+            let [cell, w, e, n, s] = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]]
+                .map(|[x, z]| self.full(add(above[i], x, z)));
+            let shape = self.reliefs.get(&near[i].map(|v| v >> 4));
+            let k = split.over(super::local(near[i]));
+            split.unfold_in(&mut fold, shape.map(|r| &**r), k, &cell, [&w, &e, &n, &s]);
+            #[cfg(test)]
+            UNFOLDED.with(|n| n.set(n.get() + 1));
+            for j in i..4 {
+                if wanted[j] && above[j] == above[i] {
+                    let at = super::local(near[j]);
+                    let nth = split.below(k).position(|b| b == at);
+                    out[j] = fold.group[nth.expect("a finer cell lies in the one above")];
+                    wanted[j] = false;
+                }
+            }
+        }
+    }
     #[cfg(feature = "store")]
     pub(super) fn snapshot_shape(&self, t: &Patch) -> Slope {
         let home = self.split.host(t.key);
@@ -1288,6 +1320,8 @@ pub(crate) type Reliefs = Shared<std::collections::BTreeMap<Key, Arc<Relief>>>;
 #[cfg(test)]
 thread_local! {
     static FOLLOW_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Cells of 0.14 m that a look at one place has split.
+    static UNFOLDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1415,6 +1449,108 @@ mod tests {
                 &below,
                 "after a trace",
             );
+        }
+    }
+
+    /// Somebody who looks along a line asks for nothing but heights. They are those of a whole
+    /// look to the last bit: on large cells and finer ones, on tracks that are there or were
+    /// put away, in water, and where no tile is.
+    #[test]
+    fn a_height_alone_is_that_of_a_whole_look() {
+        let wet = |[x, z]: [f64; 2]| Column {
+            water_level: Some(0.05),
+            ..rolling(0.5)([x, z])
+        };
+        let mut w = Domain::new_empty(wet);
+        for i in 0..40 {
+            press(&mut w, Location::new(0.03 * i as f64, 0., 0.4), 4000.);
+        }
+        let blends = || super::super::BLENDS.with(|n| n.get());
+        let mut kinds = [0; 3];
+        for away in [false, true] {
+            let map = &mut w.bed.map;
+            if away {
+                assert!(!map.leaves.is_empty());
+                while !map.leaves.is_empty() {
+                    map.retire_leaf(0);
+                }
+                assert!(!map.reliefs.is_empty());
+            }
+            for n in 0..6000 {
+                let [x, z] = [n % 100, n / 100].map(|v| 0.037 * f64::from(v) - 0.9);
+                let mut at = Location::new(x, 1., z);
+                if n % 7 == 0 {
+                    (at.local[0], at.local[2]) = (0.5 * CELL, 0.5 * CELL);
+                }
+                if n % 11 == 0 {
+                    at = at.translated([300., 0., -200.]);
+                }
+                let s = map.look(at);
+                let before = blends();
+                let [height, water] = map.surface(at);
+                let centre = at.local[0] == 0.5 * CELL && at.local[2] == 0.5 * CELL;
+                assert!(blends() == before || centre, "{at:?} mixed it all");
+                assert_eq!(height.to_bits(), s.height.to_bits(), "{at:?}");
+                assert_eq!(water.to_bits(), s.water.to_bits(), "{at:?}");
+                kinds[0] += usize::from(s.water > 0.);
+                kinds[1] += usize::from(map.finest(at, |_, _, _, _| ()).is_some());
+                kinds[2] += usize::from(!map.ids.contains_key(&super::super::tile(at.cell)));
+            }
+        }
+        assert!(kinds.iter().all(|&n| n > 100), "{kinds:?}");
+    }
+
+    /// Somebody who asks for one place beside an old track needs four finer cells at
+    /// most, and the same numbers as if the whole leaf were unfolded.
+    #[test]
+    fn a_look_at_an_old_track_splits_only_the_cells_around_it() {
+        let mut w = Domain::new_empty(rolling(0.5));
+        let map = &mut w.bed.map;
+        for bits in 1..=2 {
+            map.split = Split(bits);
+            // Three leaves in a corner. The fourth is coarse ground.
+            let keys = [[0, 0], [1, 0], [0, 1]];
+            for key in keys {
+                let first = map.split.first(key);
+                map.refine([key]);
+                let i = map.leaf_ids[&key];
+                for (n, c) in map.leaves[i].data.iter_mut().enumerate() {
+                    c.layer.soil[1] -= 0.02 * ((n * 7 + first[0] as usize) % 5) as f64;
+                    c.sync();
+                }
+                map.leaves[i].dirty = CellMask::ALL;
+                map.hand_up(i);
+            }
+            while !map.leaves.is_empty() {
+                map.retire_leaf(0);
+            }
+            assert!(keys.iter().all(|k| map.reliefs.contains_key(k)));
+            let whole: KeyMap<_> = keys.iter().map(|&k| (k, map.unfold(k))).collect();
+            let side = 2 * SIDE as i128;
+            for n in 0..side * side {
+                let k = [n % side, n / side];
+                let near = [k, add(k, 1, 0), add(k, 0, 1), add(k, 1, 1)];
+                let wanted = near.map(|k| whole.contains_key(&k.map(|v| v >> 4)));
+                let mut four = [GroundCell::default(); 4];
+                let before = UNFOLDED.with(|n| n.get());
+                map.unfold_four(near, wanted, &mut four);
+                let split = UNFOLDED.with(|n| n.get()) - before;
+                let above: std::collections::BTreeSet<_> = (0..4)
+                    .filter(|&i| wanted[i])
+                    .map(|i| map.split.cell(near[i]))
+                    .collect();
+                assert_eq!(split, above.len(), "{k:?}");
+                for i in (0..4).filter(|&i| wanted[i]) {
+                    let leaf = near[i].map(|v| v >> 4);
+                    assert_eq!(four[i], whole[&leaf][super::super::local(near[i])], "{k:?}");
+                }
+                // And nobody asks for more than that on the way through the door.
+                let before = UNFOLDED.with(|n| n.get());
+                let at = map.split.centre(k).translated([0.01, 0., 0.01]);
+                map.look(at);
+                assert!(UNFOLDED.with(|n| n.get()) - before <= 4, "{k:?}");
+            }
+            map.reliefs = Default::default();
         }
     }
 

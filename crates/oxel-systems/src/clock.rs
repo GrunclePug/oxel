@@ -115,6 +115,15 @@ pub trait Simulation: Send + 'static {
     fn state(&mut self) -> Self::State;
     /// What the picture of this tick is made from. Called once after that.
     fn view(&self) -> <Self::Picture as Picture>::View<'_>;
+    /// Both at once: [`Self::state`], and `take` of [`Self::view`]. The next step waits for
+    /// this. Who has more to read of a finished step can do that while `take` runs.
+    fn read<R: Send>(
+        &mut self,
+        take: impl FnOnce(<Self::Picture as Picture>::View<'_>) -> R + Send,
+    ) -> (Self::State, R) {
+        let state = self.state();
+        (state, take(self.view()))
+    }
 }
 
 /// What frames show and is too large to copy for every tick. It reaches them in
@@ -298,8 +307,7 @@ fn take<S: Simulation>(
     draft: &mut Draft<S>,
     mut patch: Patch<S>,
 ) -> Parcel<S> {
-    let state = simulation.state();
-    let mark = S::Picture::take(sent, draft, simulation.view(), &mut patch);
+    let (state, mark) = simulation.read(|view| S::Picture::take(sent, draft, view, &mut patch));
     let pace = Pace {
         rate: 1.,
         step_ms: 0.,

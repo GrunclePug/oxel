@@ -88,7 +88,7 @@ struct Heights {
 impl Heights {
     fn height(&mut self, world: &Domain, at: Location, now: f64) -> f64 {
         if world.contact_patch(at).is_some() {
-            return world.sample(at).height;
+            return world.surface(at)[0];
         }
         if now >= self.prune {
             self.cells.retain(|_, (seen, _)| now - *seen < 3.);

@@ -608,6 +608,14 @@ impl Domain {
         }
         crate::workers::inside(|| self.advance(detail, dt, controls.into(), guests));
     }
+    /// Do two things between two steps at the same time: `aside` on a worker that solves
+    /// the ground in a step, and `here` on this thread.
+    pub fn meanwhile<A: Send, B>(
+        aside: impl FnOnce() -> A + Send,
+        here: impl FnOnce() -> B,
+    ) -> (A, B) {
+        crate::workers::meanwhile(aside, here)
+    }
     /// Step independent regions on the same workers that solve their ground.
     /// Each region owns its domain and guests. This lets the workers move on
     /// to wheels or tiles in another region as soon as theirs finish, without
@@ -690,6 +698,11 @@ impl Domain {
     }
     pub fn sample(&self, p: Location) -> TerrainSample {
         self.bed.map.look(p)
+    }
+    /// Height of the ground and depth of the water on it, the same as in [`Self::sample`] to
+    /// the last bit and several times cheaper.
+    pub fn surface(&self, p: Location) -> [f64; 2] {
+        self.bed.map.surface(p)
     }
     /// One base-resolution physics cell, including dormant or generated ground.
     pub fn physics_cell(&self, cell: [i128; 2]) -> crate::GroundCell {

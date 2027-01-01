@@ -89,11 +89,12 @@ impl Bit {
         self.lies.is_some()
     }
 }
-/// What is below a place: the height where something stops, and which way is up there.
-#[derive(Clone, Copy, Debug)]
-pub struct Under {
-    pub height: f64,
-    pub normal: DVec3,
+/// What is below a place.
+pub trait Under {
+    /// Where something stops. Every bit in the air asks for this in each step.
+    fn height(&self, at: Location) -> f64;
+    /// Which way is up there, for one that comes down.
+    fn normal(&self, at: Location) -> DVec3;
 }
 
 /// What was seen of a piece a moment ago.
@@ -353,20 +354,20 @@ impl Bits {
         blasts: &[BlastWave],
         gravity: f64,
         law: &Flies,
-        under: impl Fn(Location) -> Under,
+        under: &impl Under,
     ) {
         let steps = (dt / STEP).ceil().clamp(1., 16.);
         let part = dt / steps;
         self.turn = (self.turn + 1) % LOOKS;
         let (origin, turn) = (self.origin, self.turn);
         for (i, bit) in self.all.iter_mut().enumerate() {
-            let below = |at: DVec3| under(origin.translated(at.to_array()));
+            let below = |at: DVec3| under.height(origin.translated(at.to_array()));
             // Heights count from the ground and not from the origin.
             let high = |at: DVec3| origin.translated(at.to_array()).local[1];
             if let Some(since) = &mut bit.lies {
                 *since += dt;
                 // Something dug it away, or an exhaust blast lifted it.
-                if i % LOOKS == turn && high(bit.at) - below(bit.at).height > 0.06 {
+                if i % LOOKS == turn && high(bit.at) - below(bit.at) > 0.06 {
                     bit.lies = None;
                 } else if !blasts.is_empty() {
                     let blown = blast_wind(blasts, origin.translated(bit.at.to_array()));
@@ -399,25 +400,25 @@ impl Bits {
                 bit.at += part * bit.speed;
                 bit.turn = (DQuat::from_scaled_axis(part * bit.spin) * bit.turn).normalize();
             }
-            let ground = below(bit.at);
-            let deep = ground.height - high(bit.at);
+            let deep = below(bit.at) - high(bit.at);
             if deep < 0. {
                 continue;
             }
+            let normal = under.normal(origin.translated(bit.at.to_array()));
             bit.at.y += deep;
-            let into = bit.speed.dot(ground.normal);
+            let into = bit.speed.dot(normal);
             let hops = bit.kind.hops();
             if hops * -into > 0.4 {
-                let along = bit.speed - into * ground.normal;
-                bit.speed = 0.6 * along - hops * into * ground.normal;
+                let along = bit.speed - into * normal;
+                bit.speed = 0.6 * along - hops * into * normal;
                 bit.spin *= 0.6;
             } else {
                 // Flat on the ground, turned as it came.
                 let up = bit.turn * DVec3::Y;
-                let up = if up.dot(ground.normal) < 0. { -up } else { up };
-                bit.turn = (DQuat::from_rotation_arc(up, ground.normal) * bit.turn).normalize();
+                let up = if up.dot(normal) < 0. { -up } else { up };
+                bit.turn = (DQuat::from_rotation_arc(up, normal) * bit.turn).normalize();
                 bit.speed = DVec3::ZERO;
-                bit.at += 0.004 * ground.normal;
+                bit.at += 0.004 * normal;
                 bit.lies = Some(0.);
             }
         }
@@ -474,10 +475,18 @@ mod tests {
             lies: None,
         }
     }
-    const FLAT: Under = Under {
-        height: 0.,
-        normal: DVec3::Y,
-    };
+    /// Level ground, and how often somebody asked which way is up on it.
+    #[derive(Default)]
+    struct Flat(f64, std::cell::Cell<usize>);
+    impl Under for Flat {
+        fn height(&self, _: Location) -> f64 {
+            self.0
+        }
+        fn normal(&self, _: Location) -> DVec3 {
+            self.1.set(self.1.get() + 1);
+            DVec3::Y
+        }
+    }
     const ALL: [Kind; 6] = [
         Kind::Chip,
         Kind::Bark,
@@ -501,7 +510,7 @@ mod tests {
                         &[],
                         STANDARD_GRAVITY,
                         &Flies::default(),
-                        |_| FLAT,
+                        &Flat::default(),
                     );
                     time += dt;
                     assert!(time < 30. && bits.all[0].at.is_finite(), "{kind:?}");
@@ -519,6 +528,28 @@ mod tests {
             }
         }
     }
+    /// Only one that comes down needs to know more of the ground than how high it is.
+    #[test]
+    fn they_ask_which_way_is_up_where_they_land() {
+        for hz in [30., 60., 144.] {
+            let ground = Flat::default();
+            let mut bits = Bits::default();
+            ALL.into_iter().for_each(|kind| bits.add(bit(kind)));
+            let mut landings = 0;
+            while !bits.all.iter().all(Bit::is_at_rest) {
+                let lay: Vec<_> = bits.all.iter().map(|b| b.lies).collect();
+                let flies = Flies::default();
+                bits.step(1. / hz, DVec3::ZERO, &[], STANDARD_GRAVITY, &flies, &ground);
+                // One that lands stops there or hops up again.
+                let lands = |(b, lay): &(&Bit, Option<f64>)| {
+                    lay.is_none() && (b.lies.is_some() || b.at.y == 0.)
+                };
+                landings += bits.all.iter().zip(lay).filter(lands).count();
+            }
+            assert!(landings >= ALL.len());
+            assert_eq!(ground.1.get(), landings, "{hz} Hz");
+        }
+    }
     #[test]
     fn they_lie_for_a_while_and_never_grow_too_many() {
         let mut bits = Bits::default();
@@ -533,11 +564,25 @@ mod tests {
             ..Flies::default()
         };
         for _ in 0..60 * 5 {
-            bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, |_| FLAT);
+            bits.step(
+                1. / 60.,
+                DVec3::ZERO,
+                &[],
+                STANDARD_GRAVITY,
+                &law,
+                &Flat::default(),
+            );
         }
         assert_eq!(bits.all.len(), 5);
         for _ in 0..60 * 4 {
-            bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, |_| FLAT);
+            bits.step(
+                1. / 60.,
+                DVec3::ZERO,
+                &[],
+                STANDARD_GRAVITY,
+                &law,
+                &Flat::default(),
+            );
         }
         assert!(bits.is_empty() && bits.all.capacity() == room);
         // So do as many as there may be, of which some took the place of others.
@@ -545,7 +590,14 @@ mod tests {
             bits.add(bit(Kind::Crumb));
         }
         for _ in 0..60 * 9 {
-            bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, |_| FLAT);
+            bits.step(
+                1. / 60.,
+                DVec3::ZERO,
+                &[],
+                STANDARD_GRAVITY,
+                &law,
+                &Flat::default(),
+            );
         }
         assert!(bits.is_empty(), "{} are left", bits.all.len());
         bits.add(bit(Kind::Crumb));
@@ -557,14 +609,18 @@ mod tests {
         let mut bits = Bits::default();
         bits.add(bit(Kind::Chip));
         let law = Flies::default();
-        (0..600)
-            .for_each(|_| bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, |_| FLAT));
-        let deep = Under {
-            height: -1.,
-            ..FLAT
-        };
-        (0..120)
-            .for_each(|_| bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, |_| deep));
+        (0..600).for_each(|_| {
+            bits.step(
+                1. / 60.,
+                DVec3::ZERO,
+                &[],
+                STANDARD_GRAVITY,
+                &law,
+                &Flat::default(),
+            )
+        });
+        let deep = Flat(-1., Default::default());
+        (0..120).for_each(|_| bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, &deep));
         assert!((bits.all[0].at.y + 1.).abs() < 0.02, "{}", bits.all[0].at);
     }
 }

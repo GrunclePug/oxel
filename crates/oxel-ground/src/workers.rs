@@ -119,7 +119,25 @@ pub(crate) fn inside<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     body()
 }
 
-/// The same for work beside a tick that no tick may wait for.
+/// Do `here` on this thread while a worker does `aside`. Without a free pool one follows the
+/// other.
+pub(crate) fn meanwhile<A: Send, B>(
+    aside: impl FnOnce() -> A + Send,
+    here: impl FnOnce() -> B,
+) -> (A, B) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(Crew::Of(pool)) = pool() {
+        let mut found = None;
+        let other = pool.in_place_scope(|scope| {
+            scope.spawn(|_| found = Some(aside()));
+            here()
+        });
+        return (found.expect("the scope waits for its worker"), other);
+    }
+    (aside(), here())
+}
+
+/// The same as [`inside`] for work beside a tick that no tick may wait for.
 pub(crate) fn beside<R: Send>(background: bool, body: impl FnOnce() -> R + Send) -> R {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -337,6 +355,26 @@ pub(crate) fn ranges<A: Send, B: Send>(
 
 #[cfg(test)]
 mod tests {
+    /// Each waits for the other, so this only ends if they run at the same time.
+    #[test]
+    fn two_readers_of_a_finished_step_run_at_the_same_time() {
+        if super::pool().is_none() {
+            return;
+        }
+        let both = std::sync::Barrier::new(2);
+        let who = || {
+            both.wait();
+            std::thread::current().id()
+        };
+        for _ in 0..100 {
+            let (aside, here) = super::meanwhile(who, who);
+            assert_eq!(here, std::thread::current().id());
+            assert_ne!(aside, here);
+        }
+        // A worker that is alone with both does one after the other.
+        assert_eq!(super::inside(|| super::meanwhile(|| 1, || 2)), (1, 2));
+    }
+
     #[test]
     fn few_answers_come_back_in_order_from_inside_and_outside_the_pool() {
         let ask =

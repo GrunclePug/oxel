@@ -214,7 +214,7 @@ impl Ears {
                     emitter,
                     source,
                     at.translated(end.to_array()),
-                    |p| world.sample(p).height,
+                    |p| world.surface(p)[0],
                 )
             })
         };

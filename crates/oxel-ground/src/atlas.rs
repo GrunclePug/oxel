@@ -1114,6 +1114,11 @@ impl Patch {
 #[cfg(test)]
 pub(crate) static TELL_ALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// How often all that a picture knows of a place was mixed on this thread.
+    pub(crate) static BLENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 #[inline]
 fn tells_all() -> bool {
     #[cfg(test)]
@@ -2805,7 +2810,7 @@ impl Atlas {
         let finest = if self.shaped(p) {
             None
         } else {
-            self.finest(p, &|leaf| self.unfold(leaf).into())
+            self.finest(p, |v, rise, at, pitch| Self::blend(p, v, rise, at, pitch))
         };
         let known = Look {
             originals: None,
@@ -2818,19 +2823,43 @@ impl Atlas {
             ..finest.unwrap_or_else(|| self.sample(p))
         }
     }
-    /// The same for someone who looks at many places and keeps what was unfolded.
-    /// None where no cell around is finer.
-    pub(crate) fn finest(
+    /// The height of [`Self::look`] with how deep the water is, both to the last bit. All the
+    /// rest takes several times as long, and who looks along a line does not need it.
+    pub fn surface(&self, p: Location) -> [f64; 2] {
+        let level = |v: [&GroundCell; 4], rise, [x, z]: [f64; 2], pitch| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let mut height = 0.;
+            for (s, w) in v.into_iter().zip(weights) {
+                height += s.env.water.bed * w;
+            }
+            let (water, _) = level_between(&Self::corners(v, rise), weights, pitch);
+            [height, water]
+        };
+        if !self.shaped(p)
+            && let Some(found) = self.finest(p, level)
+        {
+            return found;
+        }
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return [s.height, s.water];
+        }
+        self.between_cells(p, |v, at| level(v, [0.; 4], at, CELL))
+    }
+    /// What `blend` makes of four finer cells, by how much each was lifted, the place between
+    /// them and their pitch. None where no cell around is finer.
+    fn finest<T>(
         &self,
         p: Location,
-        unfolded: &impl Fn(Key) -> Arc<[GroundCell]>,
-    ) -> Option<TerrainSample> {
+        blend: impl FnOnce([&GroundCell; 4], [f64; 4], [f64; 2], f64) -> T,
+    ) -> Option<T> {
         if self.leaves.is_empty() && self.reliefs.is_empty() {
             return None;
         }
+        #[derive(Clone, Copy)]
         enum Shape {
             Leaf(usize),
-            Record(Arc<[GroundCell]>),
+            Record,
             Coarse,
         }
         let pitch = self.split.pitch();
@@ -2839,50 +2868,42 @@ impl Atlas {
         let near = [k, add(k, 1, 0), add(k, 0, 1), add(k, 1, 1)];
         let shape = |leaf: Key| match self.leaf_ids.get(&leaf) {
             Some(&i) => Shape::Leaf(i),
-            None if self.reliefs.contains_key(&leaf) => Shape::Record(unfolded(leaf)),
+            None if self.reliefs.contains_key(&leaf) => Shape::Record,
             None => Shape::Coarse,
         };
         let leaf = near.map(|k| k.map(|v| v >> 4));
-        let first = shape(leaf[0]);
-        let rest = (leaf[0] != leaf[3]).then(|| [1, 2, 3].map(|i| shape(leaf[i])));
-        let shapes: [&Shape; 4] = std::array::from_fn(|i| {
-            rest.as_ref()
-                .filter(|_| i > 0)
-                .map_or(&first, |r| &r[i - 1])
-        });
+        let mut shapes = [shape(leaf[0]); 4];
+        if leaf[0] != leaf[3] {
+            (1..4).for_each(|i| shapes[i] = shape(leaf[i]));
+        }
         if shapes.iter().all(|s| matches!(s, Shape::Coarse)) {
             return None;
         }
+        let mut v = [GroundCell::default(); 4];
+        // Their shapes were put away.
+        self.unfold_four(near, shapes.map(|s| matches!(s, Shape::Record)), &mut v);
         let mut rise = [0.; 4];
-        let v: [GroundCell; 4] = std::array::from_fn(|i| {
-            let cell = (near[i][0] & 15) as usize + SIDE * (near[i][1] & 15) as usize;
+        for i in 0..4 {
             match shapes[i] {
-                Shape::Leaf(l) => self.leaf_cell(*l, cell),
-                // Its shape was put away.
-                Shape::Record(cells) => cells[cell],
+                Shape::Leaf(l) => v[i] = self.leaf_cell(l, local(near[i])),
+                Shape::Record => {}
                 Shape::Coarse => {
                     // Just beside a leaf the coarse surface goes on where it is.
                     let mut c = self.full(self.split.cell(near[i]));
                     rise[i] = self.height(self.split.centre(near[i])) - c.env.water.bed;
                     c.layer.bed += rise[i];
                     c.env.water.bed += rise[i];
-                    c
+                    v[i] = c;
                 }
             }
-        });
+        }
         let [x, _, z] =
             a.relative_to(
                 self.split
                     .centre(k)
                     .translated([-pitch * 0.5, 0., -pitch * 0.5]),
             );
-        Some(Self::blend(
-            p,
-            v.each_ref(),
-            rise,
-            [x / pitch, z / pitch],
-            pitch,
-        ))
+        Some(blend(v.each_ref(), rise, [x / pitch, z / pitch], pitch))
     }
     /// `rise` is by how much the ground of a cell was lifted to go on beside a leaf. Its
     /// water stays where it is.
@@ -2904,6 +2925,8 @@ impl Atlas {
         [x, z]: [f64; 2],
         pitch: f64,
     ) -> TerrainSample {
+        #[cfg(test)]
+        BLENDS.with(|n| n.set(n.get() + 1));
         let mut q = TerrainSample {
             phase: p.phase(),
             ..Default::default()

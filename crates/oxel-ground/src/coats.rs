@@ -259,7 +259,7 @@ impl Domain {
         }
         let has_thrown = self.bed.debris.has_thrown();
         let has_floating = self.bed.debris.has_floating();
-        let falls = self.falling();
+        let falls = self.falling_on([None; 2]);
         let has_clouds = falls.rain > 0. || falls.snow > 0.;
         let needs_air = has_clouds || items.iter().any(|(w, _, _)| !w.coat.is_empty());
         let (humidity, air_sun) = self.air_around(needs_air);
@@ -550,7 +550,7 @@ impl Domain {
             let dot_q = (0..4).map(|k| turn[k] * old.turn[k]).sum::<f64>().abs();
             let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * worn.coat.surface().reach;
             if shift + turned < 1e-4 {
-                let falls = self.falling();
+                let falls = self.falling_on([None; 2]);
                 if falls.rain <= 0. && falls.snow <= 0. {
                     worn.coat.rest_step(dt);
                     return Discharge::default();
@@ -588,7 +588,7 @@ impl Domain {
         }
         let at = origin.translated(motion.at);
         let has_floating = self.bed.debris.has_floating();
-        let falls = self.falling();
+        let falls = self.falling_on([None; 2]);
         let has_clouds = falls.rain > 0. || falls.snow > 0.;
         let (gravity, wind) = if has_floating || has_clouds || !coat.is_empty() {
             let gravity = {
@@ -1784,6 +1784,50 @@ mod tests {
             "second part now above the lowered waterline must not draw a film (got {:.3e} kg)",
             part1.coat.by_stuff()[WATER],
         );
+    }
+
+    /// A hundred trunks lie along a road, and mud flies at one end of it. Those at the other
+    /// end look at none of it, and the one that it hits still catches it.
+    #[test]
+    fn a_coat_out_of_reach_looks_at_no_thrown_mud() {
+        let looked = || crate::debris::stuck::LOOKED.with(|n| n.get());
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        for hz in [30., 60., 144.] {
+            let dt = 1. / hz;
+            let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+            for i in 0..18 {
+                let y = -0.14 + 0.016 * f64::from(i);
+                let mut g = Grain::new([0.5, y, 0.], [-10., 0., 0.], [0., 0., 0., 1e-6]);
+                g.moisture = 0.6;
+                world.bed.debris.throw(Location::ZERO, g);
+            }
+            let mut near = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            let mut far = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            for _ in 0..(0.1 * hz) as usize {
+                world.bed.debris.advance_clouds_ballistic(dt);
+                let before = looked();
+                for i in 1..100 {
+                    let at = Location::new(8. * f64::from(i), 0., 0.);
+                    stick_debris(&mut world.bed.debris, &mut far, &Motion::default(), at, dt);
+                }
+                assert_eq!(looked(), before, "{hz} Hz");
+                let here = Location::ZERO;
+                stick_debris(
+                    &mut world.bed.debris,
+                    &mut near,
+                    &Motion::default(),
+                    here,
+                    dt,
+                );
+            }
+            assert!(far.is_empty() && !near.is_empty(), "{hz} Hz");
+            assert_eq!(world.bed.debris.soil_in_flight(), 0, "{hz} Hz");
+        }
     }
 
     #[test]
