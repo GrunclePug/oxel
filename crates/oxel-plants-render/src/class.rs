@@ -125,20 +125,51 @@ impl Class {
             (tree.height / own.height) as f32,
         ]
     }
+    fn sheds(&self) -> bool {
+        matches!(self.kind.shape, "birch" | "oak" | "hazel")
+    }
+    /// Metres across a pixel at the handover to the next coarser tree.
+    /// A cut stem and the crown it still carries change at the same distance.
+    pub(crate) fn until(&self, level: Detail) -> f32 {
+        let (winter, dead) = (self.key.6, DEAD[self.key.4] > 0.);
+        match level {
+            Detail::Near if winter && self.sheds() => 0.04,
+            Detail::Near => 0.032,
+            // A five-metre frond reduced to two arches differs from
+            // the full curve by up to 16 cm between the joints.
+            Detail::Middle if self.kind.palm > 0. => 0.17,
+            // Exposed tips of a snag or a bare winter branch stay visible longer.
+            Detail::Middle if dead => 0.24,
+            Detail::Middle if winter => 0.21,
+            Detail::Middle => 0.13,
+            Detail::Far if dead => 0.76,
+            Detail::Far if winter && self.sheds() => 0.78,
+            // A hazel stool is broad and nearly round, with little
+            // overlap between its several leaders from above.
+            Detail::Far if winter || self.kind.shape == "hazel" => 0.65,
+            Detail::Far if self.kind.shape == "spruce" => 0.55,
+            Detail::Far => 0.5,
+            Detail::Distant => f32::INFINITY,
+        }
+    }
+    pub(crate) fn model(&self, tree: &Tree) -> TreeModel {
+        let winter = self.key.6;
+        // As much snow as it can hold. Less of it shows less.
+        let dress = Dress {
+            leaves: if winter && self.sheds() { 0. } else { 1. },
+            snow: if winter { 0.12 } else { 0. },
+        };
+        TreeModel::new(tree, self.looks(), dress)
+    }
+
     /// Some of its levels of detail, on any thread.
     pub fn draw(&self, wanted: Levels) -> Drawing {
         let (tree, looks, winter) = (self.tree(), self.key.5, self.key.6);
-        let sheds = matches!(tree.kind.shape, "birch" | "oak" | "hazel");
         let bow = Bow::new(&tree, looks);
         let mut coats = vec![];
         let mut shoots = vec![];
         let pine_live = tree.kind.shape == "pine" && tree.dead == 0.;
-        // As much snow as it can hold. Less of it shows less.
-        let dress = Dress {
-            leaves: if winter && sheds { 0. } else { 1. },
-            snow: if winter { 0.12 } else { 0. },
-        };
-        let model = TreeModel::new(&tree, looks, dress);
+        let model = self.model(&tree);
         let mut level = |detail, until, whole, least| {
             let (parts, baked) = if pine_live {
                 let (parts, tufts) = model.with_tufts(detail);
@@ -194,38 +225,16 @@ impl Class {
         let bare = (snag && wanted == Levels::Afar).then(|| level(Detail::Middle, 0., 0., 1.));
         let mut levels = vec![];
         if wanted == Levels::Finest {
-            let until = if winter && sheds { 0.04 } else { 0.032 };
-            levels.push(level(Detail::Near, until, 0.015, 0.3));
+            levels.push(level(Detail::Near, self.until(Detail::Near), 0.015, 0.3));
         }
         if matches!(wanted, Levels::Most | Levels::Middle) {
-            // A five-metre frond reduced to two arches differs from
-            // the full curve by up to 16 cm between the joints.
-            let until = if tree.kind.palm > 0. {
-                0.17
-            } else if tree.dead > 0. || winter {
-                // The few exposed tips of a snag or a bare winter
-                // branch stay visible to a greater distance.
-                if tree.dead > 0. { 0.24 } else { 0.21 }
-            } else {
-                0.13
-            };
-            levels.push(level(Detail::Middle, until, 0.07, 0.4));
+            levels.push(level(Detail::Middle, self.until(Detail::Middle), 0.07, 0.4));
         }
         if matches!(wanted, Levels::Most | Levels::Afar) {
-            // A hazel stool is broad and nearly round, with little
-            // overlap between its several leaders from above.
-            let until = match tree.kind.shape {
-                _ if tree.dead > 0. => 0.76,
-                _ if winter && sheds => 0.78,
-                _ if winter => 0.65,
-                "hazel" => 0.65,
-                "spruce" => 0.55,
-                _ => 0.5,
-            };
-            let far = level(Detail::Far, until, 0.4, 0.3);
+            let far = level(Detail::Far, self.until(Detail::Far), 0.4, 0.3);
             // These last sprays have already replaced most of the
             // crown. Dropping more of them spreads the rest past its edge.
-            let last = level(Detail::Distant, f32::INFINITY, 1., 1.);
+            let last = level(Detail::Distant, self.until(Detail::Distant), 1., 1.);
 
             levels.extend([far, last]);
         }
@@ -415,11 +424,20 @@ fn corners_with_baked(
     let mut before = 0;
     for (number, part) in parts.iter().enumerate() {
         let is_baked_leaf = baked_pine.is_some() && part.material.surface == Surface::Leaf;
-        let own = if is_baked_leaf {
+        let mut own = if is_baked_leaf {
             crate::shoots::baked_coat()
         } else {
             coat(&part.material)
         };
+        // The inner bark can change tint with every step of a slider.
+        // Carry it on the corners instead of spending a coat per step.
+        let pigment = part.material.surface == Surface::Rings
+            && own.skin.is_none()
+            && own.colours[0] == own.colours[1];
+        if pigment {
+            own.skin = Some(Skin::Pigment);
+            own.colours = [[1.; 3]; 2];
+        }
         let coat = coats.iter().position(|c| *c == own).unwrap_or_else(|| {
             coats.push(own);
             coats.len() - 1
@@ -496,8 +514,16 @@ fn corners_with_baked(
                 },
                 grows: sheet && !still && !lies && !v.rim,
                 normal: v.normal,
-                uv: v.uv,
-                tone: v.tone,
+                uv: if pigment {
+                    [part.material.low[0], part.material.low[1]]
+                } else {
+                    v.uv
+                },
+                tone: if pigment {
+                    part.material.low[2]
+                } else {
+                    v.tone
+                },
                 open: v.open,
                 cut,
                 hangs: v.hangs,
@@ -519,17 +545,19 @@ fn corners_with_baked(
         out.extend(part.vertices.iter().zip(piece).map(|(v, &k)| corner(v, k)));
         indices.extend(part.indices.iter().map(|i| i + first));
         if tree.is_some() && number == 0 {
-            skirt(&mut out, &mut indices, first as usize);
+            skirt(&mut out, &mut indices, first as usize, part);
         }
     }
     (out, indices)
 }
 /// The foot goes on into the ground, which may slope.
-fn skirt(out: &mut Vec<Corner>, indices: &mut Vec<u32>, first: usize) {
+pub(crate) fn skirt(out: &mut Vec<Corner>, indices: &mut Vec<u32>, first: usize, part: &Part) {
     const DEEP: f32 = 0.6;
-    let foot = out[first..]
+    // At a low cut the first ring can be followed immediately by a root.
+    let foot = part
+        .vertices
         .iter()
-        .take_while(|c| c.position[1] < 1e-3 && c.core)
+        .take_while(|v| v.limb == 0 && v.position[1] == 0.)
         .count() as u32;
     let (from, below) = (first as u32, out.len() as u32);
     for k in 0..foot {
@@ -660,7 +688,7 @@ mod tests {
         }
     }
     /// A second top was a limb once: it waved in the wind as a twig does, and went as soon as
-    /// limbs broke. Where a stem is cut, all beyond it goes to the middle of that place.
+    /// limbs broke. Both leaders must be replaced together when cut.
     #[test]
     fn a_second_top_is_as_firm_as_the_stem() {
         for kind in [&SPRUCE, &PINE, &BIRCH, &OAK] {

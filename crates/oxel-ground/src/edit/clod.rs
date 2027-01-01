@@ -7,7 +7,7 @@ use crate::{Land, Location, TerrainSample, atlas::leaf::Spot, ground::GroundCell
 use oxel_soil::{BULK_DENSITY, Layer};
 
 /// What is out of the ground, in m³.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Clod {
     /// Gravel, sand, dirt and mud, as loose as in the ground.
     pub soil: [f64; 4],

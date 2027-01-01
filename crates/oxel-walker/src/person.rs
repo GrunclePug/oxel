@@ -189,6 +189,10 @@ pub struct Person {
     /// the straight back bows, rad. Gone after that tick.
     #[serde(skip)]
     pub heave: Option<[f64; 2]>,
+    /// Desired landing places for the next tick when closing a step
+    /// into a working stance. The boot on the ground still bears weight.
+    #[serde(skip)]
+    pub stance: Option<[Location; 2]>,
     /// Shovel held in the hands, relative to the hips, when using one.
     pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
@@ -491,6 +495,7 @@ impl Person {
             hands: [None; 2],
             brace: [0.; 2],
             heave: None,
+            stance: None,
             shovel: None,
             hip_turn: None,
             decks: Vec::new(),

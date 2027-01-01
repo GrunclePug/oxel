@@ -314,12 +314,51 @@ impl Shown {
         pose.place
             .translated(add(head.at, rotate(head.turn, [0., 0.043, 0.10])))
     }
+    /// Distance of the worse palm from its tool handle, after solving both
+    /// arms at their real lengths. A free hand cannot drive a two-handed tool.
+    pub fn grip_gap(&self) -> f64 {
+        self.handle_gap(self.grasps.map(|(_, t)| Some(t)))
+    }
+
+    pub(crate) fn handle_gap(&self, handles: [Option<Touch>; 2]) -> f64 {
+        if self
+            .grasps
+            .iter()
+            .any(|(w, g)| *w < 1. || norm(g.along) < 0.5)
+        {
+            return f64::INFINITY;
+        }
+        let pose = self.pose();
+        let hands = [Joint::HandL, Joint::HandR];
+        handles
+            .into_iter()
+            .zip(hands)
+            .map(|(target, joint)| {
+                let Some(t) = target else {
+                    return f64::INFINITY;
+                };
+                let wrist = pose.joints[joint as usize].at;
+                norm(sub(wrist, t.wrist(self.reach, t.along)))
+            })
+            .fold(0., f64::max)
+    }
     /// Every bone.
     pub fn pose(&self) -> Pose {
         if let Some(bones) = &self.bones {
             return bones.pose(self.place, self.scale);
         }
         Solver::new(self).solve(self)
+    }
+}
+
+impl Touch {
+    pub(crate) fn wrist(self, reach: ReachPose, along: Vec3) -> Vec3 {
+        let closed = self.curl.clamp(0., 1.);
+        let palm = reach.palm_open - reach.palm_curl * closed;
+        sub(
+            sub(self.at, scale(along, palm)),
+            scale(self.palm, reach.handle_thick * closed),
+        )
     }
 }
 
@@ -726,12 +765,7 @@ impl Solver {
                 ahead
             };
             // Place the palm centre on `touch.at`; curled fingers wrap around thin handles.
-            let palm_off = r.palm_open - r.palm_curl * touch.curl.clamp(0., 1.);
-            let thick_off = r.handle_thick * touch.curl.clamp(0., 1.);
-            let wrist = sub(
-                sub(touch.at, scale(along, palm_off)),
-                scale(touch.palm, thick_off),
-            );
+            let wrist = touch.wrist(r, along);
             // Elbows out and down.
             let pole = [0.5 * ox - 0.3 * hx, -0.8, 0.5 * oz - 0.3 * hz];
             let (joint, end) = bend(at, wrist, long, pole);

@@ -135,9 +135,17 @@ impl FineBox {
     }
 }
 
-// The print clock counts time and rain while a tile is away. Keep one
-// pair for the world so a shower need not dirty every sleeping tile.
-const PRINT_CLOCK: Address = Address::flat(0, [0, 0, 1]);
+// Metadata for the whole world. Ground tiles are at height zero. Previous
+// readers already skip this address when looking for changed terrain.
+// PRINTS (step 2) holds the print clock, one time/rain pair for the world.
+// WORLD_RECORD (step 4) holds a little-endian version followed by opaque
+// bytes owned by the application. Both use the existing metadata quantity
+// so opening a slot does not require changing its immutable schema.
+const WORLD_METADATA: Address = Address::flat(0, [0, 0, 1]);
+const WORLD_RECORD: oxel_chunks::Band = oxel_chunks::Band {
+    quantity: 0,
+    step: 4,
+};
 const QUEUE: usize = 1;
 const CACHE: usize = 8;
 const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -157,6 +165,7 @@ struct State {
     pending_bytes: usize,
     clock: Option<[f64; 2]>,
     air: Option<clouds::Snapshot>,
+    record: Option<Vec<u8>>,
     ledger: balance::Transfer,
     recent: std::collections::VecDeque<(Key, Tile)>,
     error: Option<String>,
@@ -177,6 +186,7 @@ impl State {
         if self.error.is_none() {
             eprintln!("Ground store stopped writing: {error}");
             self.air = None;
+            self.record = None;
             self.error = Some(error.to_string());
         }
     }
@@ -239,6 +249,7 @@ struct Writing {
     originals: KeyMap<Box<bands::Original>>,
     bytes: usize,
     space: slot::Space,
+    record: Option<Vec<u8>>,
 }
 
 fn address([x, z]: Key) -> Address {
@@ -262,7 +273,7 @@ impl Writer {
             far::BAND.step,
             |a| {
                 check_open(stop)?;
-                if clouds::owns(a) || a == PRINT_CLOCK {
+                if clouds::owns(a) || a == WORLD_METADATA {
                     return Ok(false);
                 }
                 let [x, z, _] = a.ijh();
@@ -351,8 +362,16 @@ impl Writer {
             .map_err(invalid)?;
         if let Some(bytes) = &clock {
             edits.push(Edit {
-                address: PRINT_CLOCK,
+                address: WORLD_METADATA,
                 band: bands::PRINTS,
+                values: Some(bytes),
+            });
+        }
+        let record = writing.record.take();
+        if let Some(bytes) = &record {
+            edits.push(Edit {
+                address: WORLD_METADATA,
+                band: WORLD_RECORD,
                 values: Some(bytes),
             });
         }
@@ -407,7 +426,9 @@ impl Writer {
                 };
                 let air = state.air.take().filter(|_| state.error.is_none());
                 let clock = state.clock.take().filter(|_| state.error.is_none());
-                if !dirty.is_empty() || air.is_some() || clock.is_some() {
+                writing.record = state.record.take().filter(|_| state.error.is_none());
+                if !dirty.is_empty() || air.is_some() || clock.is_some() || writing.record.is_some()
+                {
                     state.busy = true;
                     if self.db.capacity().is_some() {
                         let due = Instant::now() + SLOT_INTERVAL;
@@ -418,7 +439,7 @@ impl Writer {
                 (dirty, std::mem::take(&mut state.ledger), clock, air)
             };
             dirty.sort_unstable_by_key(|(k, _)| *k);
-            if !dirty.is_empty() || air.is_some() || clock.is_some() {
+            if !dirty.is_empty() || air.is_some() || clock.is_some() || writing.record.is_some() {
                 let result = self.commit(
                     &dirty,
                     ledger,
@@ -492,6 +513,10 @@ pub(super) struct Store {
     far: far::Index,
     scuffs: BTreeSet<Key>,
     air: clouds::Air,
+    record: Option<Vec<u8>>,
+    /// A step can both lift soil and retire its tile before the caller
+    /// has the matching state. Hold publication through that interval.
+    in_record_frame: bool,
     clock: Option<[f64; 2]>,
     // Sheets that left while a dirty neighbour was waiting for its detail
     // or while the writer was busy or inside `SLOT_INTERVAL`.
@@ -562,6 +587,7 @@ impl Store {
                 pending_bytes: 0,
                 clock: None,
                 air: None,
+                record: None,
                 ledger: Default::default(),
                 recent: Default::default(),
                 error: None,
@@ -575,7 +601,7 @@ impl Store {
         let head = writer.db.head()?;
         let clock = writer
             .db
-            .read(head.root, PRINT_CLOCK, bands::PRINTS)?
+            .read(head.root, WORLD_METADATA, bands::PRINTS)?
             .map(|bytes| {
                 let mut input = &bytes[..];
                 let clock: [f64; 2] = crate::checkpoint::take(&mut input)?;
@@ -662,6 +688,8 @@ impl Store {
             far,
             scuffs,
             air: clouds::Air::default(),
+            record: None,
+            in_record_frame: false,
             clock,
             staged: Default::default(),
             staged_reversals: Default::default(),
@@ -852,6 +880,7 @@ impl Store {
         if tiles.is_empty()
             && frame.is_empty()
             && !self.air.due()
+            && self.record.is_none()
             && clock.is_none()
             && (self.staged.is_empty()
                 || self.staged_bytes + self.lock_state().pending_bytes < self.hard_limit)
@@ -929,6 +958,10 @@ impl Store {
                 self.clock = clock;
                 state.clock = clock;
             }
+            if self.record.is_some() && state.error.is_none() {
+                state.record = self.record.take();
+                queued = true;
+            }
             // A notification covers the ground and wind from the same frame.
             if let Some(air) = self.air.take().filter(|_| state.error.is_none()) {
                 state.air = Some(air);
@@ -986,6 +1019,23 @@ impl Store {
                 .lock_state()
                 .fail(io::Error::other("ground writer exited")),
         }
+    }
+
+    /// Bring a reader to the last complete transaction. A cloud snapshot
+    /// can span several reads, so its root must survive until the last one.
+    fn before_read(&self) -> io::Result<()> {
+        let state = self.lock_state();
+        state.check()?;
+        if state.busy
+            || !state.pending.is_empty()
+            || state.air.is_some()
+            || state.clock.is_some()
+            || state.record.is_some()
+        {
+            drop(state);
+            self.flush()?;
+        }
+        Ok(())
     }
 
     fn flush(&self) -> io::Result<()> {
@@ -1338,8 +1388,13 @@ impl Atlas {
             }
             return;
         }
-        let ready = self.store.as_ref().expect("attached").writer_ready();
-        let air_due = self.store.as_ref().expect("attached").air.due();
+        let store = self.store.as_mut().expect("attached");
+        let air_due = store.air.due();
+        if store.in_record_frame && tiles.is_empty() {
+            store.deferred_live |= moved || air_due;
+            return;
+        }
+        let ready = store.staged_bytes >= store.hard_limit || store.writer_ready();
         if tiles.is_empty() && !ready && !air_due {
             if moved {
                 self.store.as_mut().expect("attached").deferred_live = true;
@@ -1355,6 +1410,9 @@ impl Atlas {
             .active
             .iter_mut()
             .filter_map(|(&k, read)| {
+                // A new impression on a cold scuff also belongs to the
+                // frame, even if this read no longer has a resident patch.
+                read.blocked_save |= self.imprints.dirty(k);
                 let t = &self.patches[*self.ids.get(&k)?];
                 let dirty = read.dirty(t) || (!read.is_physical() && t.altered);
                 read.blocked_save |= dirty;
@@ -1397,16 +1455,33 @@ impl Atlas {
                 store.held.insert(*key, tile.clone());
             }
         }
-        if !ready && !air_due {
+        if store.in_record_frame {
+            // Retired keys must already be available for a lookup this
+            // tick. Only the publication waits for the rest of the frame.
+            store.deferred_live = true;
+            for (key, tile) in batch {
+                store.stage(key, tile);
+            }
+            if store.staged_bytes + store.lock_state().pending_bytes >= store.hard_limit {
+                store.wait_at_limit();
+            }
+            store.stats.save_time += start.elapsed();
+            return;
+        }
+        let held = store.record.is_some() && store.reads.active.values().any(|r| r.blocked_save);
+        if held || (!ready && !air_due) {
             // Charge only the new sheet for each retiring key. If the two
             // tables together are full, merge before deciding whether to wait.
             let staged = batch.iter().fold(store.staged_bytes, |bytes, (k, t)| {
                 bytes - store.staged.get(k).map_or(0, Tile::memory_bytes) + t.memory_bytes()
             });
-            if staged.saturating_sub(store.staged_at_merge) < store.staged_limit
+            if (held || staged.saturating_sub(store.staged_at_merge) < store.staged_limit)
                 && staged + store.lock_state().pending_bytes < store.hard_limit
             {
-                store.deferred_live |= moved || !batch.is_empty();
+                // A record is indivisible from its frame. Leave all live
+                // revisions and the clock alone until the last missing
+                // sheet arrives. Keep incoming retirements for that retry.
+                store.deferred_live = !held && (store.deferred_live || moved || !batch.is_empty());
                 for (key, tile) in batch {
                     store.stage(key, tile);
                 }
@@ -1414,7 +1489,34 @@ impl Atlas {
                 return;
             }
         }
-        let mut live = self.changed_slots(candidates);
+        if held {
+            // As with transfers, only the hard memory cap can force a read
+            // before the usual reveal time. Retain the frame on I/O error.
+            store.warn_limit();
+            let mut reads: Vec<_> = store
+                .reads
+                .active
+                .iter()
+                .filter_map(|(&k, r)| r.blocked_save.then_some(k))
+                .collect();
+            reads.sort_unstable();
+            if let Err(error) = self.arrive_keys(reads, Instant::now()) {
+                let store = self.store.as_mut().expect("attached");
+                store.lock_state().fail(error);
+                for (key, tile) in batch {
+                    store.stage(key, tile);
+                }
+                return;
+            }
+            let store = self.store.as_ref().expect("attached");
+            previews.retain(|&k| !store.complete(k));
+        }
+        // A previously held frame can extend beyond this move's candidates.
+        let mut live = if self.store.as_ref().expect("attached").record.is_some() {
+            self.changed_live()
+        } else {
+            self.changed_slots(candidates)
+        };
         let (frame, sheets, shapes) = loop {
             let (mut frame, sheets, shapes) =
                 self.measure(&live, batch.iter().map(|(k, t)| (*k, t.difference())));
@@ -1616,6 +1718,9 @@ impl Atlas {
     fn flush(&mut self) -> io::Result<()> {
         if self.store.is_none() {
             return Ok(());
+        }
+        if self.store.as_ref().is_some_and(|s| s.in_record_frame) {
+            return Err(invalid("cannot flush an unfinished world record"));
         }
         self.arrive(true)?;
         let store = self.store.as_mut().expect("attached");
@@ -2018,6 +2123,89 @@ impl crate::Domain {
 
     pub fn store_enabled(&self) -> bool {
         self.bed.map.store.is_some()
+    }
+
+    /// Run a step which may change the record and its ground together.
+    /// A terrain activation inside the step may retire a tile, but it
+    /// cannot publish it beside yesterday's version of the record.
+    pub fn with_world_record(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> io::Result<Option<(u32, Vec<u8>)>>,
+    ) -> io::Result<()> {
+        let Some(store) = &mut self.bed.map.store else {
+            return step(self).map(|_| ());
+        };
+        if store.in_record_frame {
+            return Err(invalid("nested world record"));
+        }
+        store.in_record_frame = true;
+        let record = step(self);
+        let Some(store) = &mut self.bed.map.store else {
+            return Err(invalid("world store closed during step"));
+        };
+        store.in_record_frame = false;
+        match record {
+            Err(error) => {
+                store.lock_state().fail(&error);
+                return Err(error);
+            }
+            Ok(Some((version, bytes))) => self.save_world_record(version, &bytes),
+            Ok(None) if store.deferred_live => self.bed.map.sleep_tiles(Vec::new(), true),
+            Ok(None) => {}
+        }
+        Ok(())
+    }
+    /// Commit an application record with the ground. The writer coalesces
+    /// successive changes while the preceding transaction is in flight.
+    pub fn save_world_record(&mut self, version: u32, bytes: &[u8]) {
+        let Some(store) = &mut self.bed.map.store else {
+            return;
+        };
+        if store.lock_state().error.is_some() {
+            return;
+        }
+        let mut next = store.record.take().unwrap_or_default();
+        next.clear();
+        next.extend_from_slice(&version.to_le_bytes());
+        next.extend_from_slice(bytes);
+        store.record = Some(next);
+        self.bed.map.sleep_tiles(Vec::new(), true);
+    }
+
+    /// Read the application record on arrival. A failed read or invalid
+    /// payload stops the writer. Both the ground and the unreadable
+    /// record on disk remain at the same revision.
+    pub fn load_world_record<T>(
+        &mut self,
+        read: impl FnOnce(&Self, u32, &[u8]) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        let Some(store) = &self.bed.map.store else {
+            return Ok(None);
+        };
+        if store.record.is_some() {
+            self.flush_store()?;
+        } else {
+            store.before_read()?;
+        }
+        let store = self.bed.map.store.as_ref().expect("attached");
+        let result = store
+            .writer
+            .db
+            .read_head_cube(WORLD_METADATA)
+            .and_then(|mut cube| {
+                cube.remove(&WORLD_RECORD)
+                    .map(|bytes| {
+                        let (header, body) = bytes
+                            .split_first_chunk::<4>()
+                            .ok_or_else(|| invalid("missing world record version"))?;
+                        read(self, u32::from_le_bytes(*header), body)
+                    })
+                    .transpose()
+            });
+        if let Err(error) = &result {
+            store.lock_state().fail(error);
+        }
+        result
     }
 
     /// Cumulative wall time spent waiting on the ground store writer or
@@ -4204,6 +4392,55 @@ fn periodic_and_cloud_saves_do_not_install_before_due() -> io::Result<()> {
             cell.env.water.depth
         );
         w.close_store()?;
+    }
+    // A world record waits for edits made to a preview in its frame.
+    {
+        let mut w = crate::Domain::new_empty(site);
+        w.open_store(&path, 116, 42, 1)?;
+        w.step_empty(1. / 60., target);
+        let map = &mut w.bed.map;
+        let tile = &mut map.patches[map.ids[&key]];
+        tile.data[2].layer.bed -= 0.125;
+        tile.data[2].sync();
+        tile.touch_cell(map.serial, 2);
+        // An independent exact sheet must not escape the same frame.
+        let separate = [74, 1];
+        let i = map.ensure(separate, 0);
+        map.patches[i].data[7].layer.bed -= 0.35;
+        map.patches[i].data[7].sync();
+        map.patches[i].touch_cell(map.serial, 7);
+        let store = map.store.as_ref().unwrap();
+        store.flush()?;
+        let before = store.writer.db.head()?;
+        w.save_world_record(1, b"edited");
+        let store = w.bed.map.store.as_ref().unwrap();
+        store.flush()?;
+        assert!(!store.complete(key));
+        assert_eq!(store.writer.db.head()?, before);
+        assert!(
+            !store
+                .writer
+                .db
+                .read_head_cube(WORLD_METADATA)?
+                .contains_key(&WORLD_RECORD)
+        );
+        w.flush_store()?;
+        drop(w);
+        let mut w = crate::Domain::new_empty(site);
+        w.open_store(&path, 116, 42, 1)?;
+        assert_eq!(
+            w.load_world_record(|_, _, bytes| Ok(bytes.to_vec()))?,
+            Some(b"edited".to_vec())
+        );
+        w.step_empty(1. / 60., target);
+        w.flush_store()?;
+        let bed = w.bed.map.patches[w.bed.map.ids[&key]].data[2].layer.bed;
+        assert!((bed + 0.125).abs() < 1e-5, "edited bed {bed}");
+        let map = &mut w.bed.map;
+        let i = map.ensure(separate, 0);
+        map.arrive(true)?;
+        let bed = map.patches[i].data[7].layer.bed;
+        assert!((bed + 0.35).abs() < 1e-5, "independent bed {bed}");
     }
     Ok(())
 }

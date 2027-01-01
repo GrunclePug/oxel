@@ -6,6 +6,11 @@ const SURFACE_SKIN: u32 = 3u;
 const SURFACE_GLOBE: u32 = 4u;
 const SURFACE_TREE: u32 = 5u;    // and whatever else a crowd is of
 
+fn leaf_light() -> vec4f {
+    return vec4f(frame.picture.woods_red_through_leaves, frame.picture.woods_green_through_leaves,
+                 frame.picture.woods_blue_through_leaves, frame.picture.woods_sun_through_leaves);
+}
+
 /// Opaque matter at a point, before light meets it. Roughness is perceptual.
 /// Metres between two vertices of the ground there.
 fn spacing_at(p:vec3f)->f32 { return max(0.140625,distance(p.xz,frame.focus.xz)*(1./60.)); }

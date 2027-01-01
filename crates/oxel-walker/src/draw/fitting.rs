@@ -1,8 +1,5 @@
 //! Measure the reduced mesh with the same joint shares and helper bones as the shader.
-use super::{
-    anchor, palette,
-    tests::{bent, rest},
-};
+use super::{anchor, bent, palette, tests::rest};
 use crate::{
     Intent, Person,
     draw::asset::{Asset, Kind, PERSON},

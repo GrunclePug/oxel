@@ -9,8 +9,10 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-glam = { version = "0.33.12", features = ["bytemuck"] }
+glam = { version = "0.33.12", features = ["bytemuck", "serde"] }
+postcard.workspace = true
 rayon.workspace = true
+serde.workspace = true
 oxel-ground.workspace = true
 oxel-soil.workspace = true
 oxel-systems.workspace = true

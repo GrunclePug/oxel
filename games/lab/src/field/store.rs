@@ -173,7 +173,7 @@ impl Field {
         self.keep_ground();
     }
 
-    fn save_failed(&mut self, error: impl std::fmt::Display) {
+    pub(super) fn save_failed(&mut self, error: impl std::fmt::Display) {
         let message = format!("{} terrain: {error}", self.report.map.label);
         eprintln!("{message}");
         if let Some(files) = &mut self.files {
@@ -183,6 +183,37 @@ impl Field {
             Some(previous) => format!("{previous}\n{message}").into(),
             None => message.into(),
         });
+    }
+
+    fn save_cuts(&mut self) -> io::Result<()> {
+        let (world, woods) = match &mut self.home {
+            Some(h) => (&mut h.world, &h.woods),
+            None => (&mut self.world, &self.woods),
+        };
+        if world.store_enabled()
+            && let Some(woods) = woods
+            && let Some(bytes) = woods.forest.cut_record(world)?
+        {
+            world.save_world_record(oxel_plants::forest::Forest::CUT_VERSION, &bytes);
+        }
+        Ok(())
+    }
+
+    pub(super) fn step_with_cuts(
+        world: &mut Domain,
+        woods: Option<&Woods>,
+        step: impl FnOnce(&mut Domain),
+    ) -> io::Result<()> {
+        let Some(woods) = woods.filter(|w| world.store_enabled() && w.forest.keeps_record(world))
+        else {
+            step(world);
+            return Ok(());
+        };
+        world.with_world_record(|world| {
+            step(world);
+            let bytes = woods.forest.cut_record(world)?;
+            Ok(bytes.map(|b| (oxel_plants::forest::Forest::CUT_VERSION, b)))
+        })
     }
 
     pub(super) fn check_store(&mut self) {
@@ -231,12 +262,13 @@ impl Field {
                 return self.save_failed("no configuration directory, use --store DIR");
             }
         };
-        let (world, changes, overhead) = match &mut self.home {
-            Some(h) => (&mut h.world, &mut h.changes, &mut h.overhead),
+        let (world, changes, overhead, woods) = match &mut self.home {
+            Some(h) => (&mut h.world, &mut h.changes, &mut h.overhead, &h.woods),
             None => (
                 &mut self.world,
                 &mut self.report.changes,
                 &mut self.overhead,
+                &self.woods,
             ),
         };
         let bytes = (self.storage.limit * 1e9).round() as u64;
@@ -275,6 +307,18 @@ impl Field {
                 if let Some(old) = previous {
                     eprintln!("Previous terrain kept at {}", old.display());
                 }
+                if let Some(woods) = woods {
+                    let forest = &woods.forest;
+                    match world.load_world_record(|world, version, bytes| {
+                        forest.read_cuts(world, version, bytes)
+                    }) {
+                        Ok(Some(changes)) => forest.restore_cuts(world, changes),
+                        Ok(None) => {}
+                        Err(error) => self.save_failed(format_args!(
+                            "keeping unreadable wood in {file} on disk: {error}"
+                        )),
+                    }
+                }
             }
             Err(error) => {
                 self.save_failed(format_args!("could not open {}: {error}", path.display()))
@@ -283,6 +327,7 @@ impl Field {
     }
 
     pub(crate) fn flush_ground(&mut self) -> io::Result<()> {
+        self.save_cuts()?;
         let world = self.home.as_mut().map_or(&mut self.world, |h| &mut h.world);
         if world.store_enabled() {
             world.flush_store()?;
@@ -328,6 +373,115 @@ mod tests {
     use clap::Parser;
     use oxel_ground::{Tool, systems::params::Value};
     use tempfile::tempdir;
+
+    #[test]
+    fn a_saw_cut_and_the_hole_beside_it_share_a_world_save() -> io::Result<()> {
+        use oxel_plants::forest::{Forest, saw::POWER};
+        let dir = tempdir()?;
+        let map = maps::find("lake").unwrap();
+        let site = map.site(Some("trees")).unwrap();
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.arrive(Files::at(dir.path(), None));
+        let mut pine = Location::new(15., 0., -46.);
+        pine.local[1] = field.world.sample(pine).height + 0.3;
+        let ground = pine.translated([-2., 0., 0.]);
+        let forest = field.woods.as_ref().unwrap().forest.clone();
+        let which = forest
+            .find(&field.world, pine, 0.4)
+            .expect("pine in plan")
+            .which;
+        let lay = forest
+            .lay(&field.world, which, glam::DVec3::Z)
+            .expect("room at the lake");
+        let mut work = lay.work;
+        let dt = 1. / 60.;
+        for _ in 0..24 {
+            forest.work(&mut field.world, which, 7, &work, work.pass(), POWER);
+            field.world.step_empty(dt, pine);
+            work = forest.sawing(&field.world, which).unwrap().work;
+        }
+        let before = field.world.sample(ground).height;
+        field.world.brush(
+            ground,
+            Brush {
+                tool: Tool::Excavate,
+                ..Default::default()
+            },
+            0.1,
+        );
+        let after = field.world.sample(ground).height;
+        assert!(after < before - 1e-4);
+        field.check_store();
+        field.flush_ground()?;
+        drop(field);
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.arrive(Files::at(dir.path(), None));
+        assert!(
+            field.report.save_error.is_none(),
+            "{:?}",
+            field.report.save_error
+        );
+        // Compare the same moment, before the first step of settling
+        // can move any grains on the new edge of the excavation.
+        field.world.load_ground_at(ground);
+        let opened = field.world.sample(ground).height;
+        assert!(
+            (opened - after).abs() < 1e-4,
+            "before {before} saved {after} open {opened}"
+        );
+        field.warm();
+        let forest = &field.woods.as_ref().unwrap().forest;
+        assert_eq!(forest.sawing(&field.world, which).unwrap().work, work);
+        let after = field.world.sample(ground).height;
+        eprintln!("pit at arrival {opened:.6} m after contact {after:.6} m");
+        // A later, unreadable version must be preserved, with an explanation.
+        field
+            .world
+            .save_world_record(Forest::CUT_VERSION + 1, b"newer");
+        field.world.flush_store()?;
+        drop(field);
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.arrive(Files::at(dir.path(), None));
+        assert!(
+            field
+                .report
+                .save_error
+                .as_deref()
+                .is_some_and(|s| s.contains("unknown version"))
+        );
+        field.world.load_ground_at(ground);
+        let reopened = field.world.sample(ground).height;
+        assert!(
+            (reopened - after).abs() < 1e-4,
+            "after warm {after} open {reopened}"
+        );
+        field.world.brush(
+            ground,
+            Brush {
+                tool: Tool::Excavate,
+                ..Default::default()
+            },
+            0.1,
+        );
+        assert!(field.flush_ground().is_err());
+        drop(field);
+        let mut field = Field::pending(map, site, 42, None, Configuration::default());
+        field.arrive(Files::at(dir.path(), None));
+        assert!(
+            field
+                .report
+                .save_error
+                .as_deref()
+                .is_some_and(|s| s.contains("unknown version"))
+        );
+        field.world.load_ground_at(ground);
+        let reopened = field.world.sample(ground).height;
+        assert!(
+            (reopened - after).abs() < 1e-4,
+            "after warm {after} open {reopened}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn store_keeps_a_rocket_trail_and_a_dig_on_the_same_map() -> io::Result<()> {

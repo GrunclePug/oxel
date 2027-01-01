@@ -87,6 +87,114 @@ world snapshot, propagation paths and mixer as a live game.
 - `oxel-coat` → `one_wet_row_survives_a_wide_sweep` compares the exact water uptake on a seven-centimetre channel across a wide body, with and without a cached grid, including one that exceeds the cache limit.
 - `oxel-coat-render` → `a_streak_on_paint_moves_before_a_deep_sheet_forms` checks motion at 75 g/m² on a vertical painted panel. `a_wet_underside_keeps_its_shape_at_grazing_angles` measures how much of the lower face of a wet plastic lip becomes a bright patch.
 
+# Felling and bucking
+
+[Cut and load tests](../crates/oxel-plants/src/forest/saw/tests.rs) use the
+[measurements behind the saw](../crates/oxel-plants/data/FELLING.md).
+
+- `a_felling_face_meets_the_level_back_cut_on_a_leaning_tree` measures the
+  two actual planes and the back cut in world coordinates on 100 stems.
+  The opening is 75°, depth a fifth of the diameter, hinge length at least
+  80% of DBH, thickness 10% up to 30 mm and mismatch at most 1 mm.
+  `the_saw_sets_the_height_even_next_to_an_existing_joint` checks 15 cm
+  and three cuts at or close to a beam joint. Only the matching fold
+  may use the saw profile when a natural break bends on the same tree.
+- `saw_power_pays_for_the_swept_wood_at_all_three_rates` requires 29.3,
+  24.2 and 26.45 cm²/s within 5% on spruce, pine and oak at 30, 60 and
+  144 Hz. The chain must feed faster at the bark than across the centre.
+  `an_inclined_face_pays_for_the_taper_all_the_way_to_the_hinge` compares
+  its energy with 4096 slices of the changing trunk, to within 0.2%.
+  `bar_reach_and_chip_exit_follow_the_rail_on_a_banked_cut` checks the
+  actual 44 cm reach, even where the bank tips a half cut beyond it.
+- `the_last_holding_wood_steers_a_loaded_tree` runs the beam through
+  release on two sets of 100 spruce, pine, birch and oak stems at each rate.
+  Diameter 8–80 cm, lean up to 8°, ground up to 20°, wind up to 2 m/s.
+  At least 95 of each set must part and fall within 10° of the chosen lay. No fall
+  may enter the rear half-plane containing the escape paths.
+- `only_an_actual_bore_leaves_a_tie_at_the_rear` checks the area still
+  holding either half of the stem and fracture under reverse bending.
+  `back_lean_closes_the_slot_until_a_wedge_bears_on_it` tests a trapped bar.
+  `another_sawyer_can_continue_the_same_tree_after_a_pause` checks that
+  a second operator inherits the exact kerf after eight seconds away
+  and that one tick can only pay for one advance.
+
+[Walking and reach](../games/lab/src/craft/person/felling/tests.rs) are checked
+on the resulting skeleton and tool.
+
+- `a_sawyer_changes_sides_bends_at_the_knees_and_leaves_the_lay` follows
+  the boots, palms and blade through the three cuts at 30, 60 and 144 Hz.
+  It requires a pelvis below 65 cm, feet moving less than 1 mm while cutting,
+  both handles within 1 cm and the bar within 2° of its plane. The operator
+  must leave along a 45° route to at least 3.85 m from the stump.
+- `a_sawyer_draws_the_whole_bar_out_after_a_deep_stroke` finishes 36 and
+  54 cm pines, including a pull of at least 25 cm. The bar must be clear
+  before rotating. At most nine withdrawals cover both sides of three
+  faces, the straps and the lift. Both grips stay within 1 cm through
+  approach, insertion, cutting and withdrawal.
+- `a_sawyer_can_reach_the_three_faces_on_a_bank` measures 1,800 poses on
+  two groups of 100 other trees, both directions of a two-sided cut and banks to 20°.
+  Joints and the close mesh must clear both trunk and ground. The skin
+  check uses the rendered bone weights and allows 10 µm of rounding
+  error. After withdrawal the nose must be over 30 mm clear of the
+  near bark along the rail, and clear the curved trunk at every sample.
+- [Boot placement](../crates/oxel-walker/src/step.rs)
+  `a_working_stance_moves_the_foot_off_its_mark` closes the last 6 cm of
+  a stance with the rear boot already in position. A boot off by 49 mm or
+  turned by 0.56 rad still calls for a step and prevents a powered stroke.
+- `a_sawyer_leaves_a_wedge_in_a_cut_clear_of_the_returning_guide` checks
+  the gap between the wedge and the trailing rail on every returning stroke,
+  including when an operator leaves the wedge for another.
+- [The lake field test](../games/lab/src/field.rs)
+  `chainsaw_walks_up_to_bark_and_cuts_nothing_out_of_reach` presses the
+  actual G command. The upper kerf must stay exactly as it was for all
+  12 ticks of interruption and a new G must produce matching ends at a
+  height of 15–21 cm. On fa3340dfd the first changed stem was already in
+  two pieces and the pelvis stayed above 85 cm.
+- [Saw sound](../crates/oxel-audio/src/live/impacts.rs)
+  `saw_bogs_down_under_load_and_pays_by_the_second` and
+  `a_running_saw_leaves_voices_for_the_break` check pitch, energy per
+  second and two free mixer voices under a cutting load at the three rates.
+
+[World storage](../crates/oxel-ground/src/atlas/store.rs) with feature `store`
+
+- `a_world_record_shares_the_slot_limit_and_survives_an_unreadable_payload`
+  reads a slot without an application record, writes two versions, and
+  verifies rejection of a damaged record and a write past the slot limit.
+  The preceding root must remain readable. A later edit in memory cannot
+  overwrite its matching ground after a record fails validation.
+- `a_world_record_holds_terrain_until_the_end_of_the_step` forces terrain
+  publication midway through the same step as an excavation. The writer
+  must retain the old root until the corresponding new record arrives.
+- `periodic_and_cloud_saves_do_not_install_before_due` also changes a
+  preview and an independent exact sheet, then submits a record. The
+  database head must stay identical until the changed preview arrives.
+  After reopen, both edited beds and the matching record must be present.
+- `only_worked_stems_return_with_their_kerfs_and_severed_ends` round-trips
+  a paused cut, resumes with a new operator, and compares both separated
+  ends after another reload. Fifty untouched trees add no bytes.
+- [Wood records](../crates/oxel-plants/src/forest/woods/saved.rs)
+  `a_wood_record_keeps_the_original_tree_and_does_not_dig_its_pit_twice`
+  restores a worked, lifted plate twice after a change of stand. Its mass,
+  pit progress and wind exposure must survive. Impossible support pads,
+  out-of-order notches, excess soil and an inconsistent pit frontier are rejected.
+  `a_wood_record_checks_matching_ends_and_keeps_real_splinters` rejects
+  unmatched edges and perches and measures the same splinters at both ends.
+- [The field save test](../games/lab/src/field/store.rs)
+  `a_saw_cut_and_the_hole_beside_it_share_a_world_save` reopens a real lake
+  slot with an edited bed and an unfinished pine and rejects a newer wood
+  version without losing the terrain.
+
+[Contact with another tree](../crates/oxel-plants/tests/forest.rs)
+`a_falling_tree_meets_its_neighbour` keeps the two sustained hangs at
+their actual 30 cm stump height. The same 25 cm spruce also meets a
+35 cm spruce 6 m ahead and 5 cm off its line with a 40 cm stump. Its
+top must still be over 90% of standing height at 12 s. When it slides
+off the crown the stems must clear one another on the same side all
+the way down. Loose and hanging timber must be still at 30 s. Only
+the rooted 10 cm neighbour at 6 m may still sway. In the trace its top
+moved 5.8 cm from 29.5 to 30 seconds and stopped at 34.5 s. The test
+requires it to settle by 35 s.
+
 # Ground mesh guards
 
 [Mesh tests](../crates/oxel-ground/src/mesh/anew.rs) and
@@ -253,6 +361,23 @@ Run these with the simulation profile of nextest.
 | oxel-plants | `coconut_leaves_mature_before_the_trunk_gains_height`, `seedlings_do_not_get_the_crown_of_a_taller_tree` | Count and measure modelled fronds at five ages, in the open and in a stand. Check juvenile spread on all six other kinds. |
 | oxel-plants-render | `palm_fronds_keep_their_ends_when_the_lens_moves` | All fronds retain their length and number from the nearest to the last level. |
 | oxel-plants-render | `outer_pine_shoots_change_one_at_a_time` | A sprig on the outline keeps its size. Its needles replace its sheet at the same distance, spread across several distances around the tree. |
+| oxel-plants-render | `a_saw_leaves_the_section_it_met`, `no_wood_crosses_either_end_even_at_a_fork` | Intersect the original bark triangles of spruce, pine, birch and oak at five heights from 5 cm to 2 m and three girths. Test both ends upright and leaning. Require less than 1 mm beyond the plane, less than 2 mm of edge error, matching area, no open edges and no bark lying on the end. Also cut through a ring and a fork at all four levels of detail. |
+| oxel-plants-render | `end_grain_stays_put_through_sixty_jitters`, `each_half_returns_to_its_own_previous_place` | Give bark and fresh wood distinct colours. Across 60 subpixel offsets, the middle of a stump and a log must stay wood and change no more than uncut bark beside them. Read the motion buffer on the very first frame of a split, then as the two halves move apart. |
+| oxel-plants | `the_inner_bark_keeps_its_width_and_tint` | Measure two settings for the strip of inner bark from its actual corner pairs. Check the requested colour on the same triangles. |
+| oxel-plants-render | `a_worker_replaces_the_parent_in_one_picture`, `cost_of_the_first_cut_of_a_class` (timing ignored) | Keep the last picture until all of its new pieces are ready. On a large spruce, pine and oak, time the request and the upload in separate frames. Preparing a cut must not hold the rendering thread for 2 ms. |
+| oxel-ground-render, oxel-plants-render | `room_returned_by_a_cut_can_span_old_neighbours`, `sections_return_their_room_beyond_the_horizon`, `five_hundred_cuts_reuse_their_space`, `five_hundred_visible_pairs_release_their_buffers` (last two ignored) | Reuse neighbouring gaps when a shape grows. With one pair in sight, 500 successive cuts reserve no more storage than 100. When 500 pairs leave sight or disappear, return their geometry and drop empty trailing buffers. |
+| oxel-plants-render | `retinting_the_inner_bark_keeps_one_coat` | Change the tint 300 times. The colours belong to the corners and share just one of the 256 coats on the card. |
+| oxel-plants-render | `a_section_that_outgrows_its_place_leaves_no_old_room`, `a_job_finished_after_the_tree_left_can_never_replace_a_new_one`, `leaving_the_wood_cancels_its_waiting_sections` | Grow the same slot through the stem and retire it. Every early allocation must come back too. A worker finishing after a tree left must not install its shape on a new tree in that place. |
+| oxel-plants-render | `the_two_sides_of_a_felling_cut_stay_put` | Repeat the sixty jitters over the back cut of a stump and its log, with the sloping notch and torn hinge in place. All 6,000 samples on each side must show fresh wood and vary no more than the neighbouring uncut stem. |
+| oxel-plants-render | `a_waiting_bar_only_needs_its_latest_position` | Hold a worker for 100 advances. Keep just one job and the original tree on screen. Two uploads must show the first and last cuts, with no other work queued. |
+| oxel-plants-render | `shortening_a_log_keeps_the_first_notch_and_tear` | Probe the notch, hinge and back cut at the butt of a log. The same rays must hit exactly the same wood while making a new relief cut at the other end and after it parts. |
+| oxel-plants-render | `the_bar_removes_only_the_wood_it_passes_through`, `a_plunge_ends_at_the_nose_of_the_bar`, `a_bar_advances_in_the_picture_of_a_standing_tree` | Pass rays through the two half widths of a 9 mm inclined slot and along it. Keep the strap of a bore and move its end by 0.5 mm. In the rendered picture the area of fresh wood grows as the bar enters and grows again when the wedge comes out. |
+| oxel-plants-render | `opening_the_notch_leaves_matching_sawn_faces_and_a_torn_hinge`, `a_tree_that_snaps_under_the_saw_keeps_the_tear`, `an_early_break_keeps_the_upper_slot_on_the_log`, `a_bucked_log_has_one_flat_face_and_no_hinge`, `a_supported_log_can_be_cut_through_from_one_side` | Across four species count the two pairs of notch faces before the wedge drops, then the two faces left, the back cut and the relief of the fibres confined to the torn strip between them. Verify both ends after release and a split part way through. On a log either two opposing cuts or one through cut leave a flat end at all four levels. |
+| oxel-plants-render | `cost_of_moving_the_bar`, `the_saw_opens_a_notch` (ignored) | Time all four meshes of an advancing cut and a severed stump in the timed profile. Set `OXEL_SECTIONS` to an output directory for close views through the successive cuts in daylight. |
+| oxel-plants-render | `rays_see_the_other_side_of_the_cut` | Turn the ground into a mirror and place the sawn face behind the eye. When the card can trace rays, only that face can return green. Check the reflection before, during and after its appearance. |
+| oxel-plants-render | `shadows_end_where_the_stump_does` | The same slot holds a short stump and then a taller one. Check the shadow on flat ground against its old length and compare rays with shadow maps. |
+| oxel-plants-render | `folding_the_sawn_hinge_does_not_add_a_disc` | A natural tear still needs the two overlays of splinters. A sawn hinge already has two faces and cannot grow another pair as it folds. |
+| oxel-plants-render | `cost_of_two_hundred_stumps` (ignored, timed profile) | Time preparation, GPU and elapsed frame time for 200 stumps of different heights, flat or with notches and torn hinges, and for uncut stems. Compare on the same device with timestamp queries. |
 | oxel-ground-render | `a_detached_frond_does_not_move_with_the_trunk` | Moving the stem a metre carries an attached frond with it. After release the same motion must leave its centre within half a pixel. |
 | oxel-ground-render | `fallen_wood_reflects_the_sky_when_wet` | Change the reflected sky over shaded wood at a grazing angle. Dry wood returns little blue light and a film of rain restores the reflection. |
 | oxel-ground-render | `natural_ground_uses_the_selected_shader_folder` | Load a separate set of shaders. The grass and asphalt must come from that set too. |
@@ -803,6 +928,9 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-ground-render | `half_res_mirrors_match_full_res` | Compare full and half resolution on still and flowing water. Add a 4 m/s wind without changing the current and check that it changes the reflections in both modes. |
 | oxel-ground-render | `full_water_does_not_allocate_half_mirrors`, `half_mirrors_must_fit_the_whole_padded_binding` | At 97 × 55, switch half-resolution reflections on and off and check when their maps exist. The padded copy must fit both GPU buffer limits, including at the 128 MiB boundary. |
 | oxel-ground-render | `a_smooth_curve_has_no_steps_at_triangle_edges` | Check the slope of resolved depth across a curved panel for seams between nearly tangent faces. |
+| oxel-path | `half_res_indirect_preserves_contact_shade_and_hard_shadows`, `python3 tools/lab/cloth.py <lab> <folder>` | Keep sun and shadow on a shallow fold and resolve a true foreground seam. At the Lake, mark the four-sample draw and count cloth pixels it makes over 25% brighter than an independent 64-sample reference while standing, walking and running. |
+| oxel-path | `crown_shadows_settle_without_blurring_solids_or_smearing_motion` | A perforated leaf keeps the same holes when it transmits light. With no direct sun on a white floor, a grey leaf passing half as much light as it reflects returns one quarter of the incident light. Tripling transmission still leaves room for reflection. A hole fourteen metres overhead must pass at least 98% of the open sky. |
+| oxel-path | `odd_row_rail_does_not_leak_background_indirect_light`, `fresh_bounce_keeps_the_rail_dark_in_every_phase`, `half_res_indirect_preserves_contact_shade_and_hard_shadows` | A single pixel of ground between blades sees the open sky even if every half-resolution receiver misses it. A rail keeps its own light and the floor under a low shelf stays below 15% of open sky. |
 | oxel-ground-render | `a_small_still_pool_has_one_level_surface`, `a_cutaway_looks_through_the_side_of_the_pool`, `a_flat_tank_has_one_continuous_section` | Two shallow bowls show a single level surface without froth. An unbroken cut through a tank ends at its floor and a submerged mark stays on the line of sight. |
 | oxel-ground-render | `a_rounded_sill_cannot_grow_a_tooth_of_water`, `a_section_stops_at_the_other_side_of_the_tank` | A rounded post cannot deepen the visible column below a sill. Five more metres of air behind a tank leave the marker the same colour. |
 | oxel-ground-render | `a_tank_wall_does_not_tilt_the_floor` | At two viewing angles trace refracted rays above the flat part of a 90 cm deep tank, right up to the wall. They should reach the floor within 5 mm of its true height. |

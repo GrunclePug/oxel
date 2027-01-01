@@ -1,8 +1,10 @@
 //! All trees of a world and their turn in its ticks.
+pub(super) mod saved;
 use super::{
     End, Found, Which,
     drawn::Edge,
     piece::{Canopy, Piece},
+    saw::{Cutting, Pass, Sawing},
     site::{self, soil},
 };
 use crate::{
@@ -244,7 +246,14 @@ pub struct Outside<'a, 'p> {
     pub over: Span,
 }
 pub enum Order {
-    Saw(Which, f64, DVec3),
+    Sever(Which, f64, DVec3),
+    Work {
+        which: Which,
+        operator: u64,
+        start: Option<Box<Sawing>>,
+        pass: Option<Pass>,
+        watts: f64,
+    },
 }
 /// Shapes of a body, and how far they reach from its centre.
 #[derive(Clone)]
@@ -600,6 +609,10 @@ pub struct Woods {
     ropes: Store<Rope>,
     pub borne: DVec3,
     pub orders: Vec<Order>,
+    pub cutting: Vec<Cutting>,
+    /// The plan can regenerate every other stem without a record.
+    sawn: BTreeSet<Name>,
+    saw_dirty: bool,
     pub watched: Option<Location>,
     stands: BTreeMap<Tile, Stand>,
     /// Steady wind that fells the trees of a class, m/s.
@@ -784,8 +797,9 @@ impl Woods {
             self.anew -= dt;
             self.give_way(&visitors);
         }
+        self.cutting.clear();
         if !self.orders.is_empty() {
-            self.obey(out.land);
+            self.obey(out.land, out.over);
         }
         self.bump(&visitors, out);
         if self.exhaust.enabled && !self.blasts.is_empty() {
@@ -1070,27 +1084,93 @@ impl Woods {
             }
         }
     }
-    /// The slot of a tree that shall move now.
-    fn up(&mut self, which: Which, land: &Land) -> Option<Slot> {
+    /// A rooted piece keeps its original name after the first cut.
+    pub(super) fn slot(&self, which: Which) -> Option<Slot> {
         match which {
-            Which::Stem(name) if self.changed.contains(&name) => {
-                let own = |p: &&(Slot, &Piece)| p.1.name == name && p.1.body.plate.is_some();
-                let slot = self.pieces.iter().find(|p| own(&p))?.0;
-                self.wake(slot);
-                Some(slot)
-            }
-            Which::Stem(name) => self.rouse(name, land, None),
-            Which::Piece(slot) => {
-                self.pieces.get(slot)?;
-                self.wake(slot);
-                Some(slot)
-            }
+            Which::Stem(name) => self
+                .pieces
+                .iter()
+                .find_map(|(slot, p)| (p.name == name && p.body.plate.is_some()).then_some(slot)),
+            Which::Piece(slot) => self.pieces.get(slot).map(|_| slot),
         }
     }
-    fn obey(&mut self, land: &mut Land) {
-        for order in std::mem::take(&mut self.orders) {
+    /// The slot of a tree that shall move now.
+    fn up(&mut self, which: Which, land: &Land) -> Option<Slot> {
+        if let Which::Stem(name) = which
+            && !self.changed.contains(&name)
+        {
+            return self.rouse(name, land, None);
+        }
+        let slot = self.slot(which)?;
+        self.wake(slot);
+        Some(slot)
+    }
+    fn obey(&mut self, land: &mut Land, over: Span) {
+        let mut orders = std::mem::take(&mut self.orders);
+        for order in orders.drain(..) {
             match order {
-                Order::Saw(which, height, falls) => {
+                Order::Work {
+                    which,
+                    operator,
+                    start,
+                    pass,
+                    watts,
+                } => {
+                    let Some(slot) = self.up(which, land) else {
+                        continue;
+                    };
+                    let piece = self.pieces.get_mut(slot).expect("it is up");
+                    if piece.worked == Some(over.from) {
+                        continue;
+                    }
+                    let Some(mut work) = piece.sawing.as_deref().or(start.as_deref()).copied()
+                    else {
+                        continue;
+                    };
+                    if piece.sawing.is_none() && !work.fits(&piece.grew()) {
+                        continue;
+                    }
+                    let mut cutting = None;
+                    if let Some(pass) = pass {
+                        let pinched = piece
+                            .body
+                            .remaining_cut()
+                            .is_some_and(|c| c.pinched(piece.body.opening()));
+                        if pinched || work.needs_lift() {
+                            continue;
+                        }
+                        let paid = work.feed(pass, watts, over.dt());
+                        if paid <= 0. {
+                            continue;
+                        }
+                        cutting = Some(work.cutting(
+                            slot,
+                            pass.chain(&piece.body.tree, &piece.bow),
+                            paid,
+                            over.dt(),
+                        ));
+                    } else {
+                        let Some(cut) = &piece.body.remaining_cut() else {
+                            continue;
+                        };
+                        let opened = piece.body.opening();
+                        if !work.needs_lift() && !cut.pinched(opened) {
+                            continue;
+                        }
+                        work.raise(cut, opened, watts * over.dt());
+                    }
+                    let section = work.section(&piece.body.tree, piece.body.tough);
+                    if piece.body.saw(section) {
+                        self.sawn.insert(piece.name);
+                        self.saw_dirty = true;
+                        self.cutting.extend(cutting);
+                        work.operator = Some(operator);
+                        **piece.sawing.get_or_insert_with(|| Box::new(work)) = work;
+                        piece.worked = Some(over.from);
+                        piece.next = None;
+                    }
+                }
+                Order::Sever(which, height, falls) => {
                     let Some(slot) = self.up(which, land) else {
                         continue;
                     };
@@ -1098,7 +1178,7 @@ impl Woods {
                     piece.next = None;
                     let thick = piece.body.tree.diameter(height);
                     self.borne += piece.hand(land, &mut { ALL });
-                    if let Some(mut top) = piece.body.part(height) {
+                    if let Some(mut top) = piece.body.sever(height) {
                         // What the notch left: a hinge a fifth behind the middle.
                         top.stands = -0.1 * thick * falls;
                         self.part(slot, top, Edge::Sawn);
@@ -1106,6 +1186,7 @@ impl Woods {
                 }
             }
         }
+        self.orders = orders;
     }
     /// Let the upper part of a piece go on by itself, in the slot that this returns.
     fn part(&mut self, slot: Slot, top: Moving, cut: Edge) -> Slot {
@@ -1732,7 +1813,7 @@ impl Woods {
             }));
             // One that nothing holds or hits begins a step as long as it bears, of one
             // tick or several. Whatever meets it on the way finds it where it began.
-            if near.is_empty() && ropes.is_empty() {
+            if near.is_empty() && ropes.is_empty() && piece.sawing.is_none() {
                 if piece.next.is_none() {
                     let ticks = (piece.body.holds(false) / dt + 1e-6).floor().max(1.);
                     let long = if piece.owes > 0. {
@@ -2220,6 +2301,11 @@ impl Woods {
             }
         }
         let piece = self.pieces.get_mut(slot).expect("it is up");
+        if !self.saw_dirty && self.sawn.contains(&piece.name) {
+            // A cancelled kerf keeps bending in the wind. Its opening,
+            // the crown velocity and a lifting plate all belong to the save.
+            self.saw_dirty = true;
+        }
         piece.due += dt;
         // The ground gets a blow at once, and the load of what lies there in
         // larger portions.
@@ -2234,8 +2320,15 @@ impl Woods {
         if piece.body.gives() {
             let place = piece.draw.next();
             piece.tears = piece.body.torn().unwrap_or(piece.tears);
+            let sawn = piece.body.sawn;
             if let Some(top) = piece.body.snap(place) {
-                return Some(self.part(slot, top, Edge::Torn));
+                let edge =
+                    if sawn.is_some_and(|c| !c.split && (top.span()[0] - c.height).abs() < 1e-5) {
+                        Edge::Sawn
+                    } else {
+                        Edge::Torn
+                    };
+                return Some(self.part(slot, top, edge));
             }
         }
         // Water carries some of them far away.
@@ -2261,7 +2354,7 @@ impl Woods {
         let piece = self.pieces.get_mut(slot).expect("it is up");
         let stripped = piece.body.links.iter().any(|l| l.leaves < 1. - 0.01);
         self.awake.remove(&slot);
-        if whole && piece.body.is_sound() && !stripped {
+        if whole && piece.sawing.is_none() && piece.body.is_sound() && !stripped {
             let (name, stood) = (piece.name, piece.stood);
             if stood > 0. {
                 let most = self.stood.entry(name).or_default();
@@ -2485,7 +2578,7 @@ fn tile_changed(land: &Land, tile: Tile, since: u64) -> bool {
     (0..rows).any(|row| tile_row_changed(land, tile, row, since))
 }
 /// Tiles within so many metres.
-fn tiles(at: Location, far: f64) -> impl Iterator<Item = Tile> {
+pub(super) fn tiles(at: Location, far: f64) -> impl Iterator<Item = Tile> {
     let reach = (far / CELL).ceil() as i128;
     let [x, z] = at
         .cell

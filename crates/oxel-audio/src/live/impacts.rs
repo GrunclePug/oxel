@@ -131,6 +131,25 @@ impl Blow {
         Self::fracture(diameter, 140. * diameter, true)
     }
 
+    /// One burst while teeth are cutting. A loaded engine slows and the
+    /// rasp grows. Sum energy over elapsed time, even at high tick rates.
+    pub fn chain(load: f64, dt: f64) -> Self {
+        if !load.is_finite() || !dt.is_finite() || dt <= 0. || load <= 0. {
+            return Self::default();
+        }
+        let load = load.min(1.) as f32;
+        Self {
+            hz: 200. - 55. * load,
+            level: 0.75 * (load * dt.min(0.1) as f32).sqrt(),
+            noise: 0.7 + load,
+            // About three firings of the loaded motor. Even at 144
+            // reports/s leave voices free for splinters and footfalls.
+            decay: 0.016,
+            contact: 0.002,
+            crackle: 0.003,
+        }
+    }
+
     pub fn blast(energy: f64) -> Self {
         let mut b = Self::hit(Material::Earth, 1.8, energy, 2.);
         b.decay = 0.15;
@@ -481,6 +500,39 @@ mod tests {
     use super::*;
     use crate::Listener;
     use glam::DVec3;
+
+    #[test]
+    fn saw_bogs_down_under_load_and_pays_by_the_second() {
+        assert!(Blow::chain(0., 1. / 30.).is_silent());
+        for hz in [30., 60., 144.] {
+            let dt = 1. / hz;
+            let light = Blow::chain(0.2, dt);
+            let full = Blow::chain(1., dt);
+            assert!(full.hz < light.hz && full.level > light.level && full.noise > light.noise);
+            let level = f64::from(full.level);
+            let energy = level * level * hz;
+            assert!((energy - 0.75 * 0.75).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_running_saw_leaves_voices_for_the_break() {
+        let path = Path::new(&Listener::default(), 8. * DVec3::X, DVec3::ZERO, false);
+        for hz in [30, 60, 144] {
+            let mut events = Events::default();
+            let mut ears = Impacts::default();
+            for _ in 0..hz {
+                events.push(path, Blow::chain(1., 1. / f64::from(hz)));
+                let before = ears.playing;
+                ears.tune(&events);
+                assert_eq!(ears.playing, before + 1);
+                assert!(ears.playing + 2 <= ears.voices.len());
+                for _ in 0..RATE as i32 / hz {
+                    ears.sample();
+                }
+            }
+        }
+    }
 
     #[test]
     fn two_readers_get_the_same_contact_without_losing_its_measures() {

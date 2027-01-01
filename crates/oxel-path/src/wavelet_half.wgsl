@@ -148,7 +148,13 @@ struct Finished { @location(0) colour: vec4f, @location(1) normal: vec4f }
             }
         }
     }
-    let indirect = select(best_rgb, sum / max(w_sum, 1e-6), w_sum >= 1e-4);
+    var indirect = select(best_rgb, sum / max(w_sum, 1e-6), w_sum >= 1e-4);
+    if w_sum < 1e-4 && best_score < 0. && tag.x == 11. && g.w > 0. {
+        // For ground between blades with no receiver, integrate uniform
+        // sky over the open hemisphere. sky_share narrows it below.
+        // A measured zero under a foot or wheel still has positive weight.
+        indirect = view.diffuse * (0.318309886 * (0.5 + 0.5 * n.y));
+    }
     let ind_rgb = indirect * base.rgb * (tag.y * sky_share(g.w, base.w));
     let sun_rgb = sun_finish(pixel, g, seam_a);
     return Finished(vec4f((1. - seam_a) * ind_rgb + sun_rgb, 0.), vec4f(n, g.z));

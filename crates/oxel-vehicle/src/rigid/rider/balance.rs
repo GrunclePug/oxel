@@ -273,14 +273,7 @@ impl Vehicle {
 
 #[test]
 fn zero_lock_stiffness_and_drift_remain_finite() {
-    use oxel_systems::ground::{Ground, Surface};
-    struct Flat;
-    impl Ground for Flat {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            Surface::default()
-        }
-    }
-    impl Road for Flat {}
+    use tests::Flat;
     let mut build = crate::fleet::motorcycle();
     let edit = std::sync::Arc::make_mut(&mut build);
     edit.steering.lock = 0.;
@@ -296,24 +289,17 @@ fn zero_lock_stiffness_and_drift_remain_finite() {
     for speed in [0., 3., 17.] {
         v.velocity = scale(Z, speed);
         v.sync_wheels();
-        let Hands {
-            angle,
-            posture: body,
-            leg,
-            ..
-        } = v.balance(
-            &r,
-            v.drives(input),
-            looks::Sees::default(),
-            &Flat,
-            1. / 240.,
-        );
-        assert_eq!(angle, 0.);
-        assert!(body.into_iter().all(f64::is_finite));
-        assert!(leg.press.is_finite() && leg.catch.is_finite());
+        let dt = 1. / 240.;
+        let hands = v.balance(&r, v.drives(input), looks::Sees::default(), &Flat, dt);
+        assert_eq!(hands.angle, 0.);
+        assert!(hands.posture.into_iter().all(f64::is_finite));
+        assert!(hands.leg.press.is_finite() && hands.leg.catch.is_finite());
         let falls = v.topples(v.gravity);
-        let mut ride = Ride::feel(&mut v, &r, &Flat, 1. / 240., &falls);
+        let mut ride = Ride::feel(&mut v, &r, &Flat, dt, &falls);
         ride.bank = std::f64::consts::PI;
-        assert_eq!(ride.plan(&r, 0., 0., 0.5, 0.1, 1. / 240.), (0., 0.));
+        assert_eq!(ride.plan(&r, 0., 0., 0.5, 0.1, dt), (0., 0.));
     }
 }
+
+#[cfg(test)]
+mod tests;

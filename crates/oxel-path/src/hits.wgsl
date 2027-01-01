@@ -4,6 +4,11 @@
 @group(0) @binding(6) var<storage,read> records:array<u32>;
 @group(0) @binding(7) var leaves:texture_2d_array<f32>;
 
+fn leaf_ratio(hit:RayIntersection)->f32 {
+    if (hit.instance_custom_data&0xc00000u)!=0x400000u { return 0.; }
+    return saturate(-f32(tile_kind(record_at(hit)))/127.);
+}
+
 fn actor(hit:RayIntersection,p:vec3f, incoming:vec3f)->Surface {
     if hit.instance_custom_data==0u {
         return visible_surface(p,incoming,Surface(-incoming,vec3f(0.18)));

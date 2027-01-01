@@ -10,6 +10,7 @@ use crate::{
     forest::{BlastWave, Drawn, Exhaust, Forest, Hold, Meet},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
+    shape::EndGrain,
 };
 use oxel_ground::{
     CELL, Column, Domain, Location,
@@ -180,6 +181,7 @@ pub struct Woods {
     /// Chips, leaves and crumbs, and what frames may still show of them.
     bits: Bits,
     flies: Tuned<Flies>,
+    grain: Tuned<EndGrain>,
     meet: Tuned<Meet>,
     applied_meet: Meet,
     exhaust: Tuned<Exhaust>,
@@ -194,10 +196,14 @@ pub struct Woods {
 pub struct Seen {
     pub plan: &'static Plan,
     pub lush: Lush,
+    /// How the wood exposed by a saw looks.
+    pub grain: EndGrain,
     /// Who stands on the tiles that somebody planted or changed.
     pub known: Known,
     /// Whatever moved, one by one.
     pub pieces: Arc<[Drawn]>,
+    /// Where a chain worked this tick, and the fraction of full power it took.
+    pub chains: Vec<(Location, f64)>,
     pub places: Places,
     pub flown: Arc<Flown>,
     /// How far this moment is after the one of `flown`, s.
@@ -267,6 +273,7 @@ impl Params for Woods {
         to.group("woods", |to| self.lush.params(to));
         to.group("winch", |to| self.tuning.params(to));
         to.group("broken trees", |to| self.flies.params(to));
+        to.group("sawn ends", |to| self.grain.params(to));
         to.group("falling trees", |to| self.meet.params(to));
         to.group("rocket exhaust", |to| self.exhaust.params(to));
         to.group("tree strength", |to| self.hold.params(to));
@@ -326,6 +333,7 @@ impl Woods {
             turned: Default::default(),
             bits: Bits::default(),
             flies: Tuned::default(),
+            grain: Tuned::default(),
             meet: Tuned::default(),
             applied_meet: Meet::default(),
             exhaust: Tuned::default(),
@@ -551,14 +559,25 @@ impl Woods {
             self.winch = None;
         }
         let blasts: Arc<[BlastWave]> = self.forest.blasts(world).into();
+        let mut chains = vec![];
+        if self.time != Some(world.graph().now()) {
+            for cut in self.forest.cutting(world) {
+                if let Some(piece) = pieces.iter().find(|p| p.slot == cut.slot) {
+                    let at = self.bits.chips(&cut, piece, &self.flies);
+                    chains.push((at, cut.load));
+                }
+            }
+        }
         let flown = self.fly(world, &pieces, &blasts, cold);
         Seen {
             plan: self.plan,
             lush: self.grows,
+            grain: *self.grain,
             flown,
             ahead: 0.,
             known: self.known.clone(),
             pieces: pieces.into(),
+            chains,
             places: self.places.clone(),
             line,
             blasts,

@@ -904,10 +904,12 @@ mod tests {
         let seen = Seen {
             plan: &MEADOW,
             lush: Lush::default(),
+            grain: Default::default(),
             known: Arc::default(),
             pieces: Arc::default(),
             places: Arc::default(),
             flown: Arc::default(),
+            chains: vec![],
             ahead: 0.,
             line: None,
             blasts: Arc::default(),

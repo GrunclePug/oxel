@@ -7,9 +7,11 @@
 //! falls with the speed there. Both sides of each force are added up while the
 //! tree steps, and whoever asked for the step hands them on.
 mod fronds;
+pub(crate) mod motion;
 use crate::{
     around::{Around, Bed, Flow, Form, Guest, Press},
     beam::{Chain, part},
+    forest::saw::Section,
     limbs::{Limbs, RUNGS, WAYS},
     math::*,
     roots::{Roots, Strand},
@@ -49,6 +51,9 @@ const FIBRES: f64 = 0.3;
 /// spruce, pine, birch and oak (Wood Handbook 2010, table 5-3). Fibres that are pulled
 /// sideways out of a break peel off at that.
 const SHEARS: f64 = 0.13;
+/// Longitudinal crushing stress relative to bending rupture stress, green
+/// spruce and pine (Wood Handbook 2010, tables 5–3, 5–4).
+const CRUSHES: f64 = 0.45;
 /// A stem splits along its rings under a shear of this share of its rupture stress: 2.6 to
 /// 3.8 MPa where it broke at 44 to 63 (Lundström 2009, table 1, 15 spruces). That is less
 /// than half of what small clear pieces bear, and it begins to give way at 0.91 of it.
@@ -111,7 +116,7 @@ pub struct Link {
     pub wet: DVec3,
 }
 /// A joint of a stem that has broken and folds until its last fibres part.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Tear {
     /// How far it is open now and was at most, and where it parts, rad.
     pub open: f64,
@@ -171,7 +176,7 @@ pub struct Touch {
     pub along: DVec3,
 }
 /// Soil and roots at the foot.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Plate {
     /// None once it has left its pit.
     pub roots: Option<Roots>,
@@ -184,6 +189,7 @@ pub struct Plate {
     pub wood: f64,
     /// Its roots as they were when it left the pit.
     grew: Vec<Strand>,
+    #[serde(skip)]
     rim: [Touch; RIM],
 }
 const RIM: usize = 9;
@@ -215,6 +221,8 @@ pub struct Moving {
     /// From the axis to where a sawn butt stands on its stump. A notch takes the
     /// wood on the side to which it shall fall.
     pub stands: DVec3,
+    /// Wood that still connects the two sides of a saw cut.
+    pub(crate) sawn: Option<Section>,
     /// Strength of this one's wood over that of its species.
     pub tough: f64,
     /// Added up since the last `begin`, N s: from the roots, with the moment
@@ -522,6 +530,7 @@ impl Moving {
             calming: false,
             slow,
             stands: DVec3::ZERO,
+            sawn: None,
             tough: 1.,
             books: Books::default(),
             whips: 0.,
@@ -686,24 +695,95 @@ impl Moving {
     /// part, and both go on just as they moved. None where it does not reach
     /// that height.
     pub fn part(&mut self, z: f64) -> Option<Self> {
-        let i = self.joint_at(z)?;
+        let i = if self.sawn.is_some_and(|c| (c.height - z).abs() < 1e-5) {
+            self.links.iter().position(|l| (l.from - z).abs() < 1e-5)?
+        } else {
+            self.joint_at(z)?
+        };
         self.free(i)
+    }
+    /// Cut at the named height in a scene set up with already severed
+    /// wood. The hinge solver uses the very same tolerance.
+    pub(crate) fn sever(&mut self, z: f64) -> Option<Self> {
+        let i = self.insert_joint(z, 1e-5)?;
+        self.free(i)
+    }
+    /// Put the beam joint where the saw is. A natural break can choose a
+    /// neighbouring joint, but that would shift a low back cut up to 30 cm.
+    pub(crate) fn saw(&mut self, section: Section) -> bool {
+        if self.sawn.is_none() && self.insert_joint(section.height, 1e-5).is_none() {
+            return false;
+        }
+        self.sawn = Some(section);
+        true
+    }
+    pub(crate) fn remaining_cut(&self) -> Option<Section> {
+        let cut = self.sawn?;
+        let at = self
+            .links
+            .iter()
+            .find(|l| (l.from - cut.height).abs() < 1e-5)?;
+        let damage = at.tear.map_or(0., |t| (t.most / t.parts).min(1.));
+        Some(cut.remaining(damage))
+    }
+    /// A small rebound can open daylight over the wedge and close it
+    /// again. Withdraw for good when the crown's own weight will keep
+    /// turning the hinge even if the gust dies and the tool is removed.
+    pub(crate) fn tipping(&self, cut: &Section) -> bool {
+        let Some(i) = self
+            .links
+            .iter()
+            .position(|l| (l.from - cut.height).abs() < 1e-5)
+        else {
+            return false;
+        };
+        let Some(tear) = self.links[i].tear else {
+            return false;
+        };
+        if i == 0 || (self.links[i].spin - self.links[i - 1].spin).dot(cut.axis) <= 0. {
+            return false;
+        }
+        let bend = self.bend(i);
+        if !cut.off_wedge(bend.dot(cut.axis)) {
+            return false;
+        }
+        let damage = (tear.most / tear.parts).min(1.);
+        let (mut moment, _) = cut.answer(bend, DVec3::ZERO, 0., damage, self.gravity);
+        let mut at = DVec3::ZERO;
+        for link in &self.links[i..] {
+            let axis = link.axis();
+            moment += (at + link.centre * axis).cross(-self.gravity * link.mass * DVec3::Y);
+            at += link.long * axis;
+        }
+        moment.dot(cut.axis) > 0.
+    }
+    pub(crate) fn opening(&self) -> f64 {
+        let Some(cut) = self.sawn else { return 0. };
+        self.links
+            .iter()
+            .position(|l| (l.from - cut.height).abs() < 1e-5)
+            .map_or(0., |i| self.bend(i).dot(cut.axis))
     }
     /// The number of the link that begins at a height, where a new joint is made if there is
     /// none. None where it does not reach that height.
     fn joint_at(&mut self, z: f64) -> Option<usize> {
-        const LEAST: f64 = 0.15;
+        self.insert_joint(z, 0.15)
+    }
+    fn insert_joint(&mut self, z: f64, least: f64) -> Option<usize> {
         let [low, high] = self.span();
-        if z < low + LEAST || z > high - LEAST {
+        if z < low + least || z > high - least {
             return None;
         }
         let (i, up) = self.link_at(z);
         let l = &self.links[i];
-        if up < LEAST && i > 0 {
+        if up < least && i > 0 {
             return Some(i);
         }
-        if l.long - up < LEAST && i + 1 < self.links.len() {
+        if l.long - up < least && i + 1 < self.links.len() {
             return Some(i + 1);
+        }
+        if self.links.len() >= MOST {
+            return None;
         }
         // The lowest one stands on the spring of the ground.
         let above = self.links.get(i + 1).filter(|_| i == 0);
@@ -756,6 +836,9 @@ impl Moving {
             ..self.clone()
         };
         top.links[0].tear = None;
+        let high = top.links[0].from;
+        self.sawn = self.sawn.filter(|c| c.height < high - 1e-5);
+        top.sawn = top.sawn.filter(|c| c.height > high + 1e-5);
         self.top = Touch::default();
         self.splits[1] = 0.;
         // Each sways faster than the whole.
@@ -804,7 +887,15 @@ impl Moving {
     /// to 1, says where in the stretch that the joint of the chain stands for.
     pub fn snap(&mut self, place: f64) -> Option<Self> {
         if let Some(i) = self.parted() {
-            let long = self.tree.splits(self.tree.diameter(self.links[i].from));
+            let height = self.links[i].from;
+            let clean = self
+                .sawn
+                .is_some_and(|c| !c.split && (c.height - height).abs() < 1e-5);
+            let long = if clean {
+                0.
+            } else {
+                self.tree.splits(self.tree.diameter(height))
+            };
             let mut top = self.free(i)?;
             (self.splits[1], top.splits[0]) = (long, long);
             return Some(top);
@@ -1292,6 +1383,16 @@ impl Moving {
         let l = &self.links[i];
         let turn = between(p.turn[i - 1], p.turn[i]) - p.turn[i - 1] * l.set;
         let lag = lag(self.lag, dt);
+        if let Some(cut) = self
+            .sawn
+            .as_ref()
+            .filter(|c| (c.height - l.from).abs() < 1e-5)
+        {
+            let damage = l.tear.map_or(0., |t| (t.most / t.parts).min(1.));
+            let spin = p.spin[i] - p.spin[i - 1];
+            let (moment, rate) = cut.answer(turn, spin, lag, damage, self.gravity);
+            return (moment, dt * (dt + lag) * rate, DVec3::ZERO, false);
+        }
         let want = l.spring * (turn + lag * (p.spin[i] - p.spin[i - 1]));
         let left = l.tear.map_or(1., |t| t.holds());
         let (size, most) = (want.length(), left * self.tough * l.yields);
@@ -2294,6 +2395,21 @@ impl Moving {
                 l.spared += below * (0.5 * over);
             }
             l.bent = l.bent.max((l.set - l.spared).length());
+            if l.tear.is_none()
+                && let Some(cut) = self
+                    .sawn
+                    .as_ref()
+                    .filter(|c| (c.height - l.from).abs() < 1e-5)
+                && cut.yields(between(p.turn[i - 1], p.turn[i]))
+            {
+                l.tear = Some(Tear {
+                    open: 0.,
+                    most: 0.,
+                    parts: cut.parts,
+                    way: cut.axis,
+                    energy: 0.5 * moment.length() * between(p.turn[i - 1], p.turn[i]).length(),
+                });
+            }
             if let Some(tear) = &mut l.tear {
                 let bend = between(p.turn[i - 1], p.turn[i]);
                 tear.open = bend.length();
@@ -2405,8 +2521,14 @@ impl Moving {
             }
         }
         for i in 1..self.links.len() {
-            if let Some(tear) = self.links[i].tear
-                && self.dragged(p, dt, i, &pushed) > self.fibres(i, &tear)
+            if self
+                .sawn
+                .is_some_and(|c| (c.height - self.links[i].from).abs() < 1e-5)
+            {
+                let reaction = self.dragged(p, dt, i, &pushed);
+                self.load_cut(i, p.turn[i - 1] * DVec3::Y, reaction);
+            } else if let Some(tear) = self.links[i].tear
+                && self.dragged(p, dt, i, &pushed).length() > self.fibres(i, &tear)
             {
                 self.links[i].tear = Some(Tear {
                     most: tear.parts,
@@ -2496,19 +2618,47 @@ impl Moving {
     }
     /// Force that the stem below a joint has on all above it in a step, N, from how that changed
     /// its speed and from what else pushed it.
-    fn dragged(&self, p: &Pose, dt: f64, joint: usize, pushed: &[DVec3; MOST]) -> f64 {
+    fn dragged(&self, p: &Pose, dt: f64, joint: usize, pushed: &[DVec3; MOST]) -> DVec3 {
         let all = self.links.iter().enumerate().skip(joint).map(|(k, l)| {
             let now = p.point(k, p.turn[k] * dvec3(0., l.centre, 0.)).1;
             let was = self.speed_before(k, l.centre * l.axis());
             l.mass * (now - was + dt * self.gravity * DVec3::Y) - pushed[k]
         });
-        all.sum::<DVec3>().length() / dt
+        all.sum::<DVec3>() / dt
     }
     /// The most that the fibres of a break bear, N.
     fn fibres(&self, joint: usize, tear: &Tear) -> f64 {
         let area = 0.25 * PI * self.tree.diameter(self.links[joint].from).powi(2);
         let shear = SHEARS * self.tree.kind.rupture * self.tree.sound();
         self.tough * shear * area * tear.holds()
+    }
+    /// A transverse reaction can split the wood along the grain before
+    /// the hinge yields, or tear what still holds after it starts to bend.
+    pub(crate) fn load_cut(&mut self, joint: usize, normal: DVec3, reaction: DVec3) {
+        let cut = self.sawn.as_mut().expect("only at the cut");
+        let tear = &mut self.links[joint].tear;
+        let damage = tear.map_or(0., |t| t.most / t.parts);
+        if damage >= 1. {
+            return;
+        }
+        let area = cut.area(damage);
+        let capacity = self.tough * self.tree.kind.rupture * self.tree.sound() * area;
+        let across = reaction.reject_from_normalized(normal).length() * ROUND;
+        let held = capacity * (1. - damage);
+        let crushed = reaction.dot(normal).abs() > CRUSHES * held;
+        if across > SPLITS * held || crushed {
+            // Pulling out the last stretched fibres parts the hinge. A
+            // longitudinal split must also overload the sound wood above.
+            cut.split |= across > SPLITS * capacity;
+            let torn = tear.get_or_insert(Tear {
+                open: 0.,
+                most: 0.,
+                parts: cut.parts,
+                way: cut.axis,
+                energy: 0.5 * reaction.length() * self.tree.diameter(cut.height) * 0.01,
+            });
+            torn.most = torn.parts;
+        }
     }
     fn sink(&mut self, p: &Pose, around: &Around) {
         let tree = self.tree;

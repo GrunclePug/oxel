@@ -64,13 +64,16 @@
 //!     let _from = tree.origin.relative_to(eye);
 //! }
 //! ```
+mod cuts;
 mod drawn;
 mod piece;
+pub mod saw;
 mod site;
 mod woods;
+pub use cuts::{Cut, Cuts};
 pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
-pub use woods::{BlastWave, Exhaust, Hold, Meet};
+pub use woods::{BlastWave, Exhaust, Hold, Meet, saved::SavedCuts};
 use woods::{Order, Outside, Woods, build_blasts};
 
 use crate::{
@@ -253,11 +256,54 @@ impl Forest {
     pub fn watch(&self, world: &mut Domain, at: Option<Location>) {
         world.graph_mut().edit(&self.woods).watched = at;
     }
-    /// Saw through at a height, with a notch on the side to which it shall fall.
+    /// Create two already severed pieces for a scene or fixture. For work
+    /// with a chainsaw use [`Self::work`] instead.
     pub fn saw(&self, world: &mut Domain, tree: impl Into<Which>, height: f64, falls: [f64; 3]) {
         let falls = DVec3::from_array(falls).with_y(0.).normalize_or_zero();
-        let order = Order::Saw(tree.into(), height, falls);
+        let order = Order::Sever(tree.into(), height, falls);
         world.graph_mut().edit(&self.woods).orders.push(order);
+    }
+    /// The most recent cut on this piece, including a kerf left by someone else.
+    pub fn sawing(&self, world: &Domain, which: Which) -> Option<saw::Progress> {
+        let woods = world.graph().look(&self.woods);
+        let p = woods.pieces.get(woods.slot(which)?)?;
+        let cut = p.body.remaining_cut()?;
+        let angle = p.body.opening();
+        Some(saw::Progress {
+            work: **p.sawing.as_ref()?,
+            angle,
+            pinched: cut.pinched(angle),
+            yielding: p.body.tipping(&cut),
+        })
+    }
+    /// The chips that just left a working chain.
+    pub fn cutting(&self, world: &Domain) -> Vec<saw::Cutting> {
+        world.graph().look(&self.woods).cutting.clone()
+    }
+    /// Power actually applied in this tick. With the bar out (`pass == None`)
+    /// the work goes into the wedge. Two requests cannot spend one tick twice.
+    pub fn work(
+        &self,
+        world: &mut Domain,
+        which: Which,
+        operator: u64,
+        work: &saw::Sawing,
+        pass: Option<saw::Pass>,
+        watts: f64,
+    ) {
+        if watts.is_finite() && watts > 0. {
+            world
+                .graph_mut()
+                .edit(&self.woods)
+                .orders
+                .push(Order::Work {
+                    which,
+                    operator,
+                    start: work.operator.is_none().then(|| Box::new(work.fresh())),
+                    pass,
+                    watts,
+                });
+        }
     }
     /// Tie a cable to a tree at a height. It is as long as the way is now.
     pub fn tie(&self, world: &mut Domain, tree: impl Into<Which>, height: f64, to: End) -> Slot {

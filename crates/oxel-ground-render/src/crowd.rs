@@ -20,9 +20,16 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec4};
 use half::f16;
-use oxel_ground::{Location, systems::params};
+use oxel_ground::{
+    Location,
+    systems::{params, params::unit},
+};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{util::DeviceExt, *};
+
+pub(super) fn constants() -> String {
+    format!("const OCCLUDERS={}u;", crate::OCCLUDERS)
+}
 
 /// What a piece looks like. Colours are linear, and with a [`Skin`] they dye its pictures.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +47,9 @@ pub struct Coat {
 /// Which of the [`Pictures`] that a crowd [`wears`](Crowd::wear) a coat shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Skin {
+    /// Linear pigment at each corner: red and green in its unused texture
+    /// coordinates and blue in its tone. All colours share one coat.
+    Pigment,
     /// Bark. `uv` is metres around and along.
     Bark {
         /// Below the first of the heights in `turns` and above the second. In between the
@@ -86,7 +96,7 @@ pub struct Corner {
     pub limb: f32,
     /// What [`Crowd::coat`] returned.
     pub coat: u8,
-    /// Part of the stem, which is cut where its joints end. With
+    /// Part of the stem, already cut to the ends of its joints. With
     /// [`Settings::rays`](crate::Settings::rays) it has its shadow by rays, and all else of a
     /// plant, its crown, by maps, see [`Actors::crowns`]. A shape without any `core` that
     /// [`grows`](Self::grows) nowhere is no plant, and rays find all of it.
@@ -175,6 +185,11 @@ impl MotionBounds {
     }
 }
 impl Model {
+    /// Use the same bend per metre as the tree from which a piece was cut.
+    pub fn along(mut self, crowd: &Crowd, tree: usize) -> Self {
+        self.high = crowd.shapes[tree].high;
+        self
+    }
     /// Of its levels, finest first. With `rays` for a card that follows them, see [`Gpu::rays`].
     pub fn new(levels: &[Level], rays: bool) -> Self {
         assert!(
@@ -268,9 +283,9 @@ pub struct Joint {
     /// Metres along X and Z that a crooked core is set back at the lower height,
     /// and how much more with each metre.
     pub bow: [[f32; 2]; 2],
-    /// Where the middle of the core is at the lower and at the upper height, m along X and Z.
-    /// All of it beyond the last joint goes there. Then the same of its second leader.
-    pub middles: [[[f32; 2]; 2]; 2],
+    /// Only the crown of the shared shape is wanted. A separate mesh
+    /// supplies the actual stem and roots when the saw has entered them.
+    pub branches_only: bool,
     /// How far its limbs reach, m, and by how much their tips are pushed aside in the axes of
     /// the plot, m, on eight sides that begin at X and go on towards Z, `turned` by an angle
     /// against the axes of the shape. What is nearer to the core gives way less.
@@ -292,7 +307,7 @@ impl Default for Joint {
             turn: [0., 0., 0., 1.],
             keeps: 1.,
             bow: [[0.; 2]; 2],
-            middles: [[[0.; 2]; 2]; 2],
+            branches_only: false,
             reach: 0.,
             press: [[0.; 3]; 8],
             turned: 0.,
@@ -306,11 +321,44 @@ pub struct Plot {
     at: Location,
     copies: Vec<Copy>,
     joints: Vec<Joint>,
+    tree: Option<Tree>,
     /// A ball around the feet of all copies, and the largest size of any.
     feet: (Vec3, f32),
     size: f32,
 }
+#[derive(Clone, Copy, Debug)]
+struct Tree {
+    id: u64,
+    shape: usize,
+    span: [f32; 2],
+    stood: Option<Location>,
+}
 impl Plot {
+    /// The first copy is wood cut from this tree. Its foot moves and its
+    /// span can split, so neither identifies it across pictures. On the first
+    /// frame, `stood` points back to the original, unjointed instance.
+    pub fn on_tree(
+        mut self,
+        id: u64,
+        shape: usize,
+        span: [f32; 2],
+        stood: Option<Location>,
+    ) -> Self {
+        self.tree = Some(Tree {
+            id,
+            shape,
+            span,
+            stood,
+        });
+        self
+    }
+    /// An articulated tree before any section has taken the stem's place.
+    /// Its most recent pose can stand in for a split still being prepared.
+    pub fn whole_tree(&self, id: u64) -> bool {
+        self.tree.is_some_and(|tree| {
+            tree.id == id && self.copies.first().is_some_and(|c| c.shape == tree.shape)
+        })
+    }
     /// Its copies, to fill their room again.
     pub fn into_copies(self) -> Vec<Copy> {
         self.copies
@@ -328,6 +376,7 @@ impl Plot {
             at,
             copies,
             joints,
+            tree: None,
             feet: (0.5 * (low + high), 0.5 * low.distance(high)),
             size,
         }
@@ -383,7 +432,6 @@ struct Held {
     turn: [f32; 4],
     more: [f32; 4],
     bow: [f32; 4],
-    middles: [[f32; 4]; 2],
     press: [[f32; 4]; 8],
 }
 
@@ -414,6 +462,43 @@ fn copy_key(levels: usize, foot: Location, size: [f32; 2], joints: &[Joint]) -> 
         }
     }
     h
+}
+
+#[derive(Clone, Copy)]
+struct Piece {
+    tree: u64,
+    span: [f32; 2],
+    at: Instance,
+}
+impl Crowd {
+    fn before_cut(&self, tree: Tree, size: [f32; 2]) -> Option<Instance> {
+        // Adjacent logs share an end. Require the whole interval, so a
+        // neighbour cannot lend its motion to this one.
+        let first = self.prev_pieces.partition_point(|p| p.tree < tree.id);
+        let parent = self.prev_pieces[first..]
+            .iter()
+            .take_while(|p| p.tree == tree.id)
+            .find(|p| p.span[0] <= tree.span[0] && tree.span[1] <= p.span[1]);
+        if let Some(p) = parent {
+            return Some(p.at);
+        }
+        let stood = tree.stood?;
+        let levels = self.shapes[tree.shape].levels.len();
+        // A finer level can have arrived since the standing picture.
+        for count in (1..=levels).rev() {
+            let stamp = copy_key(count, stood, size, &[]);
+            for level in 0..count {
+                for cut in (0..=CUTS).rev().step_by(2) {
+                    if let Some(Some(p)) =
+                        self.prev_copies.get(&(key(level, tree.shape, cut), stamp))
+                    {
+                        return Some(p.instance);
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 /// A shared mesh carried by one twig of a larger shape. Its vertices are
@@ -473,6 +558,14 @@ params! {
         pub cracks: f64 = 1., "cracks in bark" [0.0..=3., "×", 0.05];
         /// How bright leaves are with the sun behind them.
         pub through: f64 = 1., "light through leaves" [0.0..=3., "×", 0.05];
+        /// How much red a leaf transmits relative to its reflected colour.
+        pub leaf_red: f64 = 1.15, "red through leaves" [0.0..=2., "×", 0.05];
+        /// How much green a leaf transmits relative to its reflected colour.
+        pub leaf_green: f64 = 1.1, "green through leaves" [0.0..=2., "×", 0.05];
+        /// How much blue a leaf transmits relative to its reflected colour.
+        pub leaf_blue: f64 = 0.5, "blue through leaves" [0.0..=2., "×", 0.05];
+        /// Share of direct sunlight scattered towards the shaded side of a leaf.
+        pub leaf_sun: f64 = 0.6, "sun through leaves" [0.0..=1., unit::PERCENT, 0.05];
         /// How much darker leaves are inside a crown than at its edge.
         pub dark: f64 = 1., "darkness in crowns" [0.0..=1.8, "×", 0.05];
         /// How much of the soil that a fallen tree tore out hangs on its roots. 0 leaves them bare.
@@ -481,6 +574,18 @@ params! {
         pub splinters: f64 = 1., "length of splinters" [0.0..=3., "×", 0.05];
         /// How many roots stretch, slide out and tear between a tree that tips and the hole.
         pub roots: f64 = 1., "roots at the hole" [0.0..=1., "×", 0.25];
+    }
+}
+
+impl Woods {
+    pub(super) fn leaf_light(&self) -> [f32; 4] {
+        let gain = self.through as f32;
+        [
+            self.leaf_red as f32 * gain,
+            self.leaf_green as f32 * gain,
+            self.leaf_blue as f32 * gain,
+            self.leaf_sun as f32,
+        ]
     }
 }
 
@@ -496,13 +601,65 @@ const SOFT: f32 = 0.12;
 const UMBRA: f32 = 2. / 0.0093;
 /// Two levels share a stretch in which the distance grows by this factor.
 const BAND: f32 = 1.35;
+/// Ranges in a buffer returned when a piece grows or leaves the wood.
+/// Only a buffer with a hole needs a list. Merge its neighbours on return.
+#[derive(Default)]
+struct Space {
+    end: u64,
+    holes: Vec<Range<u64>>,
+}
+
+impl Space {
+    fn find(&self, count: u64, limit: u64) -> Option<usize> {
+        self.holes
+            .iter()
+            .position(|r| r.end - r.start >= count)
+            .or_else(|| (self.end + count <= limit).then_some(self.holes.len()))
+    }
+    fn take(&mut self, index: usize, count: u64) -> u64 {
+        if let Some(hole) = self.holes.get_mut(index) {
+            let start = hole.start;
+            hole.start += count;
+            if hole.is_empty() {
+                self.holes.remove(index);
+            }
+            start
+        } else {
+            let start = self.end;
+            self.end += count;
+            start
+        }
+    }
+    fn give(&mut self, start: u64, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut room = start..start + count;
+        let i = self.holes.partition_point(|r| r.end < room.start);
+        while i < self.holes.len() && self.holes[i].start <= room.end {
+            let next = self.holes.remove(i);
+            debug_assert!(next.end == room.start || next.start == room.end);
+            room.start = room.start.min(next.start);
+            room.end = room.end.max(next.end);
+        }
+        if room.end == self.end {
+            self.end = room.start;
+        } else {
+            self.holes.insert(i, room);
+        }
+    }
+    fn used(&self) -> u64 {
+        self.end - self.holes.iter().map(|r| r.end - r.start).sum::<u64>()
+    }
+}
+
 /// Room for the corners and triangles of many shapes, so that one draw after
 /// another needs no other buffers.
 struct Page {
     corners: Buffer,
     indices: Buffer,
-    /// How many of each are taken.
-    taken: [u64; 2],
+    space: [Space; 2],
+    layers: usize,
 }
 impl Page {
     /// Corners and triangles of a page. The first ones are smaller.
@@ -527,18 +684,32 @@ impl Page {
                 room[1] * 4,
                 BufferUsages::INDEX | (gpu.traced() & BufferUsages::STORAGE),
             ),
-            taken: [0; 2],
+            space: Default::default(),
+            layers: 0,
         }
     }
-    fn holds(&self, more: [u64; 2]) -> bool {
-        (self.taken[0] + more[0]) * size_of::<Packed>() as u64 <= self.corners.size()
-            && (self.taken[1] + more[1]) * 4 <= self.indices.size()
+    fn reserve(&mut self, more: [u64; 2]) -> Option<[u64; 2]> {
+        // Both must fit on the same page before either can claim its room.
+        let a = self.space[0].find(more[0], self.corners.size() / size_of::<Packed>() as u64)?;
+        let b = self.space[1].find(more[1], self.indices.size() / 4)?;
+        self.layers += 1;
+        Some([
+            self.space[0].take(a, more[0]),
+            self.space[1].take(b, more[1]),
+        ])
+    }
+    fn give(&mut self, layer: &Layer) {
+        self.layers -= 1;
+        for (i, space) in self.space.iter_mut().enumerate() {
+            space.give(u64::from(layer.first[i]), layer.room[i]);
+        }
     }
 }
 struct Layer {
     /// Which page it is on, and where its corners and indices begin there.
     page: usize,
     first: [u32; 2],
+    room: [u64; 2],
     /// Indices of the pieces below each rank, for what is whole and for what is cut out. The
     /// latter begin where the others end.
     cuts: [[u32; CUTS + 1]; 2],
@@ -762,6 +933,8 @@ pub struct Crowd {
     joints: Vec<Held>,
     prev_joints: Vec<Held>,
     prev_copies: HashMap<(u32, u64), Option<PrevCopy>>,
+    prev_pieces: Vec<Piece>,
+    next_pieces: Vec<Piece>,
     /// Room for those of the next picture.
     next_copies: HashMap<(u32, u64), Option<PrevCopy>>,
     ready: Vec<Instance>,
@@ -910,7 +1083,7 @@ impl Crowd {
         let [inside, through] = c.sheet.unwrap_or([1., 0.]);
         let flag = |on: bool| if on { 1. } else { 0. };
         let (tiles, moss) = match c.skin {
-            None => ([-1., 0., 0., 0.], 0.),
+            None | Some(Skin::Pigment) => ([-1., 0., 0., 0.], 0.),
             Some(Skin::Page(number)) => ([number.into(); 4], 0.),
             Some(Skin::Once(t)) => ([t.number.into(), t.number.into(), t.wide, t.wide], 0.),
             Some(Skin::Bark {
@@ -930,7 +1103,7 @@ impl Crowd {
                 c.rough,
                 flag(c.turns.is_none()),
                 flag(c.sheet.is_some()),
-                0.,
+                flag(c.skin == Some(Skin::Pigment)),
             ),
             tiles.into(),
             deep,
@@ -990,6 +1163,47 @@ impl Crowd {
     pub fn add(&mut self, gpu: &Gpu, mut model: Model, coats: &[Coat]) -> usize {
         self.count(&mut model, coats);
         self.keep(gpu, model)
+    }
+    /// Keep the existing place on the card when a cut advances. Nothing in
+    /// a submitted picture will read it again before these writes.
+    pub fn replace(&mut self, gpu: &Gpu, shape: usize, mut model: Model, coats: &[Coat]) {
+        self.count(&mut model, coats);
+        let old = &mut self.shapes[shape];
+        for layer in old.levels.iter().skip(model.levels.len()) {
+            self.pages[layer.page].give(layer);
+        }
+        let levels = model
+            .levels
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| write_layer(gpu, &mut self.pages, l, old.levels.get(i)))
+            .collect();
+        *old = Shape {
+            shoots: Vec::new(),
+            levels,
+            middle: model.middle,
+            radius: model.radius,
+            high: model.high,
+            motion: model.motion,
+        };
+        // The ray tracer caches both the bent vertices and the topology.
+        self.bent.retain(|b| b.of[0] != shape);
+    }
+    /// Release a private shape which no plot uses any longer. It may be
+    /// assigned to another piece with [Self::replace].
+    pub fn retire(&mut self, shape: usize) {
+        let old = &mut self.shapes[shape];
+        for layer in old.levels.drain(..) {
+            self.pages[layer.page].give(&layer);
+        }
+        // Pages have stable numbers, so only drop wholly unused pages
+        // at the end. Interior holes go to the next shape on the card.
+        while self.pages.last().is_some_and(|page| page.layers == 0) {
+            self.pages.pop();
+        }
+        old.shoots.clear();
+        (old.radius, old.middle, old.high) = (0., 0., 0.);
+        self.bent.retain(|b| b.of[0] != shape);
     }
     /// Associate the twigs of the finest crown with their instanced
     /// meshes. Their shadows still come from the corresponding cut-outs.
@@ -1052,6 +1266,16 @@ impl Crowd {
             motion,
         });
         self.shapes.len() - 1
+    }
+    /// Space taken up by shapes on the card, and total buffer capacity, in bytes.
+    pub fn geometry_bytes(&self) -> [u64; 2] {
+        let mut used = 0;
+        let mut room = 0;
+        for page in &self.pages {
+            used += page.space[0].used() * size_of::<Packed>() as u64 + page.space[1].used() * 4;
+            room += page.corners.size() + page.indices.size();
+        }
+        [used, room]
     }
     /// Triangles of the last frame in the picture and in the shadow maps.
     pub fn triangles(&self) -> [usize; 2] {
@@ -1480,6 +1704,8 @@ impl Crowd {
     /// Forget previous-frame transforms after a world reset.
     pub fn reset(&mut self) {
         self.prev_copies.clear();
+        self.prev_pieces.clear();
+        self.next_pieces.clear();
         self.next_copies.clear();
         self.prev_joints.clear();
         self.far.reset();
@@ -1500,6 +1726,7 @@ impl Crowd {
         let emit_prev = which == 0 && wants_targets;
         if which == 0 {
             self.next_copies.clear();
+            self.next_pieces.clear();
             self.prev_shoot_slots.clear();
         }
         let mut used = vec![];
@@ -1530,7 +1757,7 @@ impl Crowd {
             {
                 continue;
             }
-            for copy in &plot.copies {
+            for (number, copy) in plot.copies.iter().enumerate() {
                 if jointed_only && copy.joints.is_empty() {
                     continue;
                 }
@@ -1648,16 +1875,33 @@ impl Crowd {
                             key(level, copy.shape, cut),
                             copy_key(shape.levels.len(), foot_world, copy.size, joints_here),
                         );
-                        let mut prev = self.prev_copies.get(&k).copied().flatten().map(|p| {
-                            let p = p.instance;
-                            PrevInstance {
-                                turn: p.turn,
-                                offset: p.offset,
-                                show: p.show,
-                                sway: p.sway,
-                                more: p.more,
-                                breeze: [p.breeze[0], p.breeze[1], 1., -p.shoot.foot[3]],
+                        let mut was = self
+                            .prev_copies
+                            .get(&k)
+                            .copied()
+                            .flatten()
+                            .map(|p| p.instance);
+                        if let Some(tree) = plot.tree
+                            && (number == 0 || joints_here.first().is_some_and(|j| j.branches_only))
+                        {
+                            if number == 0 {
+                                self.next_pieces.push(Piece {
+                                    tree: tree.id,
+                                    span: tree.span,
+                                    at: inst,
+                                });
                             }
+                            if was.is_none() {
+                                was = self.before_cut(tree, copy.size);
+                            }
+                        }
+                        let mut prev = was.map(|p| PrevInstance {
+                            turn: p.turn,
+                            offset: p.offset,
+                            show: p.show,
+                            sway: p.sway,
+                            more: p.more,
+                            breeze: [p.breeze[0], p.breeze[1], 1., -p.shoot.foot[3]],
                         });
                         // Two equal copies on the same foot have no unambiguous
                         // match. Neither may take the other's motion.
@@ -1848,6 +2092,9 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
     }
 }
 fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
+    write_layer(gpu, pages, level, None)
+}
+fn write_layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready, old: Option<&Layer>) -> Layer {
     let Ready {
         corners,
         triangles,
@@ -1859,13 +2106,34 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
         crowned,
     } = level;
     let more = [corners.len() as u64, 3 * triangles.len() as u64];
-    let page = pages.iter().position(|p| p.holds(more)).unwrap_or_else(|| {
-        let room = Page::ROOM >> 4_usize.saturating_sub(pages.len());
-        pages.push(Page::new(gpu, [more[0].max(room), more[1].max(3 * room)]));
-        pages.len() - 1
-    });
-    let place = &mut pages[page];
-    let [corner, index] = place.taken;
+    let fits = |l: &&Layer| more[0] <= l.room[0] && more[1] <= l.room[1];
+    let (page, [corner, index], room) = if let Some(l) = old.filter(fits) {
+        (l.page, l.first.map(u64::from), l.room)
+    } else {
+        // When a kerf grows through more triangles, make room for the
+        // following ones as well. Ordinary immutable shapes stay packed.
+        let room = old.map_or(more, |l| {
+            [0, 1].map(|i| l.room[i].max(more[i].next_power_of_two()))
+        });
+        if let Some(l) = old {
+            pages[l.page].give(l);
+        }
+        let (page, first) = pages
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, p)| p.reserve(room).map(|at| (i, at)))
+            .unwrap_or_else(|| {
+                let base = Page::ROOM >> 4_usize.saturating_sub(pages.len());
+                let mut page = Page::new(gpu, [room[0].max(base), room[1].max(3 * base)]);
+                let first = page
+                    .reserve(room)
+                    .expect("a new page holds its first shape");
+                pages.push(page);
+                (pages.len() - 1, first)
+            });
+        (page, first, room)
+    };
+    let place = &pages[page];
     gpu.queue.write_buffer(
         &place.corners,
         corner * size_of::<Packed>() as u64,
@@ -1873,9 +2141,9 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
     );
     gpu.queue
         .write_buffer(&place.indices, index * 4, bytemuck::cast_slice(&triangles));
-    place.taken = [corner + more[0], index + more[1]];
     Layer {
         page,
+        room,
         first: [corner as u32, index as u32],
         cuts,
         until,
@@ -1891,7 +2159,7 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
 impl Actors for Crowd {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
-        let numbers = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let numbers = constants();
         let code = [kit.prelude, &numbers, include_str!("../shaders/crowd.wgsl")].join("\n");
         let module = checked(kit.gpu, "Crowd", || Gpu::shader(device, "Crowd", &[&code]))?;
         let table = |binding| BindGroupLayoutEntry {
@@ -2173,12 +2441,12 @@ impl Actors for Crowd {
         let held = |j: &Joint| {
             let mut press = j.press.map(|p| Vec3::from(p).extend(0.).to_array());
             press[0][3] = j.leaves.clamp(0., 1.);
+            press[1][3] = f32::from(j.branches_only);
             Held {
                 at: Vec3::from(j.at).extend(j.span[0]).to_array(),
                 turn: j.turn,
                 more: [j.span[1], j.keeps, j.reach, j.turned],
                 bow: [j.bow[0][0], j.bow[0][1], j.bow[1][0], j.bow[1][1]],
-                middles: j.middles.map(|[[a, b], [c, d]]| [a, b, c, d]),
                 press,
             }
         };
@@ -2251,6 +2519,8 @@ impl Actors for Crowd {
 
     fn finish_picture(&mut self, _: &mut CommandEncoder) {
         std::mem::swap(&mut self.prev_copies, &mut self.next_copies);
+        self.next_pieces.sort_by_key(|p| p.tree);
+        std::mem::swap(&mut self.prev_pieces, &mut self.next_pieces);
         std::mem::swap(&mut self.prev_joints, &mut self.joints);
         self.far.finish_picture();
     }
@@ -2571,6 +2841,7 @@ fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
         levels: vec![Layer {
             page: 0,
             first: [0; 2],
+            room: [3; 2],
             cuts: [[3; CUTS + 1]; 2],
             until: 1.,
             whole: 1.,
@@ -2613,6 +2884,43 @@ fn tree_motion_uses_the_last_picture_even_across_shadow_views() {
     crowd.finish_picture(&mut encoder);
     crowd.reset();
     assert_eq!(view(&mut crowd, 0.3, 0.5), None);
+
+    // A standing tree has no joints. It may become two bodies between
+    // pictures, both of which need its actual bend in the wind.
+    let stood = Location::new(3., 1., 4.);
+    let standing = Copy {
+        bend: [0.12, 0.],
+        ..Copy::default()
+    };
+    crowd.plots = vec![Arc::new(Plot::new(stood, vec![standing], vec![]))];
+    let picture = |crowd: &mut Crowd| {
+        crowd.ready.clear();
+        crowd.prev_ready.clear();
+        crowd.gather(0, Location::ZERO, true, |_, _, _| Some(0.01));
+    };
+    picture(&mut crowd);
+    crowd.finish_picture(&mut encoder);
+    crowd.plots = [[0., 0.4], [0.4, 1.]]
+        .map(|span| {
+            let copy = Copy {
+                joints: 0..1,
+                ..Copy::default()
+            };
+            let joint = Joint {
+                span,
+                ..Joint::default()
+            };
+            let foot = stood.translated([0., f64::from(span[0]), 0.]);
+            Arc::new(Plot::new(foot, vec![copy], vec![joint]).on_tree(7, 0, span, Some(stood)))
+        })
+        .into();
+    picture(&mut crowd);
+    assert_eq!(crowd.prev_ready.len(), 2);
+    for p in &crowd.prev_ready {
+        assert!(p.breeze[2] > 0.);
+        assert_eq!(p.sway[0], 0.12);
+        assert_eq!(p.more[1], 0.);
+    }
 }
 
 #[test]
@@ -2661,4 +2969,28 @@ fn degenerate_tree_scale_produces_finite_transform() {
     assert!(at.is_finite());
     assert!((at.matrix3.y_axis.x - 0.2).abs() < 1e-6);
     assert!((at.matrix3.y_axis.z - (-0.1)).abs() < 1e-6);
+}
+
+#[test]
+fn room_returned_by_a_cut_can_span_old_neighbours() {
+    let mut space = Space::default();
+    let mut spans = vec![];
+    for amount in [3, 11, 4, 18, 5] {
+        let slot = space.find(amount, 41).unwrap();
+        spans.push((space.take(slot, amount), amount));
+    }
+    assert_eq!(space.used(), 41);
+    for i in [1, 3, 2] {
+        let (from, n) = spans[i];
+        space.give(from, n);
+    }
+    assert_eq!(space.used(), 8);
+    let i = space.find(33, 41).unwrap();
+    assert_eq!(space.take(i, 33), 3);
+    assert!(space.find(1, 41).is_none());
+    space.give(3, 33);
+    space.give(0, 3);
+    space.give(36, 5);
+    assert!(space.holes.is_empty());
+    assert_eq!(space.end, 0);
 }

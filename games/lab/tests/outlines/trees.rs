@@ -20,7 +20,7 @@ fn tree(level: &Level, coats: &[Coat], bark: usize) -> Model {
                     Vec2::from(c.uv) / tiles[0].wide,
                 ),
                 Some(Skin::Once(tile)) => (Some(bark + usize::from(tile.number)), Vec2::from(c.uv)),
-                None => (None, Vec2::ZERO),
+                Some(Skin::Pigment) | None => (None, Vec2::ZERO),
             };
             let [a, b] = coat.colours.map(Vec3::from);
             Point {

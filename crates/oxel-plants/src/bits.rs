@@ -5,7 +5,7 @@
 //! They weigh nothing for the rest of the world. The soil that a plate loses is booked by the
 //! law of the plate, and a tree is no lighter for some leaves.
 use crate::{
-    forest::{BlastWave, Drawn},
+    forest::{BlastWave, Drawn, saw::Cutting},
     limbs::Limbs,
     math::*,
     species::{Species, Tree},
@@ -176,6 +176,28 @@ impl Bits {
     /// `count` of something, where a share of one more is a matter of chance.
     fn whole(&mut self, count: f64) -> usize {
         (count + self.draw.next()) as usize
+    }
+    /// Return the point at which the teeth come out, also the source of
+    /// the motor sound. One visible flake represents about 0.4 cm³ of dust.
+    pub fn chips(&mut self, cut: &Cutting, piece: &Drawn, law: &Flies) -> Location {
+        let chain = &cut.chain;
+        let link = piece
+            .links
+            .iter()
+            .find(|l| l.span[1] >= chain.end.y)
+            .unwrap_or_else(|| piece.links.last().expect("a piece has a link"));
+        let at = link.put(chain.end);
+        let out = link.turn * chain.out;
+        if self.all.is_empty() {
+            self.origin = piece.origin;
+        }
+        let count = law.many * cut.volume / 4e-7;
+        for _ in 0..self.whole(count.min(24.)) {
+            let size = 0.006 + self.draw.next() * 0.010;
+            let speed = (2. + 3. * self.draw.next()) * out + 2. * self.any();
+            self.send(Kind::Chip, piece, at, speed, size);
+        }
+        piece.origin.translated(at.to_array())
     }
     /// Sends off what the pieces lose, `dt` after they were looked at last. Trees that are
     /// bare lose no leaves.

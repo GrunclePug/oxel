@@ -24,6 +24,7 @@ use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     View, Visibility, camera::FAR, checked,
 };
+pub use skin::bent as coat_point;
 use skin::{HELD, PALETTE};
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};

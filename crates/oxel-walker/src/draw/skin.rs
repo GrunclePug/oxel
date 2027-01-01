@@ -329,6 +329,40 @@ pub fn shape() -> String {
     )
 }
 
+fn go(s: &Screw, p: Vec3) -> Vec3 {
+    let q = glam::Quat::from_array(s.turn);
+    let shift = glam::Quat::from_array(s.dual) * q.conjugate() * 2.;
+    q * p + shift.xyz()
+}
+
+/// The place of an anchor in metres from the pelvis after bending,
+/// using the same blend of dual quaternions and linear weights as the shader.
+pub fn bent(p: Anchor, bones: &[Screw]) -> Vec3 {
+    use glam::Vec4;
+    let at = Vec3::from(p.position);
+    let (mut turn, mut dual, mut mean) = (Vec4::ZERO, Vec4::ZERO, Vec3::ZERO);
+    let first = Vec4::from(bones[usize::from(p.joints[0][0])].turn);
+    for (&j, &w) in p.joints.iter().flatten().zip(p.weights.iter().flatten()) {
+        if w == 0 {
+            break;
+        }
+        let s = bones[usize::from(j)];
+        let q = Vec4::from(s.turn);
+        let w = f32::from(w) / f32::from(u8::MAX);
+        mean += w * go(&s, at);
+        let w = if q.dot(first) < 0. { -w } else { w };
+        turn += w * q;
+        dual += w * Vec4::from(s.dual);
+    }
+    let size = turn.length().recip();
+    let s = Screw {
+        turn: (turn * size).into(),
+        dual: (dual * size).into(),
+    };
+    let ratio = p.linear;
+    go(&s, at).lerp(mean, if ratio < 0.01 { 0. } else { ratio })
+}
+
 #[cfg(test)]
 #[path = "fitting.rs"]
 mod fitting;
@@ -350,38 +384,6 @@ mod tests {
             }),
         }
     }
-    fn go(s: &Screw, p: Vec3) -> Vec3 {
-        let q = glam::Quat::from_array(s.turn);
-        let shift = glam::Quat::from_array(s.dual) * q.conjugate() * 2.;
-        q * p + shift.xyz()
-    }
-
-    pub(super) fn bent(p: Anchor, bones: &[Screw]) -> Vec3 {
-        use glam::Vec4;
-        let at = Vec3::from(p.position);
-        let (mut turn, mut dual, mut mean) = (Vec4::ZERO, Vec4::ZERO, Vec3::ZERO);
-        let first = Vec4::from(bones[usize::from(p.joints[0][0])].turn);
-        for (&j, &w) in p.joints.iter().flatten().zip(p.weights.iter().flatten()) {
-            if w == 0 {
-                break;
-            }
-            let s = bones[usize::from(j)];
-            let q = Vec4::from(s.turn);
-            let w = f32::from(w) / 255.;
-            mean += w * go(&s, at);
-            let w = if q.dot(first) < 0. { -w } else { w };
-            turn += w * q;
-            dual += w * Vec4::from(s.dual);
-        }
-        let size = turn.length().recip();
-        let s = Screw {
-            turn: (turn * size).into(),
-            dual: (dual * size).into(),
-        };
-        let ratio = p.linear;
-        go(&s, at).lerp(mean, if ratio < 0.01 { 0. } else { ratio })
-    }
-
     #[test]
     fn dirt_follows_the_bending_cloth_at_picture_rates() {
         use crate::{

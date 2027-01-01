@@ -1045,12 +1045,24 @@ fn between(a: &Drawn, b: &Drawn) -> f64 {
 /// stops it.
 #[test]
 fn a_falling_tree_meets_its_neighbour() {
+    #[derive(PartialEq)]
+    enum Contact {
+        Hanging,
+        Glancing,
+        Down,
+        BothDown,
+    }
+    use Contact::*;
     let mut problems = vec![];
-    for (thick, aside, far, expect_small_down) in [
-        (0.35, 0.05, 6., false),
-        (0.35, 0.3, 12., false),
-        (0.1, 0., 6., false),
-        (0.1, 0., 10., true),
+    // A cut requested at 40 cm used to snap to the joint at 30 cm.
+    // Keep both sustained hangs at their original physical height and
+    // exercise a glancing blow from an actual 40 cm stump as well.
+    for (thick, aside, far, height, expect) in [
+        (0.35, 0.05, 6., 0.30, Hanging),
+        (0.35, 0.3, 12., 0.30, Hanging),
+        (0.1, 0., 6., 0.40, Down),
+        (0.1, 0., 10., 0.40, BothDown),
+        (0.35, 0.05, 6., 0.40, Glancing),
     ] {
         let mut world = Domain::new_empty(loam);
         let forest = Forest::join(&mut world);
@@ -1058,9 +1070,11 @@ fn a_falling_tree_meets_its_neighbour() {
         let first = forest.plant(&mut world, Tree::thick(&SPRUCE, 0.25), here, 0.);
         let next = at(4. + far, 4. + aside);
         let second = forest.plant(&mut world, Tree::thick(&SPRUCE, thick), next, 0.);
-        forest.saw(&mut world, first, 0.4, [1., 0., 0.]);
+        forest.saw(&mut world, first, height, [1., 0., 0.]);
         let mut least = f64::INFINITY;
         let mut felt = false;
+        let mut lodged = false;
+        let mut slid = false;
         for i in 0..60 * 30 {
             world.step_empty(TICK, here);
             let moved = forest.moved(&world);
@@ -1069,8 +1083,41 @@ fn a_falling_tree_meets_its_neighbour() {
             if i % 5 == 0 {
                 for a in ours.iter().filter(|d| !d.rooted) {
                     let gaps = theirs.iter().map(|b| between(a, b));
-                    least = gaps.fold(least, f64::min);
+                    let gap = gaps.fold(f64::INFINITY, f64::min);
+                    least = least.min(gap);
+                    if expect == Glancing {
+                        let tip = top(a);
+                        // A temporary hang is a hazard too. The butt is down and
+                        // the crown is supported high for several seconds.
+                        if i == 60 * 12 {
+                            lodged = tip.y > 0.9 * a.tree.height
+                                && tip.x > 9.
+                                && gap < 0.5
+                                && least < 0.;
+                        }
+                        if lodged && tip.y < 0.5 * a.tree.height && tip.y > 1. {
+                            assert!(
+                                gap > 0. && tip.z > 4. + aside,
+                                "stem passed through its neighbour at {i}: {gap}, {tip:?}"
+                            );
+                            slid = true;
+                        }
+                    }
                 }
+            }
+        }
+        // The struck sapling can still be swaying after both cut
+        // pieces have stopped. At 30 s only that rooted stem may move.
+        if expect == Down {
+            assert!(
+                forest
+                    .moved(&world)
+                    .iter()
+                    .all(|p| p.asleep || (p.name == second && p.rooted)),
+                "loose timber still moving at 30 s"
+            );
+            for _ in 0..60 * 5 {
+                world.step_empty(TICK, here);
             }
         }
         let moved = forest.moved(&world);
@@ -1088,7 +1135,7 @@ fn a_falling_tree_meets_its_neighbour() {
             .filter(|d| d.name == second)
             .any(|d| top(d).y < 0.6 * d.tree.height);
         let line = format!(
-            "{thick} m, {far} m off, {aside} m aside: gap {least:.2} m, top of the log at {:.1}, {} pieces, {} awake, broken_limbs={broken_limbs}, small_down={small_down}",
+            "cut at {height}, {thick} m, {far} m off, {aside} m aside: gap {least:.2} m, top of the log at {:.1}, {} pieces, {} awake, broken_limbs={broken_limbs}, small_down={small_down}",
             top(log.expect("a log")),
             moved.len(),
             forest.awake(&world)
@@ -1098,9 +1145,12 @@ fn a_falling_tree_meets_its_neighbour() {
         if !(felt && least > -0.15)
             || forest.awake(&world) != 0
             || !broken_limbs
-            || (expect_small_down && !small_down)
-            || (thick >= 0.2 && high <= 3.)
-            || (thick < 0.2 && high > 3.)
+            || match expect {
+                Hanging => high <= 3.,
+                Glancing => !lodged || !slid || high > 3.,
+                Down => high > 3.,
+                BothDown => high > 3. || !small_down,
+            }
         {
             problems.push(line);
         }

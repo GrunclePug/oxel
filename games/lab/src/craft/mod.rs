@@ -276,7 +276,7 @@ pub trait Craft: Send {
     /// Equip and step handheld tools (shovel, chainsaw, winch hook) on foot.
     /// Returns a shovel bite `(at, brush, duration)` when the blade bites ground,
     /// and whether a chainsaw cut finished this tick.
-    fn use_tool(&mut self, _world: &Domain, _order: ToolOrder, _dt: f64) -> ToolOut {
+    fn use_tool(&mut self, _world: &mut Domain, _order: ToolOrder, _dt: f64) -> ToolOut {
         ToolOut::default()
     }
     /// Start a chainsaw cut at a trunk, or pick up / release a vehicle winch hook.
@@ -323,17 +323,12 @@ pub struct ToolOrder {
 pub struct ToolOut {
     /// Shovel blade bite: where the cutting edge is, which brush, and effective time.
     pub bite: Option<(Location, oxel_ground::Brush, f64)>,
-    /// Chainsaw finished cutting through the trunk with the guide bar at this world point.
-    pub sawed: Option<Location>,
-    /// Active saw job was cancelled (walked away or out of reach).
-    pub saw_cancelled: bool,
 }
 
 /// A tree or winch action requested on foot via G.
-#[derive(Clone, Copy, Debug)]
 pub enum TreeTool {
-    /// Walk up to the trunk at `at` (radius `radius` m) and saw where the guide bar meets the bark.
-    Saw { at: Location, radius: f64 },
+    /// Work on the tree or let the player know why no safe lay was found.
+    Saw(Option<Box<person::SawJob>>),
     /// Pick up the winch hook from this vehicle body and its local hook offset.
     PickHook(oxel_ground::systems::Slot, [f64; 3]),
     /// Release the carried winch hook (after tying to a tree or dropping it).

@@ -310,17 +310,7 @@ impl crate::Domain {
         if store.air.latest.is_some() {
             self.flush_store()?;
         } else {
-            let needs_flush = {
-                let state = store.writer.state.lock().expect("store lock");
-                state.busy
-                    || !state.pending.is_empty()
-                    || state.air.is_some()
-                    || state.clock.is_some()
-                    || state.error.is_some()
-            };
-            if needs_flush {
-                store.flush()?;
-            }
+            store.before_read()?;
         }
         let store = self.bed.map.store.as_mut().expect("attached");
         let result = store.writer.read_clouds(sky);

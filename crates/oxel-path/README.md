@@ -22,8 +22,14 @@ for the smaller history. Zero samples selects the older ray shadows alone.
 
 The natural material reserves the diffuse part of near, opaque receivers.
 Nearby paint, glass and wet ground trace one reflection before the usual
-sky fallback. Light through leaves, skin and distant surfaces keep their
-own shading. The lab measures how much light falls on a level surface
+sky fallback. Leaves, skin and distant surfaces keep their own shading.
+When a diffuse ray hits a leaf, the leaf can reflect light from its near
+side or transmit light from its far side. Both the live and reference
+integrators sample one side in proportion to its luminance and weight the
+result by the reciprocal probability. The leaf's paint, transmission
+ratio and tint come from the same coat and controls used to draw it.
+Reflection and transmission together cannot exceed one in any channel.
+The lab measures how much light falls on a level surface
 and four upright walls from the same sky you see in reflections. A cloud
 can hide the solar disc while still lighting the ground and water. Local
 lights include both vehicle beams and flame clusters, with the same
@@ -67,7 +73,11 @@ On stationary, unjittered surfaces one observation per 4×4 group repeats
 the previous path to detect changing illumination, following
 [Schied et al. (2018)](https://momentsingraphics.de/HPG2018.html).
 At narrow actor seams it resolves mixed coverage from four raster samples
-within one pixel. Elsewhere rays start on the shaded side of a local plane.
+within one pixel. If the actor fills the pixel and the mean depth is within
+the front panel's 0.2% tolerance of the centre, the centre keeps its traced
+lighting. This includes shallow folds between triangles. Partly covered
+silhouettes retain the tighter planar test. Elsewhere rays start on the
+shaded side of a local plane.
 
 ## In another renderer
 

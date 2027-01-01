@@ -81,16 +81,6 @@ fn hemisphere(n: vec3f, uv: vec2f) -> vec3f {
     return n*sqrt(1.-uv.y) + sqrt(uv.y)*(x*cos(theta)+cross(n,x)*sin(theta));
 }
 
-// Deterministic zero-memory alpha acceptance for distant cutouts where single leaves
-// are smaller than the integration cone or solar disc.
-fn far_accept(hit:RayIntersection)->bool {
-    let q=vec2u(clamp(hit.barycentrics,vec2f(0.),vec2f(1.))*16.);
-    let h=(hit.instance_index*747796405u)^(hit.primitive_index*2654435761u)
-        ^(q.x*374761393u)^(q.y*668265263u);
-    let w=((h>>((h>>28u)+4u))^h)*277803737u;
-    return (((w>>22u)^w)&255u)<136u;
-}
-
 // Opaque triangles commit in hardware. A cutout only commits on the
 // painted part of a leaf, for the continuation and both light rays.
 fn trace_ray(p:vec3f,way:vec3f,what:u32,flags:u32)->RayIntersection {
@@ -100,9 +90,9 @@ const MAX_UNDERSIDE_EXIT = 1.;
 const UNDERSIDE_STEP = 0.001;
 const MAX_UNDERSIDE_STEPS = 4u;
 fn trace_to(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32)->RayIntersection {
-    return trace_to_budget(p,way,what,flags,end,1e9,MOST_CANDIDATES);
+    return trace_to_budget(p,way,what,flags,end,MOST_CANDIDATES);
 }
-fn trace_to_budget(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32,far_cutout:f32,max_cand:u32)->RayIntersection {
+fn trace_to_budget(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32,max_cand:u32)->RayIntersection {
     var hit:RayIntersection;
     if !(end>0.) { return hit; }
     var start=0.;
@@ -119,13 +109,9 @@ fn trace_to_budget(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32,far_cutout:f32,m
         for (; i<MOST_CANDIDATES && i<max_cand; i++) {
             if !rayQueryProceed(&q) { break; }
             let cand=rayQueryGetCandidateIntersection(&q);
-            var ok=false;
-            if cand.t>far_cutout {
-                ok=far_accept(cand);
-            } else {
-                ok=accept(cand);
-            }
-            if ok { rayQueryConfirmIntersection(&q); }
+            // A gap at the edge of a distant crown can light the whole
+            // forest floor. Test the same texel as the reference rays.
+            if accept(cand) { rayQueryConfirmIntersection(&q); }
         }
         // A dense stack of transparent leaves may exhaust the traversal budget.
         if i>=min(max_cand,MOST_CANDIDATES) { rayQueryTerminate(&q); }
@@ -150,9 +136,8 @@ fn trace_to_budget(p:vec3f,way:vec3f,what:u32,flags:u32,end:f32,far_cutout:f32,m
 fn open(p: vec3f, way: vec3f, what: u32) -> bool {
     return trace_ray(p,way,what,4u).kind == RAY_QUERY_INTERSECTION_NONE;
 }
-fn open_budget(p: vec3f, way: vec3f, what: u32, far_cutout: f32, max_cand: u32, opaque_far: bool) -> bool {
-    let flags = select(4u, 5u, opaque_far);
-    return trace_to_budget(p,way,what,flags,view.reach,far_cutout,max_cand).kind == RAY_QUERY_INTERSECTION_NONE;
+fn open_budget(p:vec3f, way:vec3f, what:u32, max_cand:u32) -> bool {
+    return trace_to_budget(p,way,what,4u,view.reach,max_cand).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
 const INV_PI = 0.318309886;
@@ -167,15 +152,14 @@ fn sunlight(p: vec3f, n: vec3f, what: u32) -> vec3f {
 // The gradient test compares only repeatable observations. Reservoir
 // selection and cache averaging both vary even in an unchanged scene.
 var<private> observation:vec3f;
+// Distance to the first obstruction, used to keep contact shade local.
+var<private> travel:f32;
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
-    var hit:RayIntersection;
-    if FILTERED || HALF {
-        hit = trace_to_budget(p,way,what,0u,view.reach,12.,128u);
-    } else {
-        hit = trace_ray(p,way,what,0u);
-    }
+    let limit=select(MOST_CANDIDATES,128u,FILTERED || HALF);
+    let hit=trace_to_budget(p,way,what,0u,view.reach,limit);
     let miss=hit.kind==RAY_QUERY_INTERSECTION_NONE;
+    travel=select(hit.t,select(0.,view.reach,way.y>0.),miss);
     let lake=across_water(p,way,select(hit.t,view.reach,miss),what);
     if miss {
         // Only upward sky misses also have a direct sky sample.
@@ -184,39 +168,45 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     }
     let point = p + way*hit.t;
     let material = surface(hit,point,way);
-    let n = faceForward(material.n,way,material.n);
+    var n = faceForward(material.n,way,material.n);
+    var colour = material.colour;
+    var sunlight_gain = 1.;
+    let through = leaf_ratio(hit);
+    if through > 0. {
+        // A thin leaf scatters light from either side. Sample one cosine
+        // lobe with probability proportional to its energy. Keep the sum
+        // of reflection and transmission below one in every channel.
+        let reflected = saturate(colour);
+        let passed = min(vec3f(1.)-reflected, reflected * (view.sources.leaf_light.rgb * through));
+        let y = vec3f(0.2126,0.7152,0.0722);
+        let chance = dot(y,passed) / max(dot(y,reflected+passed),1e-8);
+        let back = dice(key ^ 0x3395ab49u) < chance;
+        colour = select(reflected,passed,back) / max(select(1.-chance,chance,back),1e-8);
+        if back {
+            n = -n;
+            sunlight_gain = view.sources.leaf_light.w;
+        }
+    }
     let dist_eye = distance(point,view.eye);
     let start = point + n*(view.bias + 2e-4*dist_eye);
-    let far_second = (FILTERED || HALF) && dist_eye > 18.;
+    let test_limit=select(MOST_CANDIDATES,64u,FILTERED || HALF);
     var light = vec3f(0.);
     let sun_cos = dot(n,view.sun);
     if sun_cos > 0. && view.sun.y > 0. {
-        var sun_ok = false;
         let sun_mask = mask(dice(key ^ 0x75d9543bu));
-        if FILTERED || HALF {
-            sun_ok = open_budget(start,view.sun,sun_mask,8.,64u,far_second);
-        } else {
-            sun_ok = open(start,view.sun,sun_mask);
-        }
-        if sun_ok {
-            light = view.direct * (sun_cos * INV_PI * select(1.,view.sources.clear,FULL));
+        if open_budget(start,view.sun,sun_mask,test_limit) {
+            light = view.direct * (sun_cos * INV_PI * select(1.,view.sources.clear,FULL) * sunlight_gain);
         }
     }
     let up = hemisphere(n,sky);
     if up.y > 0. {
-        var sky_ok = false;
         let sky_mask = mask(dice(key ^ 0xcc312e91u));
-        if FILTERED || HALF {
-            sky_ok = open_budget(start,up,sky_mask,8.,64u,far_second);
-        } else {
-            sky_ok = open(start,up,sky_mask);
-        }
-        if sky_ok { light += sky_light(up); }
+        if open_budget(start,up,sky_mask,test_limit) { light += sky_light(up); }
     }
-    observation=mix(material.colour*light,lake.rgb,lake.w);
+    observation=mix(colour*light,lake.rgb,lake.w);
     light=cached(point,n,light);
     if FULL { light+=local_sum(start,n,what); }
-    return mix(material.colour*light,lake.rgb,lake.w);
+    return mix(colour*light,lake.rgb,lake.w);
 }
 
 fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32,aperture:f32)->vec3f {

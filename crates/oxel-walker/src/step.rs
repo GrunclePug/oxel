@@ -107,7 +107,7 @@ impl Person {
         self.span = dt;
         self.down = if self.lies() { self.down + dt } else { 0. };
         self.roof = self.headroom();
-        if self.heave.is_some() {
+        if self.heave.is_some() || self.stance.is_some() {
             self.still = 0.;
         }
         if self.fall.is_some() || self.floating {
@@ -153,6 +153,7 @@ impl Person {
         self.press(ground, dt);
         self.leant = 0.;
         self.heave = None;
+        self.stance = None;
     }
 
     /// Go over into standing and out of it, never at once.
@@ -1014,6 +1015,25 @@ impl Person {
             self.leave(last);
         }
     }
+    /// Use the same error to place the next boot and decide whether
+    /// both can bear a tool load without a corrective step.
+    fn mark_gap(&self, i: usize, to: [f64; 2], facing: f64) -> f64 {
+        let f = &self.feet[i];
+        let turned = 0.25 * (between(f.yaw, facing).abs() - 0.35).max(0.);
+        (f.at[0] - to[0]).hypot(f.at[2] - to[1]) + turned
+    }
+
+    /// Both soles at rest on the marks in the requested direction.
+    pub fn planted(&self, marks: [Location; 2], facing: f64) -> bool {
+        marks.into_iter().enumerate().all(|(i, mark)| {
+            let [x, _, z] = mark.relative_to(self.origin);
+            let f = &self.feet[i];
+            f.down
+                && norm(f.slip) < self.habit.working_speed
+                && self.mark_gap(i, [x, z], facing) <= self.habit.working_gap
+        })
+    }
+
     /// The foot that has yet to close the stride of somebody who stands: the one
     /// farther from the body. Once both are side by side that is all, unless something
     /// pushes the body off its feet.
@@ -1021,11 +1041,7 @@ impl Person {
         let away = self
             .feet
             .map(|f| (f.at[0] - self.hip[0]).hypot(f.at[2] - self.hip[2]));
-        let gaps = [0, 1].map(|i| {
-            let (f, to) = (&self.feet[i], self.beside(i));
-            let turned = 0.25 * (between(f.yaw, self.aim).abs() - 0.35).max(0.);
-            (f.at[0] - to[0]).hypot(f.at[2] - to[1]) + turned
-        });
+        let gaps = [0, 1].map(|i| self.mark_gap(i, self.beside(i), self.aim));
         // The one that points farther from the way to face, or else is farther off. Of two
         // that are about as far the one behind: nobody goes back for a step.
         let ahead = heading(self.yaw);
@@ -1037,10 +1053,21 @@ impl Person {
             gaps[i] + 0.1 * away[i] - 0.04 * on / long
         });
         let last = usize::from(late[1] > late[0]);
+        if self.stance.is_some() {
+            // A planted rear foot can have a higher score than the front
+            // foot which has yet to reach its mark.
+            return [last, 1 - last]
+                .into_iter()
+                .find(|&i| gaps[i] > self.habit.working_gap);
+        }
         (gaps[last] > self.habit.apart || away[last] > 0.3).then_some(last)
     }
     /// The place of a foot next to the other one.
     fn beside(&self, i: usize) -> [f64; 2] {
+        if let Some(marks) = self.stance {
+            let [x, _, z] = marks[i].relative_to(self.origin);
+            return [x, z];
+        }
         let (other, out) = (self.feet[1 - i].at, side(self.yaw, i));
         [
             other[0] + self.habit.beside * out[0],
@@ -1173,7 +1200,16 @@ impl Person {
                     * (1. - speed / self.habit.stands).clamp(0., 1.)
                     * ((0.4 - off) / 0.1).clamp(0., 1.);
                 let beside = self.beside(i);
-                aim = [0, 1].map(|k| aim[k] + (beside[k] - aim[k]) * closes);
+                if self.stance.is_some()
+                    && speed < self.habit.stands
+                    && want < self.habit.working_speed
+                {
+                    // Only the airborne foot aims for the mark. The
+                    // ground and the reach of the leg decide the landing.
+                    aim = beside;
+                } else {
+                    aim = [0, 1].map(|k| aim[k] + (beside[k] - aim[k]) * closes);
+                }
             }
             // Nor does a foot come down on the other one or behind it.
             let own = side(self.yaw, i);
@@ -2388,6 +2424,30 @@ impl Person {
 #[cfg(test)]
 mod boots {
     use super::*;
+
+    #[test]
+    fn a_working_stance_moves_the_foot_off_its_mark() {
+        let mut p = Person::new(Location::ZERO, 0.);
+        p.stance = Some([[0.15, 0., 0.07], [-0.15, 0., -0.07]].map(|x| p.origin.translated(x)));
+        p.feet[0].at = [0.15, 0., 0.13];
+        p.feet[1].at = [-0.15, 0., -0.07];
+        let marks = p.stance.unwrap();
+        for f in &mut p.feet {
+            f.down = true;
+        }
+        assert_eq!(p.apart(), Some(0));
+        assert!(!p.planted(marks, 0.));
+        p.feet[0].at[2] = 0.119;
+        assert_eq!(p.apart(), Some(0));
+        assert!(!p.planted(marks, 0.));
+        p.feet[0].at[2] = 0.07;
+        p.feet[0].yaw = 0.56;
+        assert_eq!(p.apart(), Some(0));
+        assert!(!p.planted(marks, 0.));
+        p.feet[0].yaw = 0.;
+        assert_eq!(p.apart(), None);
+        assert!(p.planted(marks, 0.));
+    }
 
     // A wet strip apart from the hips. Its surface rises 5 cm along x.
     struct Strip(f64);

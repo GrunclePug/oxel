@@ -454,11 +454,6 @@ impl Link {
             self.contacts.brush = Some((at, brush));
         }
     }
-    pub fn saw(&mut self, saw: Option<(Location, f64)>) {
-        if self.feed.is_some() && saw.is_some() {
-            self.contacts.saw = saw;
-        }
-    }
     pub fn publish(
         &mut self,
         world: &Domain,

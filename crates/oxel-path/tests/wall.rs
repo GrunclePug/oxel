@@ -813,7 +813,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
     let mut paint = oxel_path::Surfaces::new(&device);
     let span = paint.reserve(2, true, false).expect("cutout span");
     // 64x64 fine leaf cutout: 10% transparent gaps, 90% opaque leaves (gaps smaller than sun disc).
-    let mut texels = vec![[0u8, 128, 0, 255]; 64 * 64 * 2];
+    let mut texels = vec![[128u8, 128, 128, 255]; 64 * 64 * 2];
     for y in 0..64usize {
         for x in 0..64usize {
             if (x * 7 + y * 13) % 10 == 0 {
@@ -1023,6 +1023,14 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         usage: BufferUsages::STORAGE,
         contents: bytemuck::cast_slice(&[0_f32; 4]),
     });
+    let material = "
+        @group(0) @binding(5) var<storage,read> colours: array<vec4f>;
+        fn surface(hit:RayIntersection,p:vec3f,way:vec3f)->Surface {
+            if hit.instance_custom_data==0u {return Surface(-way,colours[0].rgb);}
+            return actor(hit,p,way);
+        }
+        fn mask(dice:f32)->u32 {return 255u;}
+        ";
     let mut combined = Bounce::combined(
         &device,
         Scene {
@@ -1032,7 +1040,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
             normals: &normals,
             albedo: &albedo,
         },
-        MATERIAL,
+        material,
         oxel_path::Guides {
             motion: Some((&motion, [W, H])),
             paint: &paint,
@@ -1098,7 +1106,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
             .map(|p| half::f16::from_le_bytes([p[0], p[1]]).to_f32())
             .collect()
     };
-    let mut step_frame = |radius: f32| -> Vec<f32> {
+    let run = |combined: &mut Bounce, radius: f32, view: View| -> Vec<f32> {
         let mut cmd = device.create_command_encoder(&Default::default());
         let colour = output.create_view(&Default::default());
         let guide = combined.filter().unwrap().geometry();
@@ -1123,7 +1131,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         combined.frame(
             &queue,
             &mut pass,
-            base_view,
+            view,
             oxel_path::Motion {
                 previous: Some(clip),
                 jitter: [0.; 2],
@@ -1136,6 +1144,8 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         }
         read_2d(cmd)
     };
+
+    let mut step_frame = |radius| run(&mut combined, radius, base_view);
 
     // 32 settled frames under sparse cutout canopy (radius=0.12 spreads sun rays across leaf gaps)
     let mut settled = Vec::new();
@@ -1201,6 +1211,106 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
     assert!(
         recovered > 0.90,
         "moving canopy must not smear: min recovered sun after 2 frames = {recovered:.4}"
+    );
+
+    // Put only the perforated sheet over a white receiver. With the receiver's
+    // sun disabled, the only path from the sun is through the back of a leaf.
+    tlas[0].as_mut().unwrap().transform = identity;
+    tlas[1].as_mut().unwrap().transform[3] = 10.;
+    let mut cmd = device.create_command_encoder(&Default::default());
+    cmd.build_acceleration_structures([], [&tlas]);
+    clear_tex(
+        &mut cmd,
+        &normals,
+        Color {
+            r: 0.,
+            g: 1.,
+            b: 0.,
+            a: half::f16::from_bits(1024 + 63).to_f64(),
+        },
+    );
+    queue.submit([cmd.finish()]);
+    let mut sheet = Bounce::combined(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        material,
+        oxel_path::Guides {
+            motion: None,
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        None,
+        None,
+    );
+    let mut sample = |tag: i8, gain: f32, sun: bool| {
+        for face in records.as_chunks_mut::<5>().0 {
+            face[0] = u32::from_le_bytes([0, 129, 0, tag as u8]); // normal -Y
+            face[1] = page1 | 0xffffff;
+        }
+        queue.write_buffer(&paint.faces, offset_bytes, bytemuck::cast_slice(&records));
+        sheet.illuminate(oxel_path::Sources {
+            clear: 1.,
+            leaf_light: [gain, gain, gain, 1.],
+            ..Default::default()
+        });
+        let unit = [std::f32::consts::PI; 3];
+        let view = View {
+            direct: if sun { unit } else { [0.; 3] },
+            diffuse: if sun { [0.; 3] } else { unit },
+            samples: 512,
+            ..base_view
+        };
+        let row = draw(&device, &queue, &sheet, &output, &view);
+        row.iter().map(|rgb| rgb[0]).sum::<f32>() / row.len() as f32
+    };
+    // The same cosine samples measure the solid angle the leaves occupy.
+    let holes = sample(0, 0., false);
+    let cover = 1. - holes;
+    assert!(cover > 0.1);
+    assert_eq!(sample(-64, 0., false), holes, "a leaf must keep its holes");
+    assert_eq!(sample(0, 1., true), 0., "opaque sheet passed sunlight");
+    let passed = sample(-64, 1., true) / cover;
+    assert!((0.22..0.28).contains(&passed), "leaf transmission {passed}");
+    let sky = (sample(-64, 1., false) - holes) / cover;
+    assert!((0.22..0.28).contains(&sky), "sky through the leaf {sky}");
+    // Half the incident energy is already reflected by this grey leaf.
+    let limited = sample(-127, 3., true) / cover;
+    assert!((0.47..0.53).contains(&limited), "leaf energy {limited}");
+
+    // The same cutout, now entirely transparent and fourteen metres over
+    // the receiver. Every UV points at the hole at (0, 0). A distance
+    // threshold must not turn that hole into a dark leaf.
+    for face in records.as_chunks_mut::<5>().0 {
+        face[2..].fill(pack_uv(0., 0.));
+    }
+    queue.write_buffer(&paint.faces, offset_bytes, bytemuck::cast_slice(&records));
+    tlas[0].as_mut().unwrap().transform = [64., 0., 0., 48., 0., 1., 0., 13., 0., 0., 64., 0.];
+    tlas[1].as_mut().unwrap().transform[3] = 140.;
+    let mut cmd = device.create_command_encoder(&Default::default());
+    cmd.build_acceleration_structures([], [&tlas]);
+    queue.submit([cmd.finish()]);
+    combined.forget();
+    let open = run(
+        &mut combined,
+        0.001,
+        View {
+            direct: [0.; 3],
+            diffuse: [std::f32::consts::PI; 3],
+            reach: 96.,
+            ..base_view
+        },
+    );
+    let sky = open.iter().sum::<f32>() / open.len() as f32;
+    assert!(
+        sky > 0.98,
+        "distant holes in the crown returned {sky} of the sky"
     );
 }
 
@@ -1677,7 +1787,12 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
             ..Default::default()
         }));
     };
-    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    // The low four bits leave the sky open on a ground receiver.
+    let white = Color {
+        a: 2047. / 2048.,
+        ..Color::WHITE
+    };
+    clear_tex(&mut cmd, &albedo, white);
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     drop(cmd.begin_render_pass(&RenderPassDescriptor {
         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
@@ -1732,7 +1847,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
     let run_frames = |bounce: &mut Bounce,
                       direct: f32,
                       diffuse: f32,
-                      seam: bool,
+                      actor_depth: Option<f32>,
                       skies: Option<[&Buffer; 2]>|
      -> Vec<f32> {
         let mut last = Vec::new();
@@ -1740,8 +1855,12 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
             let mut cmd = device.create_command_encoder(&Default::default());
             let colour = output.create_view(&Default::default());
             let guide = bounce.filter().unwrap().geometry();
-            let tag_raw = half::f16::from_bits(1024 + 2047).to_f64();
-            let tag = if seam { -tag_raw } else { tag_raw };
+            let tag = if actor_depth.is_some() {
+                -half::f16::from_bits(1024 + 2047).to_f64()
+            } else {
+                // Ground slot 11, unit direct light, full diffuse share.
+                half::f16::from_bits(1024 + 10 * 2048 + 18 * 64 + 63).to_f64()
+            };
             clear_tex(&mut cmd, &colour, Color::BLACK);
             clear_tex(
                 &mut cmd,
@@ -1753,9 +1872,9 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
                     a: tag,
                 },
             );
-            if seam {
-                // Cover all 4 MSAA samples with depth 0.8 (> 0.5 floor) and red 0.5: seam.a = 1.0
-                // so direct_light replaces background with seam.rgb and finish/sun_finish skip it.
+            if let Some(z) = actor_depth {
+                // The four coverage samples carry a distinct raster colour. A depth
+                // discontinuity can bring it in front of the ray-lit centre.
                 clear_tex(
                     &mut cmd,
                     &cov_c,
@@ -1770,7 +1889,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
                     depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                         view: &cov_z,
                         depth_ops: Some(Operations {
-                            load: LoadOp::Clear(0.8),
+                            load: LoadOp::Clear(z),
                             store: StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -1851,7 +1970,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
 
     // 1. Pure sky ambient (no direct sun): contact shade directly under the shelf stays dark,
     // while open floor stays bright on both even (y=8, hp.y=4) and odd (y=10, hp.y=5) half-res rows.
-    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false, None);
+    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, None, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1865,7 +1984,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
     // 2. Direct sun only: hard solid edge at x = 0.0 (pixel 15 lit vs 17 dark; pixel 16 straddles 0)
     // stays sharp across both even and odd rows.
     half_bounce.forget();
-    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false, None);
+    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., None, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1883,7 +2002,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         &mut half_bounce,
         std::f32::consts::PI,
         std::f32::consts::PI,
-        true,
+        Some(0.8),
         None,
     );
     let mid = 8 * W as usize;
@@ -1891,6 +2010,23 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         (seam[mid + 8] - 0.5).abs() < 0.02,
         "full MSAA seam must keep exact seam colour (0.5) without double-lighting, got {:.4}",
         seam[mid + 8]
+    );
+
+    // A fold in cloth can put all the samples a millimetre or two ahead
+    // of the centre at three metres. The same cloth still fills the pixel.
+    half_bounce.forget();
+    let fold = run_frames(
+        &mut half_bounce,
+        std::f32::consts::PI,
+        0.,
+        Some(0.5002),
+        None,
+    );
+    assert!(
+        fold[mid + 15] > 0.98 && fold[mid + 17] < 0.02,
+        "a cloth fold replaced traced sun and shade with coverage colour: {} {}",
+        fold[mid + 15],
+        fold[mid + 17]
     );
 
     // The CPU estimate stays fixed. A change in the measured sky alone
@@ -1912,7 +2048,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         &mut half_bounce,
         0.,
         std::f32::consts::PI,
-        false,
+        None,
         Some([&bright, &dark]),
     );
     let open = cut[mid + 8];
@@ -2017,6 +2153,7 @@ fn check_rail(fresh: Option<u32>) {
     };
     let bg_tag = half::f16::from_bits(1024 + 2047).to_f32();
     let rail_tag = half::f16::from_bits(2048 + 2047).to_f32();
+    let gap_tag = half::f16::from_bits(1024 + 10 * 2048 + 63).to_f32();
     // The unfiltered guide holds XYZ instead of octahedral XY and previous depth.
     let [rail_z, bg_z] = if fresh.is_some() {
         [0., 0.]
@@ -2033,6 +2170,14 @@ fn check_rail(fresh: Option<u32>) {
             if i32(xy.y) == 5 {{
                 // Odd-row 1-px rail: owner 2, opposite normal (0,-1,0 -> oct (0,-1)), near z=0.5.
                 return Out(vec4f(0., -1., {rail_z:?}, {rail_tag:?}), 0.5);
+            }}
+            // A pixel of ground in a gap between blades. The blades already
+            // have their light and request no samples of the diffuse field.
+            if all(vec2i(xy.xy) == vec2i(1,11)) {{
+                return Out(vec4f(0., 1., {bg_z:?}, {gap_tag:?}), 0.05);
+            }}
+            if xy.x < 8. && xy.y >= 8. {{
+                return Out(vec4f(0.), 0.1);
             }}
             // Far bright background: owner 1, up normal (0,1,0 -> oct (0,1)), far z=0.05.
             return Out(vec4f(0., 1., {bg_z:?}, {bg_tag:?}), 0.05);
@@ -2086,7 +2231,11 @@ fn check_rail(fresh: Option<u32>) {
         }));
     };
     let colour = output.create_view(&Default::default());
-    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    let white = Color {
+        a: 2047. / 2048.,
+        ..Color::WHITE
+    };
+    clear_tex(&mut cmd, &albedo, white);
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     clear_tex(&mut cmd, &colour, Color::BLACK);
     {
@@ -2217,6 +2366,11 @@ fn check_rail(fresh: Option<u32>) {
     };
     let bg = red_at(8, 4);
     let rail = red_at(8, 5);
+    let gap = red_at(1, 11);
+    assert!(
+        (gap - 4.).abs() < 0.02,
+        "ground in a gap lost its sky: {gap}, {fresh:?}"
+    );
     if fresh.is_some() {
         let last = red_at(W as usize - 1, H as usize - 1);
         assert!(

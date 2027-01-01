@@ -52,17 +52,32 @@ fn write_record(face:u32, ids:vec3u) {
             let factor=select(saturate((p.y-low.w)/max(high.w-low.w,0.01)),
                 unpack4x8unorm(packed[a+9]).z,coats[coat+3].y>0.);
             colour=mix(low.rgb,high.rgb,factor);
+            // Pigment instead of texture coordinates. The inner bark is
+            // the same colour on a ray hit as it is from the eye.
+            if coats[coat+3].w>0. {
+                colour=vec3f(triple(a+6).xy,unpack4x8unorm(packed[a+9]).z);
+            }
             let skin=coats[coat+4];
+            // The hit record carries a colour per face. Use the mean
+            // opening of its corners for the wood down a narrow slot.
+            var opening=1.;
+            if (kind&256u)!=0u && coats[coat+3].y>0. && (skin.x>=0. || coats[coat+3].w>0.) {
+                opening=(unpack4x8unorm(packed[a+9]).w+
+                    unpack4x8unorm(packed[at.y+9]).w+unpack4x8unorm(packed[at.z+9]).w)/3.;
+            }
             if textured && skin.x>=0. {
                 var scale=vec2f(1.);
                 if (kind&1024u)!=0u {
                     page=1u+u32(skin.x);
+                    // Positive values identify bark. A negative value on a
+                    // cutout stores transmission relative to reflectance.
+                    tiled=-coats[coat+2].y;
                 } else if (pick.material&1u)!=0u {
                     // Metres around and along, and what crowd_bark needs beside them.
                     page=u32(skin.x);
                     colour=low.rgb;
                     tiled=1.;
-                    materials[dst+5]=paint(high.rgb,u32(skin.y));
+                    materials[dst+5]=paint(high.rgb*opening,u32(skin.y));
                     materials[dst+6]=pack2x16float(1./max(skin.zw,vec2f(0.001)));
                     materials[dst+7]=pack2x16float(vec2f(p.y,triple(at.y).y));
                     // How tall the copy is over its shape, where its instance does not say so.
@@ -81,6 +96,7 @@ fn write_record(face:u32, ids:vec3u) {
                 materials[dst+3]=uv(at.y,scale);
                 materials[dst+4]=uv(at.z,scale);
             }
+            colour*=opening;
         }
         default: {}
     }

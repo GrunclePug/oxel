@@ -6,7 +6,7 @@ use oxel_ground_render::crowd::{Coat, Copy, Joint, Level, Woods};
 use oxel_plants::{
     forest::{Break, Drawn, Edge, Hinge, Root},
     math::{DQuat, DVec3, Draw, PI},
-    shape::{Detail, Part, Plate, Stand, fibre, is_foot, plate, root, sawn, splinters},
+    shape::{Detail, Part, Plate, Stand, fibre, is_foot, plate, root, splinters},
     species::Species,
     woods::Place,
 };
@@ -298,7 +298,6 @@ fn string(
 /// Which ends of stems look alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum End {
-    Sawn,
     /// The shape of its species, whether it was dead, whether it has the bark of the foot, and
     /// one of [`LOOKS`].
     Torn(&'static str, bool, bool, usize),
@@ -313,7 +312,6 @@ impl End {
             whole(corners, indices, until)
         };
         let levels = match self {
-            Self::Sawn => vec![level(vec![sawn(1.)], f32::INFINITY)],
             // Of a stem a metre thick: 0.02 is half a centimetre on one of a foot.
             Self::Torn(_, dead, foot, look) => {
                 let of = |detail| splinters(kind, dead, foot, look as u32, detail);
@@ -340,8 +338,10 @@ pub fn ends(
     mut shape: impl FnMut(End) -> usize,
     out: &mut (Vec<Copy>, Vec<Joint>),
 ) {
-    let hinges = piece.links.iter().any(|l| l.hinge.is_some());
-    if piece.ends == [Edge::Grown; 2] && !hinges {
+    // A saw hinge already has both faces. The full-width discs and
+    // bark strips of a natural tear would cover its slot as it folds.
+    let hinges = piece.links.iter().any(|l| l.hinge.is_some_and(|h| !h.sawn));
+    if !piece.ends.contains(&Edge::Torn) && !hinges {
         return;
     }
     let own = class.tree();
@@ -397,8 +397,8 @@ pub fn ends(
         let (middle, thick) = drawn(second, link.span[i]);
         let (at, turn) = (link.put(middle), link.turn * [over, DQuat::IDENTITY][i]);
         match edge {
-            Edge::Grown => {}
-            Edge::Sawn => add(out, shape(End::Sawn), at, turn, [thick; 2]),
+            Edge::Grown | Edge::Sawn => {}
+            Edge::Torn if !piece.end_cuts[i].is_empty() => {}
             Edge::Torn => {
                 let long = piece.breaks[i].map_or(thick, |b: Break| {
                     // They open as the last fibres let go.
@@ -418,7 +418,10 @@ pub fn ends(
     }
     let folds = piece.links.windows(2).enumerate();
     let folds = folds.flat_map(|(i, w)| {
-        let folds = w[1].hinge.map(|hinge| (i, w, hinge));
+        let folds = w[1]
+            .hinge
+            .filter(|hinge| !hinge.sawn)
+            .map(|hinge| (i, w, hinge));
         folds
             .into_iter()
             .flat_map(|f| leaders(f.1[1].span[0]).map(move |second| (f, second)))

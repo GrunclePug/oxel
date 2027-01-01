@@ -98,9 +98,14 @@ across the bike. Solve for w on the measured shear curve.
 The two side forces F and G give M(y′ + vr) = F + G. They also give
 yaw moment aF − bG and roll moment −h(F + G). Include trail, drive,
 wheel spin and the drag of a sliding boot. Solve for the tyre forces
-in a steady turn. A change in rear force G changes the speed across
-the patch at (1/M + b²/J) G for yaw inertia J. With little stiffness
-most of the rear slide will persist. Aim the front along that drift.
+in a steady turn. A rear impulse j changes y by j/M and r by −bj/J
+for yaw inertia J. The part free to roll also changes p by −hj/I.
+At each end compare the side force left under the current load to
+the full grip at the mean load. The lesser fraction is how much of
+the contact line both tyres can hold. A boot can support part of
+the rest. For a free fraction f, rear drift changes by
+(1/M + b²/J + f h²/I) j. Multiply this mobility by rear side stiffness
+to get the drift decay rate. Aim the fork along the remaining slide.
 
 When the rear spins, ask what change of yaw rate the front alone
 can give. An impulse there changing r by Δr also changes rear drift
@@ -176,6 +181,19 @@ Try a constant steering rate in each half of that flight. The final
 bank, roll rate, yaw rate and both sideways patch speeds depend
 linearly on these two rates to first order. Minimize those five
 errors and the two efforts, then ask the hands for the first rate.
+
+A dip between crests takes away the front force for an instant.
+For weight W, steady rear drive satisfies X ≤ μ(W − Nf) and
+(a + b) Nf = bW − hX. Estimate drive D as the greater of the expected pull
+in this gear and the force at the current axle torque, plus
+Iᵣ max(0, ω − v/R)/(R τ). The extra term is the angular momentum
+stored above rolling speed released in one bar movement τ.
+With u = max(0, b − μh), even maximum traction at the rear
+leaves Wu/(a + u) in steady pitch. Count as extra
+support only the part of (bW − hD)/(a + b) left after
+reserving |Yf|/μf for the steady side force in the bend.
+Aim for the larger of the two estimates, never more than the
+load just felt. Allow for lift and any grip taken by braking.
 
 On landing, both tyre loads can rise faster than the rider feels them.
 In steady pitch the front load would be (bN − hX)/(a + b), with drive X
