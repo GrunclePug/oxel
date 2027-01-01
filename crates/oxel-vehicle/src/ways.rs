@@ -94,6 +94,10 @@ params! {
         /// They take the next gear by how fast the machine goes, or this many times as fast
         /// while the rear wheel spins.
         pub spins: f64 = 1.3, "shifts up at a spin of" [1.0..=10., "", 0.1];
+        /// Share of the grip of the rear wheel that they let a slower crank take.
+        pub drags: f64 = 0.5, "lets the clutch drag up to" [0.1..=2., unit::PERCENT, 0.05];
+        /// They keep the gear while the machine pitches faster than this.
+        pub shakes: f64 = 0.6, "keeps the gear from a pitch of" [0.1..=10., "rad/s", 0.1];
         /// The right foot holds what the engine gives beyond the pull that leaves so much of its
         /// load on the front wheel.
         pub light: f64 = 0.12, "keeps on the front wheel" [0.0..=0.5, unit::PERCENT, 0.01];
@@ -173,6 +177,8 @@ params! {
         pub bends: f64 = 0.19, "weight ahead as the trunk folds" [0.05..=0.4, "m/rad", 0.01];
         /// How much they rise as their hips go ahead over the tank.
         pub clears: f64 = 0.6, "rises over the tank" [0.0..=2., "", 0.05];
+        /// How far back they hang from a nose that drops in the air.
+        pub drops: f64 = 0.6, "hangs back from a drop" [0.0..=2., "m/rad", 0.05];
         /// How far ahead they are while they heave it out of a hole.
         pub heaves: f64 = 0.24, "ahead to heave" [0.0..=0.5, unit::CENTIMETRE, 0.01];
     }
@@ -304,12 +310,19 @@ params! {
         pub bump: f64 = 0.03, "rises for a bump of" [0.01..=0.3, unit::CENTIMETRE, 0.005];
         /// How long they stay up after the rear wheel has passed.
         pub stays: f64 = 0.25, "stays up for" [0.0..=2., "s", 0.05];
+        /// They are on their legs as well where the lower wheel comes down from so high.
+        pub drop: f64 = 0.08, "rises for a drop of" [0.0..=0.5, unit::CENTIMETRE, 0.01];
         /// How high they rise off the seat.
         pub high: f64 = 0.26, "rises by" [0.0..=0.4, unit::CENTIMETRE, 0.01];
         /// How far forward they are once the front wheel is over it.
         pub fore: f64 = 0.1, "forward" [0.0..=0.3, unit::CENTIMETRE, 0.01];
         /// How far they move back before it.
         pub aft: f64 = 0.08, "back before it" [0.0..=0.4, unit::CENTIMETRE, 0.01];
+        /// A rear wheel climbs by itself at speed, and throws the tail up. They stay back until
+        /// it is over: not at all at the first of these speeds, and fully at the second, m/s.
+        pub climbs: [f64; 2] = [3., 7.];
+        /// How far back.
+        pub hangs: f64 = 0.2, "hangs back at speed" [0.0..=0.5, unit::CENTIMETRE, 0.01];
     }
 }
 params! {

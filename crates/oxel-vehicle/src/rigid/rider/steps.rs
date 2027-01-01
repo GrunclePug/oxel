@@ -274,14 +274,26 @@ impl Vehicle {
                 }
             }
             steps.pushes += dt;
-            // Both push until one leg is stretched. That boot goes once the other one has taken
-            // the load off it.
-            for k in 0..2 {
-                if let (Some(at), Some(_)) = (steps.plants[k], steps.plants[1 - k]) {
-                    let (ahead, reaches) = stretch(k, at);
-                    if (ahead > how.backs[1] || !reaches) && bore[k] < how.light {
-                        steps.lift(k, self.position);
-                    }
+            // Both push. One that its leg does not reach goes, and otherwise the one that is
+            // farther behind the push, in time for the other leg to last until it stands again.
+            // Where a push does not get it to move, it goes to where that leg has more of a way.
+            if let [Some(left), Some(right)] = steps.plants {
+                let speed = self.velocity[0].hypot(self.velocity[2]);
+                let stands = [stretch(0, left), stretch(1, right)];
+                let farthest = usize::from(stands[1].0 > stands[0].0);
+                let last = (0..2).find(|&k| !stands[k].1).unwrap_or(farthest);
+                let other = 1 - last;
+                let next = add([left, right][other], scale(level, speed * how.swings));
+                let gains = |goal| stands[last].0 - stretch(last, goal).0 > 0.5 * r.sole;
+                let stuck =
+                    speed < how.back && steps.pushes > how.builds && goals[last].is_some_and(gains);
+                let goes = if stands[last].1 {
+                    (stuck || !stretch(other, next).1) && bore[last] < bore[other]
+                } else {
+                    bore[last] < how.light.max(bore[other])
+                };
+                if goes {
+                    steps.lift(last, self.position);
                 }
             }
         }

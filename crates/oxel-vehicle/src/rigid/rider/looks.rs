@@ -9,33 +9,55 @@ pub(in crate::rigid) struct Ahead {
     /// The way to the nearest rough place in front of that wheel and to the last one, m. They
     /// are behind it once negative.
     rough: Option<[f64; 2]>,
+    /// The same to where both wheels were last in the air.
+    lands: Option<f64>,
+}
+
+/// What they do about a rough place.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Sees {
+    /// How far they rise from the saddle, and how far forward they go at a walk, m.
+    pub rise: f64,
+    pub fore: f64,
+    /// Where they are along the machine at speed, m, and how much of that it is, 0 to 1.
+    pub back: f64,
+    pub fast: f64,
 }
 
 impl Ahead {
     pub(in crate::rigid) fn valid(&self) -> bool {
-        self.seen.is_finite() && self.rough.iter().flatten().all(|x| x.is_finite())
+        self.seen.is_finite()
+            && self
+                .rough
+                .iter()
+                .flatten()
+                .chain(&self.lands)
+                .all(|x| x.is_finite())
     }
 }
 
 impl Vehicle {
-    /// How far they rise from the saddle, and how far forward, m.
-    pub(super) fn looks(&mut self, ground: &impl Road, dt: f64) -> [f64; 2] {
+    /// Look at the next stretch, and get ready for what is there.
+    pub(super) fn looks(&mut self, ground: &impl Road, dt: f64) -> Sees {
         let Some(rider) = &self.build.rider else {
-            return [0.; 2];
+            return Sees::default();
         };
         let how = &rider.ways.ledge;
         let Some(mut look) = self.stance.as_deref().map(|s| s.ahead) else {
-            return [0.; 2];
+            return Sees::default();
         };
         let (front, rear) = (&self.wheels[0], &self.wheels[1]);
         let base = front.mount.at[2] - rear.mount.at[2];
         let speed = dot(self.velocity, self.forward());
         look.seen = (look.seen - speed * dt).max(0.);
-        if let Some(place) = &mut look.rough {
-            *place = place.map(|z| z - speed * dt);
-            if place[1] < -base - how.stays * speed.max(1.) {
-                look.rough = None;
-            }
+        let passed = -base - how.stays * speed.max(1.);
+        look.rough = look
+            .rough
+            .map(|place| place.map(|z| z - speed * dt))
+            .filter(|place| place[1] >= passed);
+        look.lands = look.lands.map(|z| z - speed * dt).filter(|&z| z >= passed);
+        if front.clear(ground).min(rear.clear(ground)) > how.drop {
+            look.lands = Some(0.);
         }
         if speed < how.from {
             look = Ahead::default();
@@ -57,19 +79,33 @@ impl Vehicle {
         let feet = self.feet();
         let s = self.stance.as_deref_mut().expect("somebody rides");
         s.ahead = look;
+        let pegs = 1. - feet[0].max(feet[1]);
         let Some([first, last]) = look.rough else {
-            return [0.; 2];
+            return Sees {
+                rise: look.lands.map_or(0., |_| pegs * how.high),
+                ..Sees::default()
+            };
         };
         // Back over the rear wheel until the front one is up, and then forward to let the rear
         // one come after it.
-        let pegs = 1. - feet[0].max(feet[1]);
         let over = ((last + 0.5 * base) / (0.5 * base)).clamp(-1., 1.);
         let fore = if first > 0. || over > 0. {
             -how.aft * over
         } else {
             -how.fore * over
         };
-        [pegs * how.high, pegs * fore]
+        let [walks, climbs] = how.climbs;
+        Sees {
+            rise: pegs * how.high,
+            fore: pegs * fore,
+            back: -how.hangs,
+            // Once the rear wheel is over they come back to the middle.
+            fast: if look.lands.is_some() {
+                0.
+            } else {
+                pegs * ((speed - walks) / (climbs - walks).max(0.01)).clamp(0., 1.)
+            },
+        }
     }
 
     /// Whether something stands out of the ground there, or the ground makes a step.

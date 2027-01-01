@@ -67,6 +67,8 @@ pub(super) struct Around {
     /// How fast the driven wheels would turn if they rolled, rad/s, where somebody shifts by
     /// that.
     pub goes: Option<f64>,
+    /// See [`Feel::keeps`].
+    pub keeps: bool,
 }
 impl PartialEq for Power {
     fn eq(&self, o: &Self) -> bool {
@@ -194,6 +196,7 @@ impl Power {
                 asks: asks * around.unhurried,
                 bears: around.bears,
                 goes: around.goes.unwrap_or(f64::INFINITY),
+                keeps: around.keeps,
             },
             !self.drowned() && !input.engine_off,
             self.low,

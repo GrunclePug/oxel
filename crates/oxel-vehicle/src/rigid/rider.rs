@@ -86,6 +86,13 @@ fn under_grip(v: &Vehicle) -> f64 {
     let w = &v.wheels[1];
     if w.material == 0 { 1. } else { 0.6 }
 }
+impl Wheel {
+    /// How high its tyre would hang over the ground if nothing pressed it in, m.
+    fn clear(&self, ground: &impl Road) -> f64 {
+        let [x, y, z] = self.position;
+        y - self.mount.tyre.radius - ground.height(x, z)
+    }
+}
 /// Slope of an angle, up to nearly upright.
 fn steep(angle: f64) -> f64 {
     angle.clamp(-1.5, 1.5).tan()
@@ -302,8 +309,19 @@ impl Vehicle {
                 ..hands
             };
         }
-        // The wrist turns the grip as far as the player asks, whatever the machine does.
         let ways = &rider.ways;
+        let ahead = dot(self.velocity, self.forward());
+        // To go back they stop first. Boots that push while it still rolls on get left behind.
+        let input = if input.throttle < 0. && ahead > ways.feet.back {
+            Controls {
+                throttle: 0.,
+                brake: true,
+                ..input
+            }
+        } else {
+            input
+        };
+        // The wrist turns the grip as far as the player asks, whatever the machine does.
         let wrist = ways.hand.wrist * dt;
         let asked = input.throttle.max(0.) - self.feels.gas;
         self.feels.gas += asked.clamp(-wrist, wrist);
@@ -316,7 +334,6 @@ impl Vehicle {
         let sees = self.looks(ground, dt);
         self.walks(rider, input, ground, dt);
         // Nobody lets it roll back down a slope: they hold it until they are asked to go.
-        let ahead = dot(self.velocity, self.forward());
         let still = input.throttle.abs() <= ways.feet.means;
         let brake = input.brake
             || self.stance.as_deref_mut().is_some_and(|s| {
@@ -333,6 +350,7 @@ impl Vehicle {
             },
             angle,
             posture,
+            bears: self.lets_in(rider),
             covers: self.covers(rider, ground),
             lever,
             ..hands
@@ -344,6 +362,24 @@ impl Vehicle {
     pub(super) fn rolls(&self, rider: &Rider) -> f64 {
         let radius = self.wheels[1].mount.tyre.radius;
         rider.ways.hand.spins * dot(self.velocity, self.forward()).max(0.) / radius
+    }
+
+    /// Nobody changes gear as the machine is thrown about, on a ramp or in the air.
+    pub(super) fn shaken(&self, rider: &Rider) -> bool {
+        let pitches = dot(self.angular_velocity, rotate(self.orientation, X)).abs();
+        pitches > rider.ways.hand.shakes || !self.wheels[1].grounded
+    }
+
+    /// N m on the rear wheel up to which the clutch bites. They let it in gently where that
+    /// wheel has to turn a crank that is slower, or it would drag along. What the engine gives
+    /// goes through whole.
+    fn lets_in(&self, rider: &Rider) -> f64 {
+        let rear = &self.wheels[1];
+        let drive = &self.power.drive;
+        if drive.crank >= rear.omega * drive.ratio(&self.build.gears, false) {
+            return f64::INFINITY;
+        }
+        rider.ways.hand.drags * self.holds_behind() * rear.normal_load * rear.mount.tyre.radius
     }
 
     /// The throttle stays where the player has it. They know the pull that lifts the front wheel
@@ -362,12 +398,8 @@ impl Vehicle {
         let middle = sub(self.center_of_mass(), foot);
         let (along, high) = (dot(middle, ahead), dot(middle, up).max(0.1));
         let mass = self.mass();
-        let clear = |w: &Wheel| {
-            let [x, y, z] = w.position;
-            y - w.mount.tyre.radius - ground.height(x, z)
-        };
         let base = front.mount.at[2] - rear.mount.at[2];
-        let nose = (clear(front) - clear(rear)) / base;
+        let nose = (front.clear(ground) - rear.clear(ground)) / base;
         let rises = -dot(self.angular_velocity, unit_or(cross(up, ahead), X));
         // And bring it back down as fast as they can press.
         let turns = self.build.body.inertia[0] + mass * dot(middle, middle);
@@ -394,11 +426,8 @@ impl Vehicle {
         );
         let (along, high) = (-dot(middle, ahead), dot(middle, up).max(0.1));
         let mass = self.mass();
-        let clear = |w: &Wheel| {
-            let [x, y, z] = w.position;
-            y - w.mount.tyre.radius - ground.height(x, z)
-        };
-        let tail = (clear(rear) - clear(front)) / (front.mount.at[2] - rear.mount.at[2]);
+        let tail =
+            (rear.clear(ground) - front.clear(ground)) / (front.mount.at[2] - rear.mount.at[2]);
         let rises = dot(self.angular_velocity, unit_or(cross(up, ahead), X));
         let turns = self.build.body.inertia[0] + mass * dot(middle, middle);
         let sinks = turns * how.lowers * (how.lowers * tail.max(0.) + 2. * rises);
@@ -640,7 +669,7 @@ impl Vehicle {
 
     /// Where the weight of the rider goes from the middle of the saddle, in frame axes: over
     /// the bars as it pulls or climbs, back as it brakes, and into the bend.
-    fn places_weight(&self, rider: &Rider, [rise, fore]: [f64; 2], falling: f64) -> Vec3 {
+    fn places_weight(&self, rider: &Rider, sees: looks::Sees, falling: f64) -> Vec3 {
         let Some(s) = self.stance.as_deref() else {
             return [0.; 3];
         };
@@ -698,10 +727,18 @@ impl Vehicle {
         } else {
             0.
         };
-        let ahead = if lifts { trunk.over } else { ahead - back } + fore;
+        let ahead = if lifts { trunk.over } else { ahead - back } + sees.fore;
+        let ahead = ahead + (sees.back - ahead) * sees.fast;
+        // They hang back from a nose that drops with the rear wheel in the air, so that their
+        // arms have a way to go once the front one lands.
+        let ahead = if rear.grounded {
+            ahead
+        } else {
+            ahead.min(trunk.drops * self.forward()[1].clamp(-1., 1.).asin())
+        };
         let ahead = ahead.clamp(-trunk.behind, trunk.over);
         // The tank is in the way of the hips.
-        let rise = rise.max(trunk.clears * (ahead - trunk.folds));
+        let rise = sees.rise.max(trunk.clears * (ahead - trunk.folds));
         // To heave it out of a hole they get off the saddle and over the bars.
         let (rise, ahead) = self.gets_up(rider).unwrap_or((rise, ahead));
         [trunk.hips * s.shift + trunk.high * across, rise, ahead]

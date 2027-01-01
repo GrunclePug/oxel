@@ -173,6 +173,8 @@ pub struct Feel {
     /// How fast the vehicle itself goes, in rad/s of its wheels. Somebody who feels their wheel
     /// spin stays in the gear.
     pub goes: f64,
+    /// Their hands are busy holding on, and the gear stays where it is.
+    pub keeps: bool,
 }
 /// Only a throttle: the driver gets what they ask for, and lets the clutch bite as it will.
 impl From<f64> for Feel {
@@ -182,6 +184,7 @@ impl From<f64> for Feel {
             asks: gas,
             bears: f64::INFINITY,
             goes: f64::INFINITY,
+            keeps: false,
         }
     }
 }
@@ -419,6 +422,7 @@ impl Drive {
             Lever::Reverse => -1,
             // Out of neutral it takes the gear that fits at once.
             Lever::Drive if was < 1 => (1..last).find(|&g| turns(g) < up).unwrap_or(last),
+            Lever::Drive if feel.keeps => was,
             // If the turbine is already below lock speed under load,
             // choose a usable ratio now even during a previous upshift.
             Lever::Drive
@@ -680,6 +684,7 @@ mod tests {
                 asks: 0.55,
                 bears: f64::INFINITY,
                 goes: f64::INFINITY,
+                keeps: false,
             };
             for _ in 0..hz {
                 drive.step(

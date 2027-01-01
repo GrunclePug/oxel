@@ -36,7 +36,8 @@ angular momentum with the machine until the wheels take load again.
 The throttle is the player's alone. The wrist turns it as far as the key or
 the trigger asks, at five full turns a second, whatever the wheels, the bars
 or the ground do. The clutch of the automatic box bites by the speed of the
-crank and nothing else. So first gear lifts the front wheel on a road and
+crank. Only where the rear wheel has to speed up a slower crank, after a shift at speed,
+does the left hand let it in gently, so that the tyre does not drag. So first gear lifts the front wheel on a road and
 digs on loose ground, and the rider answers that with their weight and the
 bars. Once the nose is up although they are over the bars, the right foot
 presses the rear brake against the engine. At a start in which the rear wheel
@@ -83,13 +84,16 @@ friction work limits how much loose material it can push ahead.
 
 The rider sees rough ground about a second ahead and
 [rises on the pegs](https://itd.idaho.gov/wp-content/uploads/2025/03/motorcycle_manual.pdf#page=62)
-until both wheels are over it. Knees and elbows are springs with limits: up
+until both wheels are over it. At a walk they move ahead to help the rear wheel up. Faster
+than that it climbs by itself and throws the tail up, so they stay back until it is over, and
+keep the gear they are in. In the air they hang back as far as the nose drops. So their arms
+have a way to go when the front wheel lands first. Knees and elbows are springs with limits: up
 to 3200 N in both legs, 500 N to pull themselves down, 1300 N along the
 machine. What they cannot hold goes into the motion of the body, until the
 legs are straight or the arms are stretched. A jerk there of more than
 1.3 m/s takes the bars out of their hands. Nothing else throws them, except
 a slide on the side of the machine.
-To back up they stay in the saddle with a part of their weight on their
+To back up they first stop on both brakes. They stay in the saddle with a part of their weight on their
 boots. One boot stands and its leg pushes the machine back, while the other
 goes to its next foothold. The machine rocks over to that, and the first boot
 comes off the ground once nothing presses on it. In a hole that a wheel has dug

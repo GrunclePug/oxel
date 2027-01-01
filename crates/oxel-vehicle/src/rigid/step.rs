@@ -459,6 +459,7 @@ impl Vehicle {
             idle_release: build.aids.idle_release,
             unhurried: controls.help.shifts(controls.keys, &build.aids),
             goes: build.rider.as_ref().map(|r| self.rolls(r)),
+            keeps: build.rider.as_ref().is_some_and(|r| self.shaken(r)),
         };
         self.power.step(hands.controls, around, h);
         self.substep::<W>(h, hands, build, ground)

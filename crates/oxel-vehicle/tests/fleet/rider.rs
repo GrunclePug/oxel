@@ -86,7 +86,7 @@ fn the_throttle_is_the_players_alone() {
                 }
                 bike.step(dt, go(asks, steer), &mut road);
                 // Whoever lies there lets go of the grip. Falls have their own tests.
-                if bike.fallen || bike.chassis_grounded {
+                if bike.fallen || bike.chassis_grounded || bike.lean()[0].abs() > 1.1 {
                     break;
                 }
                 let now = bike.telemetry();
@@ -249,6 +249,73 @@ fn backing_up_takes_a_long_push_from_a_boot_that_stands() {
                 "{hz} Hz, walk {k}: {} m with each step",
                 stroke / f64::from(steps)
             );
+        }
+    }
+}
+
+/// A ramp that ends in the air, and the ground behind it.
+struct Ramp {
+    material: u32,
+    from: f64,
+    long: f64,
+    high: f64,
+}
+impl Ground for Ramp {
+    fn sample(&self, _: f64, z: f64) -> Surface {
+        let along = z - self.from;
+        let up = (0. ..self.long).contains(&along);
+        let steep = if up { self.high / self.long } else { 0. };
+        Surface {
+            height: steep * along,
+            normal: unit_or([0., 1., -steep], Y),
+            material: self.material,
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Ramp {}
+
+/// The rider keeps the gear and their weight back while the rear wheel climbs, and nobody goes
+/// over the front or loses the bars.
+#[test]
+fn small_jumps_land_on_the_wheels() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut dice = Dice(5);
+        for k in 0..36 {
+            let high = dice.within(0.3, 0.8);
+            let mut ramp = Ramp {
+                material: [0, 1, 2][k % 3],
+                from: 12.,
+                long: high / dice.within(15., 20.).to_radians().tan(),
+                high,
+            };
+            let speed = dice.within(6., 13.);
+            let mut bike = rolling(&ramp, speed);
+            let gas = dice.within(0.1, 0.5);
+            let mut gears = Vec::new();
+            let mut lowest = 0_f64;
+            for i in 0..5 * hz {
+                bike.step(dt, go(gas, 0.), &mut ramp);
+                let climbs = (0. ..ramp.long).contains(&(bike.wheels[1].position[2] - ramp.from));
+                if climbs {
+                    gears.push(bike.power.drive.gear);
+                }
+                lowest = lowest.min(bike.forward()[1].asin());
+                let what = || {
+                    let kmh = speed * 3.6;
+                    format!("{hz} Hz, jump {k}, step {i}: {high:.2} m at {kmh:.0} km/h")
+                };
+                assert!(!bike.fallen && !bike.chassis_grounded, "{}", what());
+                assert!(
+                    !bike.stance.as_deref().unwrap().torn(),
+                    "{} tears the bars from their hands",
+                    what()
+                );
+            }
+            gears.dedup();
+            assert_eq!(gears.len(), 1, "{hz} Hz, jump {k}: gears {gears:?}");
+            assert!(lowest > -0.8, "{hz} Hz, jump {k}: nose at {lowest} rad");
         }
     }
 }
