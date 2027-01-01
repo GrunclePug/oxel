@@ -50,6 +50,12 @@ impl Ride {
         (v.feels.gas / r.effort).min(1.) * r.ways.trunk.expects * ratio
     }
 
+    /// Sustained drive in this gear, in m/s². Use the open fraction
+    /// here. The higher effort estimate above also braces for a jolt.
+    pub(super) fn pull(v: &Vehicle, r: &Rider) -> f64 {
+        Self::expect(v, r) * v.feels.gas.max(r.effort)
+    }
+
     /// With both brakes pressed the largest deceleration is at
     /// the intersection of two torque limits and two grip limits.
     /// Nf L/M = gb + hx, Nr L/M = ga − hx. The sum of the two
@@ -148,7 +154,9 @@ impl Ride {
             let leaves = ease(v.feels.gas / r.effort);
             (0., trunk.settles + (fall - trunk.settles) * leaves)
         };
-        let balance = -trunk.high * (e + self.road.slope + settles * (self.rate - rocks));
+        // And until a boot finds the ground they throw their weight to its side.
+        let goes = trunk.goes * v.goes_over(r);
+        let balance = trunk.high * (goes - e - self.road.slope - settles * (self.rate - rocks));
         // In a slow turn, keep the upper body over the contact line.
         // The arm to the shoulders is the height of the seat plus
         // that of the trunk above it. The spring takes 2/ω to follow

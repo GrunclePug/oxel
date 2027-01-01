@@ -23,6 +23,7 @@ impl Vehicle {
 }
 
 pub(super) struct Fork {
+    along: Vec3,
     pub course: f64,
     /// Sideways travel of the patch opposite a change of course, m/rad.
     pub trail: f64,
@@ -39,9 +40,18 @@ impl Fork {
         let w = &v.wheels[0];
         let axis = w.mount.kingpin;
         let axle = w.local_axle();
-        let world = rotate(v.orientation, axle);
-        let left = unit_or(cross(Y, v.forward()), X);
-        let course = (-dot(world, cross(left, Y))).atan2(dot(world, left));
+        // Measure the course along the grade. On a descent the
+        // horizontal projection alone gives −atan(sin α tan φ)
+        // with straight bars, pitch α and lean φ. The suspension
+        // can also pitch the frame relative to the ground.
+        let side = unit_or(cross(Y, v.forward()), X);
+        let heading = v.wheels[..2]
+            .iter()
+            .find(|w| w.grounded)
+            .map_or(v.forward(), |w| unit_or(cross(side, w.normal), v.forward()));
+        let left = inverse(v.orientation, side);
+        let way = inverse(v.orientation, heading);
+        let course = (-dot(axle, way)).atan2(dot(axle, left));
         let hub = sub(w.local_position(), w.mount.pivot);
         let arm = cross(axis, hub);
         let inertia = 0.5 * w.inertia() + w.mass() * dot(arm, arm);
@@ -63,15 +73,15 @@ impl Fork {
         let hub_pull = w.tractive_force - tread;
         let plough = cross(sub(hub, at), scale(along, hub_pull));
         let load = dot(axis, sub(add(cross(at, push), plough), gyro));
-        // Course is a turn about the vertical. Project both the axle
-        // offset and the travel of the round tyre onto that plane.
+        // Project the axle offset and the travel of the crown
+        // onto that same plane.
         let up = axis[1].max(0.1);
-        let axis_up = dot(axis, inverse(v.orientation, Y)).max(0.1);
-        let forward = inverse(v.orientation, cross(left, Y));
-        let offset = dot(arm, inverse(v.orientation, left));
-        let trail = (-w.mount.tyre.core * dot(axis, forward) - offset) / axis_up;
+        let axis_up = dot(axis, cross(way, left)).max(0.1);
+        let offset = dot(arm, left);
+        let trail = (-w.mount.tyre.core * dot(axis, way) - offset) / axis_up;
         let twist = trail * tread - arm[0] / up * hub_pull;
         Self {
+            along: heading,
             course,
             trail,
             couple: trail * w.normal_load + radius * hub_pull,
@@ -90,7 +100,7 @@ impl Fork {
         let steering = v.build.steering;
         let (left, forward) = course.sin_cos();
         let side = unit_or(cross(Y, v.forward()), X);
-        let way = add(scale(side, left), scale(cross(side, Y), forward));
+        let way = add(scale(side, left), scale(self.along, forward));
         let [x, y, z] = inverse(v.orientation, way);
         let [_, up, back] = w.mount.kingpin;
         let angle = x.atan2(z * up - y * back);
@@ -169,5 +179,30 @@ fn trail_and_stopping_travel_together_exhaust_the_angle() {
     for gap in [-0.5, -0.05, 0., 0.04, 0.3] {
         let u = arriving(gap, 0.03, 170.);
         assert!((0.03 * u + u * u.abs() / 340. - gap).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn straight_bars_are_straight_on_a_descent_too() {
+    let mut bike = Vehicle::new(crate::fleet::motorcycle());
+    let rider = bike.build.rider.unwrap();
+    for pitch in [-0.24, 0., 0.21] {
+        for roll in [-0.5, 0., 0.5] {
+            bike.orientation = compose(turn(X, pitch), turn(Z, roll));
+            bike.sync_wheels();
+            bike.wheels[0].grounded = true;
+            bike.wheels[0].normal = rotate(turn(X, pitch), Y);
+            for angle in [0., -0.14, 0.19] {
+                bike.wheels[0].steer = angle;
+                let fork = Fork::at(&bike);
+                let target = fork.turn(&bike, &rider, fork.course, 1. / 240.);
+                assert!((target - angle).abs() < 1e-12);
+                if angle == 0. {
+                    assert!(fork.course.abs() < 1e-12);
+                } else {
+                    assert!(fork.course * angle > 0.);
+                }
+            }
+        }
     }
 }

@@ -119,9 +119,15 @@ be able to follow that change of course.
 The grip can disappear before a planned lean changes. With a leg in
 reach, move the plan with critical damping over one fall time. Ask
 the boot for the share of the lean the tyres cannot hold.
-The hands aim for the turn that the supported part allows. Correcting
-a yaw error Δr at the front in time T takes another JΔr/(aT) of side
-force, so allow the leg for its roll moment too.
+The hands aim for the turn that the supported part allows. Measure the
+fork's course along the grade and across it. Projecting the axle onto
+the horizontal adds a false turn of −atan(sin α tan φ) with straight
+bars on a grade α at bank φ. With pitch α uphill, the bearing changes
+at r + p tan α. Turn the lateral axis through (r + p tan α)T
+and project the ground normal onto it. Leave grip for the steeper
+cross-slope if the bike will turn downhill. Correcting a yaw error Δr
+at the front in time T takes another JΔr/(aT) of side force, so allow
+the leg for its roll moment too.
 
 Under hard braking, a radian of steering changes front side force by
 roughly k v + X, with side stiffness k and signed pull X. As the wheel
@@ -148,9 +154,12 @@ hub to the mass centre and W the weight normal to the ground. With
 shaft torque t and rear pull X the rising moment is D = t + uX − Wz.
 Its slope per radian is S = Xz + Wu. With pitch inertia J including
 Mz² and pitch rate q, the same growing part is D + q√(JS).
-The rider folds low over the tank first. Only with the right boot
-on its peg, the rear tyre on the ground and the front rising in the
-air can they press the rear pedal. Allow for every centimetre the
+The rider folds low over the tank first. If the drive in this gear
+can unload the front even then, bring the roll rate down in time T.
+Keep the inside boot carrying a slow right turn while it can still
+help and the front is down. Only with the right boot on its peg,
+the rear tyre on the ground and the front rising in the air can they
+press the rear pedal. Allow for every centimetre the
 hips can still move forward and the change in drive as the clutch
 locks. Solve for just enough pedal torque to return to the boundary,
 up to what the brake can give. Release as soon as the nose drops.

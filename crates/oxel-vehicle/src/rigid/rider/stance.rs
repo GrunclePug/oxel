@@ -344,15 +344,21 @@ impl Stance {
             } else {
                 1.
             };
-        } else if self.side * ahead < -over || (self.side * ahead < 0. && self.stands_on_other()) {
+        } else if self.side * ahead < -over
+            // On the boot that came down to catch it they stay, if the other one is far as well.
+            || (self.side * ahead < 0.
+                && self.stands_on_other()
+                && far(self, self.side) > how.farthest)
+        {
             self.side = -self.side;
         }
-        // A boot that bears does reach the ground, however far they lean to it.
+        // From a boot that bears they push off to the other one only if that one is in reach.
+        let [here, there] = [self.side, -self.side].map(|side| far(self, side));
         let bears = self.loaded[usize::from(self.side < 0.)] > 0.;
         if near > 0.
             && !self.stand.down
-            && !bears
-            && far(self, self.side) > how.farthest.max(far(self, -self.side) + how.level)
+            && here > how.farthest.max(there + how.level)
+            && (!bears || there <= how.farthest)
         {
             self.side = -self.side;
         }
@@ -659,6 +665,21 @@ impl Vehicle {
             stance.shift = stance.across(&r, stance.side) * stance.side;
         }
         self.stance = Some(stance);
+    }
+
+    /// The side to which they still have to go over at a stop, until the foot bears on which they
+    /// mean to stand, and how far, -1 to 1.
+    pub(super) fn goes_over(&self, r: &Rider) -> f64 {
+        let Some(s) = self.stance.as_deref() else {
+            return 0.;
+        };
+        let speed = dot(self.velocity, self.forward()).abs();
+        let stays = (1. - speed / r.ways.feet.stays).max(0.);
+        let bears = s.loaded[usize::from(s.side < 0.)] > 0.;
+        if s.stand.down || s.steps.walks() || bears || self.feels.gas > 0. {
+            return 0.;
+        }
+        stays * s.side * (1. - s.side * (self.tips() - s.level) / r.tips).clamp(0., 1.)
     }
 
     /// From the foot peg to the ground, with no second decision in the artist's rig.
