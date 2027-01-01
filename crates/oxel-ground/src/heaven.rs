@@ -176,11 +176,14 @@ impl Domain {
     }
     /// What falls now, from a sky or as [`Self::set_weather`] says.
     pub fn falling(&self) -> Falling {
-        let roofs = if self.has_pickup() {
+        self.falling_on(if self.has_pickup() {
             self.pose().roofs()
         } else {
             [None; 2]
-        };
+        })
+    }
+    /// The same for somebody who knows what is over them, or only asks how much falls.
+    pub(crate) fn falling_on(&self, roofs: [Option<Roof>; 2]) -> Falling {
         if let Some(sky) = self.outlook() {
             return falls(&sky, self.graph().now(), roofs);
         }

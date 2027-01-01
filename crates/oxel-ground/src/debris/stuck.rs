@@ -1,9 +1,9 @@
 //! What flies past a body or was stopped by it, for those that wear a coat.
-use super::{Debris, haze::due};
+use super::{Debris, Grain, haze::due};
 use crate::Location;
 use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
-use oxel_systems::math::{Vec3, sub};
+use oxel_systems::math::{Vec3, norm, sub};
 
 /// What floats around a body is looked at this often, s.
 const LOOKS: f64 = 0.5;
@@ -37,6 +37,54 @@ pub(crate) struct Floating {
     pub seconds: f64,
     /// Soils, water and snow.
     pub kg: [f64; 6],
+}
+
+/// A box around all grains of a cloud, as its origin counts, and how fast the fastest goes. A
+/// grain that is stopped leaves it as it is, so it may be too large, but never too small.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Around {
+    low: Vec3,
+    high: Vec3,
+    fastest: f64,
+}
+impl Around {
+    fn of(grains: &[Grain]) -> Self {
+        let mut all = Self {
+            low: [f64::INFINITY; 3],
+            high: [f64::NEG_INFINITY; 3],
+            fastest: 0.,
+        };
+        for g in grains {
+            for k in 0..3 {
+                all.low[k] = all.low[k].min(g.position[k]);
+                all.high[k] = all.high[k].max(g.position[k]);
+            }
+            all.fastest = all.fastest.max(norm(g.velocity));
+        }
+        all
+    }
+    #[cfg(test)]
+    fn holds(&self, grains: &[Grain]) -> bool {
+        grains
+            .iter()
+            .all(|g| self.off(g.position) == 0. && norm(g.velocity) <= self.fastest)
+    }
+    /// How far a place is from all of them at least.
+    fn off(&self, place: Vec3) -> f64 {
+        norm(std::array::from_fn(|k| {
+            (self.low[k] - place[k])
+                .max(place[k] - self.high[k])
+                .max(0.)
+        }))
+    }
+}
+/// How much farther than it goes one in flight may touch something, m.
+const PASSES: f64 = 0.05;
+
+#[cfg(test)]
+thread_local! {
+    /// How many grains somebody has looked at for a coat.
+    pub(crate) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Debris {
@@ -122,6 +170,18 @@ impl Debris {
         let mut excess_spray = Vec::new();
         for cloud in &mut self.clouds {
             let middle = place.relative_to(cloud.origin);
+            let around = *cloud
+                .around
+                .get_or_insert_with(|| Around::of(&cloud.grains));
+            #[cfg(test)]
+            assert!(around.holds(&cloud.grains), "a grain left its box");
+            // As far as they can come towards each other, and a hair for the rounding.
+            let meets = (around.fastest + norm(body_vel) + spin_speed) * dt + PASSES + 1e-6;
+            if around.off(middle) > wide_reach + meets {
+                continue;
+            }
+            #[cfg(test)]
+            LOOKED.with(|n| n.set(n.get() + cloud.grains.len()));
             let mut kept = 0;
             for i in 0..cloud.grains.len() {
                 if !cloud.tags[i].spent {
@@ -142,7 +202,7 @@ impl Debris {
                         let cx = d[0] - t * v[0];
                         let cy = d[1] - t * v[1];
                         let cz = d[2] - t * v[2];
-                        (cx * cx + cy * cy + cz * cz, spin_speed * dt + 0.05)
+                        (cx * cx + cy * cy + cz * cz, spin_speed * dt + PASSES)
                     } else {
                         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], 0.)
                     };

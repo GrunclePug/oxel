@@ -30,7 +30,7 @@ mod haze;
 mod roost;
 mod sight;
 mod snow;
-mod stuck;
+pub(crate) mod stuck;
 #[cfg(test)]
 mod tests;
 mod water;
@@ -196,6 +196,9 @@ struct Cloud {
     grains: Vec<Grain>,
     tags: Vec<Tag>,
     meta: Vec<ParcelMeta>,
+    /// Where they are, once somebody has asked. None again when one comes or goes on.
+    #[serde(skip)]
+    around: Option<stuck::Around>,
 }
 /// The part of a population still above the surface its centre has reached.
 /// Its mass is booked. What is left to see keeps falling and is hidden by
@@ -1157,6 +1160,7 @@ impl Debris {
     #[cfg(test)]
     pub(crate) fn advance_clouds_ballistic(&mut self, dt: f64) {
         for c in &mut self.clouds {
+            c.around = None;
             for (g, t) in c.grains.iter_mut().zip(&mut c.tags) {
                 for k in 0..3 {
                     g.position[k] += g.velocity[k] * dt;
@@ -1278,6 +1282,7 @@ impl Debris {
             let offset = anchor.relative_to(c.origin);
             g.position = add(g.position, offset);
             tag.free = Vacuum::new(g.position, g.velocity);
+            c.around = None;
             c.grains.push(g);
             c.tags.push(tag);
             c.meta.push(meta);
@@ -1287,6 +1292,7 @@ impl Debris {
                 grains: vec![g],
                 tags: vec![tag],
                 meta: vec![meta],
+                around: None,
             });
         }
     }
@@ -1329,6 +1335,7 @@ impl Debris {
                         continue;
                     }
                     if norm(sub(c.grains[k].position, probe.position)) <= merge_r {
+                        c.around = None;
                         let s = merge_grain(
                             &mut c.grains[k],
                             c.meta[k].scatter_mps,
@@ -1816,6 +1823,7 @@ impl Cloud {
                     flight: None,
                 }),
         );
+        self.around = None;
         collide_all(&mut self.grains[..old]);
         // Pieces still in the air afterwards touch nothing but the truck and
         // can go side by side. The others change the ground one by one.
