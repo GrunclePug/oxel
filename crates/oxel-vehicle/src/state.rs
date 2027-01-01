@@ -2,7 +2,7 @@
 //! tyres. Coat loads on the chassis and wheels are solver state.
 use crate::{
     Vehicle, fleet,
-    rigid::{CoatLoad, Mould, Parking},
+    rigid::{CoatLoad, Mould, Parking, Stance, Tenth},
 };
 use oxel_systems::state::{self, invalid};
 use serde::{Deserialize, Deserializer};
@@ -12,7 +12,9 @@ use std::{
 };
 
 const VERSION: u16 = 9;
-const WITH_RIDER: u16 = 10;
+const TENTH: u16 = 10;
+const ELEVENTH: u16 = 11;
+const WITH_RIDER: u16 = 12;
 
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| fleet::all().map(|b| b.name).into());
 
@@ -88,9 +90,19 @@ pub fn encode(v: &Vehicle, parked: &Parking) -> io::Result<Vec<u8>> {
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<(Vehicle, Parking)> {
-    let (mut v, parked, mounted): (Vehicle, Parking, _) =
+    let (mut v, parked, mounted): (Vehicle, Parking, Option<Box<Stance>>) =
         if let Ok((v, p)) = state::decode(*b"RIGS", VERSION, bytes) {
             (v, p, None)
+        } else if let Ok((v, p, old)) = state::decode::<(_, _, Tenth)>(*b"RIGS", TENTH, bytes) {
+            (v, p, Some(Box::new(old.into())))
+        } else if let Ok((v, p, mut s)) =
+            state::decode::<(_, _, Box<Stance>)>(*b"RIGS", ELEVENTH, bytes)
+        {
+            if !s.old_readings_valid() {
+                return Err(invalid("bad rider or side stand state"));
+            }
+            s.take_readings_again();
+            (v, p, Some(s))
         } else {
             let (v, p, s) = state::decode(*b"RIGS", WITH_RIDER, bytes)?;
             (v, p, Some(s))
@@ -240,6 +252,32 @@ mod tests {
             assert_eq!(v.position, w.position);
             assert_eq!(v.orientation, w.orientation);
         }
+        Ok(())
+    }
+
+    /// Riders were saved in another layout up to version 10.
+    #[test]
+    fn a_rider_of_an_older_save_rides_on() -> io::Result<()> {
+        let gas = crate::Controls {
+            throttle: 0.4,
+            ..Default::default()
+        };
+        let mut v = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &Roadside);
+        v.stance.as_mut().unwrap().person.height = 1.65;
+        for _ in 0..120 {
+            v.step(1. / 60., gas, &mut Roadside);
+        }
+        let stance = v.stance.as_deref().unwrap();
+        let old = (&v, Parking::default(), Tenth::from(stance));
+        let (mut w, _) = decode(&state::encode(*b"RIGS", TENTH, &old)?)?;
+        let now = w.stance.as_deref().unwrap();
+        assert_eq!((now.person, now.feet), (stance.person, stance.feet));
+        assert_eq!(w.stand_shoe(), v.stand_shoe());
+        assert_eq!((w.position, w.velocity), (v.position, v.velocity));
+        for _ in 0..180 {
+            w.step(1. / 60., gas, &mut Roadside);
+        }
+        assert!(!w.fallen && w.speed() > v.speed(), "{} m/s", w.speed());
         Ok(())
     }
 

@@ -354,7 +354,14 @@ impl Roster {
             && let Actor::Feet(who) = &self.entries[id].actor
             && who.lies()
         {
-            return Ok(who.at());
+            let at = who.at();
+            // They still ask for the saddle when they press the key that gets them out.
+            if matches!(input.action, Some(crate::Action::Rescue)) {
+                self.gets_up(seat, world);
+                self.rescue(seat, world);
+                return Ok(self.location(id, world).at);
+            }
+            return Ok(at);
         }
         // A client keeps requesting the new craft until the host has
         // transferred the seat. Keep the two feet on the bike while braking
@@ -381,6 +388,7 @@ impl Roster {
             None => self.spawn(world, seat, kind)?,
         };
         if previous != Some(id) {
+            let mut off = None;
             let from_skiff = previous.is_some_and(|i| self.entries[i].tag.kind == Kind::Skiff);
             if let Some(person) = self.person(seat)
                 && self.entries[person]
@@ -415,12 +423,17 @@ impl Roster {
                 let mut yaw = 0.;
                 let turn = DQuat::from_array(origin.turn);
                 let step = if let Some(side) = stands {
-                    // They stand there with their hands on it.
+                    // They stand there with their hands on it, on the other side where there is
+                    // no room on this one.
                     let way = turn * glam::DVec3::Z;
                     let heading = libm::atan2(way.x, way.z);
+                    let room = self.room_beside(world, id, origin.at, heading, side);
+                    off = room.map(|(side, _)| side);
+                    let side = off.unwrap_or(side);
                     yaw = heading - side * std::f64::consts::FRAC_PI_2;
                     let left = glam::DVec3::Y.cross(way);
-                    left.normalize_or(glam::DVec3::X) * (0.75 * side)
+                    let near = left.normalize_or(glam::DVec3::X) * (0.75 * side);
+                    room.map_or(near, |(_, at)| at.relative_to(origin.at).into())
                 } else if self.entries[was].tag.kind == Kind::Motorcycle {
                     // A bar can be on the ground. Step out horizontally
                     // on that side to get the lower hand under it.
@@ -455,7 +468,7 @@ impl Roster {
                 && self.stands(was).is_some()
             {
                 if kind == Kind::Person {
-                    self.parts(seat, was, id);
+                    self.parts(seat, was, id, off);
                 } else {
                     self.drops(was);
                 }

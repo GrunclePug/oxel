@@ -179,27 +179,36 @@ fn the_motorcycle_rider_walks_a_spinning_rear_out_of_a_rut() {
     }
 }
 
+/// With gas that holds the speed, and with so much that the rear wheel spins. Nobody closes the
+/// throttle for the player, so that bend is wider and leans less.
 #[test]
 fn the_motorcycle_can_hold_a_bend_on_deformable_dirt() {
     for hz in [30, 60, 144] {
         let dt = 1. / f64::from(hz);
-        for speed in [8., 15.] {
-            let mut world = Domain::new_empty(dirt);
-            let mut bike = Drives::motorcycle(speed);
-            bike.input.brake = false;
-            bike.input.throttle = 0.45;
-            for i in 0..3 * hz {
-                if i * 10 >= 3 * hz {
-                    bike.input.steer = 0.75;
+        for (gas, least) in [(0.2, 10.), (0.45, 5.)] {
+            for speed in [8., 15.] {
+                let mut world = Domain::new_empty(dirt);
+                let mut bike = Drives::motorcycle(speed);
+                bike.input.brake = false;
+                bike.input.throttle = gas;
+                let text = format!("{hz} Hz, {speed} m/s, gas {gas}");
+                for i in 0..3 * hz {
+                    if i * 10 >= 3 * hz {
+                        bike.input.steer = 0.75;
+                    }
+                    bike.ride(&mut world, dt);
+                    let bank = bike.v.lean()[0].to_degrees();
+                    assert!(!bike.v.chassis_grounded && !bike.v.fallen, "{text}");
+                    if i > 2 * hz {
+                        assert!((least..25.).contains(&bank), "{text}: {bank}°");
+                    }
                 }
-                bike.ride(&mut world, dt);
-                let bank = bike.v.lean()[0].to_degrees();
-                assert!(!bike.v.chassis_grounded && !bike.v.fallen);
-                if i > 2 * hz {
-                    assert!((10. ..25.).contains(&bank), "{hz} Hz, {speed} m/s, {bank}°");
-                }
+                let (yaw, goes) = (bike.v.yaw(), bike.v.speed());
+                assert!(
+                    yaw > 0.25 && goes > 0.75 * speed,
+                    "{text}: turned by {yaw} rad, {goes} m/s"
+                );
             }
-            assert!(bike.v.yaw() > 0.28 && bike.v.speed() > 0.75 * speed);
         }
     }
 }

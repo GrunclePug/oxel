@@ -23,6 +23,12 @@ struct NatDetail {
 /// The long side of a pixel on the ground. At a flat angle it is many times the short one, and
 /// noise that has no mips of its own twinkles if it is finer than that.
 fn nat_long(g:Ground)->f32 { return max(1e-5,max(length(g.dx),length(g.dy))); }
+/// Anisotropic filtering resolves a scan along the narrower side of its footprint.
+fn nat_sharp(a:f32, b:f32)->f32 { return max(min(a,b),0.125*max(a,b)); }
+/// The same for a pixel of the final picture, for which `nat_scanned` filters.
+fn nat_shown(g:Ground)->f32 {
+    return nat_sharp(length(g.dx)/max(1.,frame.sampling.z),length(g.dy)/max(1.,frame.sampling.w));
+}
 /// Every octave narrower than the mesh spacing and wider than a pixel.
 fn nat_detail(q:vec3f, spacing:f32, pixel:f32, shift:vec3f, tilt:f32)->NatDetail {
     let top=log2(spacing*1.7/CELL);
@@ -373,8 +379,7 @@ fn nat_grain_relief(share:vec4f)->f32 {
 }
 /// Loose soil in its own moving chart.
 fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
-    // Anisotropic filtering resolves a scan along its narrower footprint.
-    let sharp=max(min(length(g.dx),length(g.dy)),0.125*max(length(g.dx),length(g.dy)));
+    let sharp=nat_sharp(length(g.dx),length(g.dy));
     // Real depth and shade fade out by distance, and earlier where a pixel is too wide for them.
     let near=nat_deep(g.range)*(1.-smoothstep(0.006,0.03,sharp))*(1.-smoothstep(0.004,0.03,g.water));
     // Neighbouring materials interlock instead of fading into each other.
@@ -450,10 +455,10 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let top=nat_scan_on(more,axes,q,g.dx,g.dy,f.at);
     var ratio=top.ratio*nat_mineral(more);
     var slope=top.slope;
-    // Beyond a pixel of that width there are only lumps.
-    let grains=sharp<NAT_LUMPS;
+    // Once a pixel of the final picture is wider than that there are only lumps.
+    let grains=1.-smoothstep(NAT_LUMPS,1.25*NAT_LUMPS,nat_shown(g));
     var lumps=slope;
-    if grains { lumps=nat_lumps_on(more,axes,q,f.at); }
+    if grains>0. { lumps=mix(slope,nat_lumps_on(more,axes,q,f.at),grains); }
     var rough=one.rough;
     var height=(top.height-f.mean.x)*f.rise.x;
     var stone=select(0.,1.,more==NAT_GRAVEL);
@@ -467,7 +472,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
         ratio=mix(ratio,other.ratio*nat_mineral(less),shows);
         slope=mix(slope,other.slope,shows);
         var second=other.slope;
-        if grains { second=nat_lumps_on(less,axes,q,f.at); }
+        if grains>0. { second=mix(second,nat_lumps_on(less,axes,q,f.at),grains); }
         lumps=mix(lumps,second,shows);
         rough=mix(rough,two.rough,shows);
         stone=mix(stone,select(0.,1.,less==NAT_GRAVEL),shows);

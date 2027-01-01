@@ -872,6 +872,11 @@ mod tests {
         }
         impl Road for Slope {}
         let kind = &crate::MOTORCYCLE;
+        // The quickest step catches a fall, half a metre from the peg at the most. It starts and
+        // ends gently, so its peak is one and a half times the mean.
+        let build = kind.build();
+        let quick = build.rider.expect("a rider").ways.feet.reaches[1];
+        let most = 1.5 * 0.5 / quick;
         for hz in [30, 60, 144] {
             let dt = 1. / f64::from(hz);
             for grade in [-0.12, 0., 0.12] {
@@ -886,7 +891,10 @@ mod tests {
                     let pose = kind.rig().driver(v, Location::ZERO, kind.sits);
                     [Joint::ToesL, Joint::ToesR].map(|joint| vec(pose.joints[joint as usize].at))
                 };
-                let mut previous = toes(&v);
+                let pegs = toes(&v);
+                let mut previous = pegs;
+                let turn = |v: &Vehicle| DQuat::from_array(v.orientation);
+                let mut turned = turn(&v);
                 for i in 0..4 * hz {
                     v.step(
                         dt,
@@ -898,14 +906,22 @@ mod tests {
                         &mut road,
                     );
                     let now = toes(&v);
-                    for (a, b) in previous.into_iter().zip(now) {
+                    for ((a, b), peg) in previous.into_iter().zip(now).zip(pegs) {
                         let speed = (a - b).length() / dt;
+                        let way = peg.distance(b);
                         assert!(
-                            speed < 3.,
+                            way < 0.5,
+                            "{hz} Hz, grade {grade}, frame {i}: {way} m from the peg"
+                        );
+                        // A boot over the ground also moves as the machine turns above it.
+                        let turns = turned.angle_between(turn(&v)) * b.length() / dt;
+                        assert!(
+                            speed < most + turns,
                             "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
                         );
                     }
                     previous = now;
+                    turned = turn(&v);
                 }
             }
         }
@@ -986,7 +1002,8 @@ mod tests {
         let mut missed = Vec::new();
         let kind = &crate::MOTORCYCLE;
         for height in [1.50, 1.60, 1.76, 1.92, 2.05] {
-            for steer in [0., -0.3, 0.3] {
+            // Turned far enough that they change to the foot of that side.
+            for steer in [0., -0.35, 0.35] {
                 let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &Level);
                 v.stance.as_mut().unwrap().person.height = height;
                 for _ in 0..180 {
@@ -1000,7 +1017,11 @@ mod tests {
                         &mut Level,
                     );
                 }
-                let side = usize::from(steer < 0.);
+                // With straight bars they pick either.
+                let side = usize::from(v.feels.soles[0].is_none());
+                if steer != 0. {
+                    assert_eq!(side, usize::from(steer < 0.), "{height} m, bars {steer}");
+                }
                 let target = vec(v.feels.soles[side].expect("foot on the road"));
                 let seat = kind.rig().seat(&v, kind.sits);
                 let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, Some(&v));
@@ -1008,7 +1029,10 @@ mod tests {
                 let sole = vec(toe.at) - DQuat::from_array(toe.turn) * DVec3::Y * 0.045;
                 let hands = seat.gaps_in(&pose);
                 let gap = sole.distance(target);
-                if gap > 0.015 || hands.iter().any(|&h| h > 0.015) {
+                // Somebody of 1.5 m leans 21° to stand with the bars turned, and holds the far grip
+                // by its end.
+                let reach = if height < 1.6 { 0.025 } else { 0.015 };
+                if gap > 0.015 || hands.iter().any(|&h| h > reach) {
                     missed.push((height, steer, gap, hands));
                 }
             }

@@ -5,6 +5,10 @@
 
 use oxel_ground::systems::params::Move;
 
+const fn gone(path: &'static str) -> Move {
+    (path, "", 1.)
+}
+
 /// Old paths of parameters with the new ones, and how many times the old number stands there
 /// now, the oldest first. `""` in the place of the new one is for what is gone for good, and
 /// the menu says so to whoever loads it. An old path never comes back with another meaning.
@@ -18,6 +22,52 @@ pub const MOVED: &[Move] = &[
     ("boat/hull/centre of mass, ahead", "", 1.),
     ("boat/hull/gyration, pitch", "", 1.),
     ("boat/hull/gyration, roll", "", 1.),
+    // On two wheels the hand controls belong to the player.
+    ("motorcycle/engine/top speed", "", 1.),
+    ("motorcycle/driver aids/brake delay", "", 1.),
+    // The rider feels the available grip through the two tyres now.
+    // The old limit on spin cut the gas. The gearbox has its own
+    // setting for shifting with a spinning wheel.
+    gone("motorcycle/rider/how they ride/throttle and brakes"),
+    gone("motorcycle/rider/calm"),
+    gone("motorcycle/rider/how they ride/bars/counter-steers"),
+    gone("motorcycle/rider/how they ride/bars/counter-steers more when slow"),
+    gone("motorcycle/rider/how they ride/bars/eagerness"),
+    gone("motorcycle/rider/how they ride/bars/fastest roll"),
+    gone("motorcycle/rider/how they ride/bars/foresees the pull"),
+    gone("motorcycle/rider/how they ride/bars/goes over late"),
+    gone("motorcycle/rider/how they ride/bars/leans after a slide"),
+    gone("motorcycle/rider/how they ride/bars/leans against a spin"),
+    gone("motorcycle/rider/how they ride/bars/leans for a slide up to"),
+    gone("motorcycle/rider/how they ride/bars/least hold as it pulls"),
+    gone("motorcycle/rider/how they ride/bars/lets it fall in"),
+    gone("motorcycle/rider/how they ride/bars/points the wheel below"),
+    gone("motorcycle/rider/how they ride/bars/rear wheel leads up to"),
+    gone("motorcycle/rider/how they ride/bars/reserve on loose ground"),
+    gone("motorcycle/rider/how they ride/bars/rolls"),
+    gone("motorcycle/rider/how they ride/bars/rolls faster with speed"),
+    gone("motorcycle/rider/how they ride/bars/slides up to"),
+    gone("motorcycle/rider/how they ride/bars/slow up to"),
+    gone("motorcycle/rider/how they ride/bars/turns farther as it brakes"),
+    gone("motorcycle/rider/how they ride/feet/soft leg on the move"),
+    gone("motorcycle/rider/how they ride/throttle/brings a wheel down"),
+    gone("motorcycle/rider/how they ride/throttle/front brake at first"),
+    gone("motorcycle/rider/how they ride/throttle/front wheel slips up to"),
+    gone("motorcycle/rider/how they ride/throttle/keeps more of it in a bend"),
+    gone("motorcycle/rider/how they ride/throttle/keeps on the front wheel"),
+    gone("motorcycle/rider/how they ride/throttle/presses the rear brake by"),
+    gone("motorcycle/rider/how they ride/throttle/releases the lever"),
+    gone("motorcycle/rider/how they ride/throttle/squeezes the lever"),
+    gone("motorcycle/rider/how they ride/throttle/wrist"),
+    gone("motorcycle/rider/how they ride/trunk/against a roll"),
+    gone("motorcycle/rider/how they ride/trunk/balances at a stand"),
+    gone("motorcycle/rider/how they ride/trunk/into the bend"),
+    gone("motorcycle/rider/how they ride/trunk/leans it under them"),
+    gone("motorcycle/rider/how they ride/trunk/leans uphill"),
+    gone("motorcycle/rider/how they ride/trunk/stays upright"),
+    gone("motorcycle/rider/how they ride/trunk/weight ahead as the trunk folds"),
+    gone("motorcycle/rider/quickness"),
+    gone("motorcycle/rider/steering slip on soil"),
 ];
 
 #[cfg(test)]
@@ -130,6 +180,39 @@ mod tests {
             Some(&Value::Number(1.165e6))
         );
         assert!(!saved.values.contains_key("boat/engine/power"));
+    }
+
+    #[test]
+    fn a_retired_throttle_cut_cannot_change_the_gearbox() {
+        let old = "motorcycle/rider/how they ride/throttle and brakes";
+        let shifts = "motorcycle/rider/how they ride/throttle/shifts up at a spin of";
+        assert_eq!(moved(&format!("{old}/spin off the road"), MOVED), None);
+        assert_eq!(moved(&format!("{old}/spin on loose ground"), MOVED), None);
+        assert_eq!(
+            moved("motorcycle/rider/how they ride/throttle/wrist", MOVED),
+            None
+        );
+        assert_eq!(
+            moved("motorcycle/rider/how they ride/bars/rolls", MOVED),
+            None
+        );
+        assert_eq!(moved(shifts, MOVED), Some((shifts.into(), 1.)));
+    }
+
+    #[test]
+    fn a_riders_old_driving_aids_are_retired_only_on_the_motorcycle() {
+        let mut saved = Configuration::default();
+        for craft in ["motorcycle", "pickup"] {
+            for path in ["engine/top speed", "driver aids/brake delay"] {
+                saved
+                    .values
+                    .insert(format!("{craft}/{path}"), Value::Number(1.));
+            }
+        }
+        let (saved, gone) = saved.moved(MOVED);
+        assert_eq!(gone.len(), 2);
+        assert_eq!(saved.values.len(), 2);
+        assert!(saved.values.keys().all(|p| p.starts_with("pickup/")));
     }
     /// What is saved under it today would move as well.
     #[test]

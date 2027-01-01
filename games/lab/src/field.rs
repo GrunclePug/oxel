@@ -5,7 +5,7 @@ mod store;
 use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
-        bumps::{self, Bumps, Moves},
+        bumps::{Bumps, Moves},
         coats::{TrunkCoat, Wardrobe},
         exhibit::{self, Exhibit},
         poles::{self, Poles},
@@ -40,6 +40,7 @@ use oxel_vehicle::{
     Detail,
     traffic::{Candidate, Traffic},
 };
+use oxel_walker::room;
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
@@ -1014,31 +1015,25 @@ impl Field {
                 })
             };
             // And into no gap between two things, or they lie across both.
-            let clear = |at: &Location| dry(at) && bumps::is_free(&self.world, *at, 0.35);
+            let clear = |at: &Location| dry(at) && room::is_free(&self.world, *at, room::WIDE);
             // Step off beside the bar first, within reach to lead
             // the bike. Keep the usual dry, clear fallback positions.
             if from.key == "motorcycle" && card.is_person() {
                 let left = DQuat::from_array(here.turn) * DVec3::X;
                 let side = stands.unwrap_or(if left.y > 0.5 { -1. } else { 1. });
-                let (s, c) = here.heading().sin_cos();
-                // Where there is no room on that side they get off on the other one.
-                for (side, gap) in [side, -side]
-                    .into_iter()
-                    .flat_map(|side| [0.75, 0.94, 1.17, 1.42].map(|gap| (side, gap)))
+                // Nor among the other crafts.
+                let space = |at: &Location| {
+                    self.report.crafts.iter().all(|c| {
+                        let [x, _, z] = c.at.relative_to(*at);
+                        c.card == *from || x.hypot(z) > 0.6 * (c.card.reach + card.reach)
+                    })
+                };
+                let (heading, wades) = (here.heading(), self.exit.wades);
+                if let Some((side, at)) =
+                    room::beside(&self.world, here.at, heading, side, wades, space)
                 {
-                    let by = gap * side;
-                    let at = here.at.translated([by * c, 0., -by * s]);
-                    let space = self.report.crafts.iter().all(|c| {
-                        if c.card == *from {
-                            return true;
-                        }
-                        let [x, _, z] = c.at.relative_to(at);
-                        x.hypot(z) > 0.6 * (c.card.reach + card.reach)
-                    });
-                    if space && clear(&at) {
-                        holds = stands.map(|_| side);
-                        return self.put(card, at, here.heading() - side * 0.5 * PI);
-                    }
+                    holds = stands.map(|_| side);
+                    return self.put(card, at, heading - side * 0.5 * PI);
                 }
             }
             let sides = [0., PI, 0.5 * PI, -0.5 * PI, 0.25 * PI, 0.75 * PI].map(beside);

@@ -253,33 +253,26 @@ fn build() -> Build {
         // 184 to 190 km/h, as testers found.
         governed: 52.,
         rider: Some(Rider {
-            // From upright to 30 degrees in 0.5 to 1 s (Cossalter 2006).
-            quick: 6.5,
             stops: 0.48,
-            trail: 0.82,
-            pulls: 0.96,
-            calm: 0.9,
-            lifts: 0.25,
-            // Judge launch slip at walking pace. Using twice that speed let
-            // the tread run a metre per second faster than a buried hub.
-            rolls: 1.5,
+            trail: 0.72,
             // Keep pushing until both feet have to come up at a brisk walk.
             pace: 2.,
-            spins: [0.15, 0.6],
-            minds: 1.,
             throws: 15.,
             stands: 2.5,
-            // A leg can catch a slow tip. Keep it clear of a moving slide.
-            dabs: 2.8,
+            // Riders on loose ground put a foot out at up to about 15 km/h.
+            dabs: 4.5,
             foot: place([0.38, 0., -0.1]),
             // Peak force in a catch, about twice the rider's weight.
             leg: 1600.,
             weighs: RIDER,
-            // One boot at a time. The sole's pressure and the ground
-            // still limit this to what that supporting leg can transmit.
-            paddles: 560.,
+            // Of one leg. The sole's pressure and the ground still limit this to what that
+            // supporting leg can transmit.
+            paddles: 450.,
+            stands_up: 4.,
+            sits_down: 8.,
             falls: 1.1,
-            backs: 1.,
+            tips: 0.03,
+            backs: 0.46,
             ..Rider::default()
         }),
     }

@@ -60,10 +60,15 @@ pub(super) struct Around {
     pub idle_release: f64,
     /// The share of the pedal by which the gears change.
     pub unhurried: f64,
-    /// The share of the pedal that a rider lets through, and N m on the wheels up to
-    /// which they let the clutch bite.
+    /// The share of the pedal let through by traction control, and
+    /// N m on the wheels up to which it lets the clutch bite.
     pub eases: f64,
     pub bears: f64,
+    /// On a motorcycle the rider shifts by the speed the rear wheel
+    /// would have if it rolled, rad/s.
+    pub rider_roll: Option<f64>,
+    /// See [`Feel::keeps`].
+    pub keeps: bool,
 }
 impl PartialEq for Power {
     fn eq(&self, o: &Self) -> bool {
@@ -116,13 +121,6 @@ impl Power {
     /// N m of the engine on all driven wheels together.
     pub fn pulls(&self) -> f64 {
         self.pull.torque
-    }
-    /// How many times as fast the crank turns as the wheels or, while they are slow, the
-    /// clutch need.
-    pub(super) fn flares(&self) -> f64 {
-        let ratio = self.gears.ratio(self.drive.gear, self.low).abs();
-        let bites = self.gears.coupling.locks.1.max(self.make.idle);
-        self.drive.crank / (self.turned * ratio).abs().max(bites)
     }
     /// It drew water and stands.
     pub fn drowned(&self) -> bool {
@@ -188,7 +186,12 @@ impl Power {
             s if s < 0. => Lever::Reverse,
             _ => Lever::Neutral,
         };
-        let asks = asked.abs() * (self.governed - wheels.abs()).clamp(0., 1.);
+        // A spinning rear wheel can pass road top speed well below
+        // redline. Only the crank limiter cuts fuel on a motorcycle.
+        let mut asks = asked.abs();
+        if around.rider_roll.is_none() {
+            asks *= (self.governed - wheels.abs()).clamp(0., 1.);
+        }
         self.pull = self.drive.step(
             &self.make,
             &self.gears,
@@ -196,7 +199,19 @@ impl Power {
             Feel {
                 gas: asks * around.eases,
                 asks: asks * around.unhurried,
-                bears: around.bears,
+                bears: if around.rider_roll.is_some() {
+                    f64::INFINITY
+                } else {
+                    around.bears
+                },
+                drags: if around.rider_roll.is_some() {
+                    around.bears
+                } else {
+                    f64::INFINITY
+                },
+                lifts: around.rider_roll.is_none(),
+                goes: around.rider_roll.unwrap_or(f64::INFINITY),
+                keeps: around.keeps,
             },
             !self.drowned() && !input.engine_off,
             self.low,
@@ -215,12 +230,18 @@ impl Power {
         }
     }
     /// The impulse on the shaft at the speed that it leaves the step with.
-    pub(super) fn solve<const W: usize>(&self, c: &mut Constraint<W>, m: &mut Motion<W>, h: f64) {
+    pub(super) fn solve<const W: usize>(
+        &self,
+        c: &mut Constraint<W>,
+        m: &mut Motion<W>,
+        h: f64,
+        drag: f64,
+    ) {
         let free = c.speed(m) - c.impulse * c.k;
-        c.set(
-            m,
-            h * self.pull.torque(free) / (1. - h * self.pull.slope * c.k),
-        );
+        // A linear clutch response can run through the drag limit
+        // when the road spins the rear wheel up within this step.
+        let torque = self.pull.torque(free) / (1. - h * self.pull.slope * c.k);
+        c.set(m, h * torque.max(-drag));
     }
 }
 /// Speeds of the driven wheels on their squeezed tyres, rad/s: where the engine gets no

@@ -1,6 +1,9 @@
 //! The published sprung mass and inertia include a seated rider. Move that
 //! mass within the assembly, or take it away entirely when the saddle is empty.
 //! The fork and this motion share one change of coordinates at fixed momenta.
+//!
+//! Between them and the machine are the saddle, two legs and two arms, which bear only so
+//! much. Up on the pegs their knees let the machine come up under them.
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -8,6 +11,14 @@ pub(in crate::rigid) struct Body {
     pub(in crate::rigid) empty: bool,
     pub(in crate::rigid) displacement: Vec3,
     pub(super) velocity: Vec3,
+    /// How fast the machine moved where they are on it when they last pushed off from it, in
+    /// the axes of the world.
+    was: Option<Vec3>,
+    /// The push of the machine for each kg of theirs that they brace themselves for, in frame
+    /// axes.
+    felt: Vec3,
+    /// It got away from under them faster than their hands could hold.
+    torn: bool,
     #[serde(skip)]
     change: CoatLoad,
     #[serde(skip)]
@@ -30,10 +41,20 @@ impl CoatLoad {
 }
 
 impl Body {
+    /// Somebody who was there, as an older save has them.
+    pub(super) fn at(empty: bool, displacement: Vec3, velocity: Vec3) -> Self {
+        Self {
+            empty,
+            displacement,
+            velocity,
+            ..Self::default()
+        }
+    }
+
     // Seated whole-body centre near the waist. The rider sits just off
     // centre to balance the asymmetric machine. Preserve a positive inertia
     // about the bare frame's own centre even for workshop edits to the mass.
-    fn seated(build: &Build, mass: f64) -> Vec3 {
+    pub(super) fn seated(build: &Build, mass: f64) -> Vec3 {
         let frame = &build.body;
         let at = [-0.012, 0.21, -0.14];
         let inertia = frame.inertia.into_iter().fold(f64::INFINITY, f64::min);
@@ -54,6 +75,7 @@ impl Body {
     }
 
     pub(in crate::rigid) fn rest(&mut self) {
+        self.was = None;
         self.velocity = [0.; 3];
         self.linear = [0.; 3];
         self.angular = [0.; 3];
@@ -98,9 +120,35 @@ impl Vehicle {
         }
     }
 
+    /// The machine moves on from here with them on it.
+    pub(in crate::rigid) fn bear_rider(&mut self) {
+        let Some(r) = &self.build.rider else { return };
+        let mass = self.carries(r);
+        let [_, now] = self.rider_moves(mass);
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.body.was = (!s.body.empty).then_some(now);
+        }
+    }
+
+    /// Where their middle is from the frame, and how fast the machine moves there. In the axes
+    /// of the world.
+    fn rider_moves(&self, mass: f64) -> [Vec3; 2] {
+        let at = self
+            .stance
+            .as_deref()
+            .map_or([0.; 3], |s| s.body.displacement);
+        let at = rotate(self.orientation, add(Body::seated(&self.build, mass), at));
+        [at, add(self.velocity, cross(self.angular_velocity, at))]
+    }
+
     pub(in crate::rigid) fn move_rider(&mut self, target: Vec3, dt: f64) {
         let Some(r) = &self.build.rider else { return };
         let mass = self.carries(r);
+        let trunk = r.ways.trunk;
+        let share = 1. + mass / (self.mass() - mass).max(mass);
+        let [_, now] = self.rider_moves(mass);
+        let way = self.orientation;
+        let up = inverse(way, [0., self.gravity, 0.]);
         let Some(s) = self.stance.as_deref_mut() else {
             return;
         };
@@ -108,18 +156,159 @@ impl Vehicle {
         if body.empty {
             return;
         }
-        // A finite stroke, speed and strength. Only the rider's relative
-        // position is commanded. Neither angle nor rate of the frame is set.
-        let lever = r.ways.trunk.high * mass;
-        let rate = r.ways.trunk.quick / r.rights;
-        let towards = sub(target, body.displacement);
-        let accel = scale(sub(scale(towards, rate), scale(body.velocity, 2.)), rate);
-        let limit = |v: Vec3, most: f64| scale(v, (most / norm(v).max(1e-12)).min(1.));
-        let change = scale(limit(accel, r.trunk / lever), dt);
-        body.velocity = limit(add(body.velocity, change), r.throws / lever);
-        body.displacement = add(body.displacement, scale(body.velocity, dt));
+        // What the machine did to them since then, as long as they went along with it.
+        let shove = match body.was {
+            Some(was) => add(inverse(way, scale(sub(now, was), 1. / dt)), up),
+            None => {
+                body.felt = up;
+                up
+            }
+        };
+        body.felt = add(
+            body.felt,
+            scale(sub(shove, body.felt), (dt / trunk.braces).min(1.)),
+        );
+        // They lean aside from the hips. The knees at the tank take them along with it.
+        let lever = trunk.high * mass;
+        let limit = |x: f64, most: f64| x.clamp(-most, most);
+        let rate = trunk.quick;
+        let aside = rate * (rate * (target[0] - body.displacement[0]) - 2. * body.velocity[0]);
+        body.velocity[0] += limit(aside, r.trunk / lever) * dt;
+        body.velocity[0] = limit(body.velocity[0], r.throws / lever);
+        body.displacement[0] += body.velocity[0] * dt;
+        // Knees and elbows are springs that they set. What they do not hold goes into their own
+        // motion against the machine.
+        // Where they weigh little they stretch their legs slowly, or they would jump off and take
+        // the machine along.
+        let light = (self.gravity / STANDARD_GRAVITY).min(1.).sqrt();
+        let knees = trunk.knees * if target[1] > 0. { light } else { 1. };
+        let springs = [
+            (1, knees, [-trunk.pulls, trunk.legs]),
+            (2, trunk.elbows, [-trunk.arms, trunk.arms]),
+        ];
+        for (k, rate, [least, most]) in springs {
+            let holds = body.felt[k]
+                + rate
+                    * (rate * (target[k] - body.displacement[k])
+                        - 2. * trunk.damped * body.velocity[k]);
+            let holds = holds.clamp(least / mass, most / mass);
+            body.velocity[k] += share * (holds - shove[k]) * dt;
+            body.displacement[k] += body.velocity[k] * dt;
+        }
+        // The saddle is below their hips, and a trunk that folds over the tank brings their
+        // middle down between the two. Their arms are only so long.
+        let [_, down, _] = r.fold(body.displacement[2].max(0.));
+        let ends = [
+            (1, [-down, trunk.tall]),
+            (2, [-trunk.reaches, trunk.reaches]),
+        ];
+        for (k, [low, high]) in ends {
+            let beyond = body.displacement[k] - body.displacement[k].clamp(low, high);
+            if beyond == 0. {
+                continue;
+            }
+            let saddle = k == 1 && beyond < 0.;
+            // Ahead of them is the tank, unless it stands on its nose.
+            let holds = if k == 2 && beyond > 0. {
+                trunk.grips.max(trunk.tank * up[1] / self.gravity)
+            } else {
+                trunk.grips
+            };
+            body.torn |= !saddle && body.velocity[k].abs() > holds;
+            body.displacement[k] -= beyond;
+            body.velocity[k] = 0.;
+        }
         body.weigh(&self.build, mass);
         self.feels.swing = -body.angular[2];
+    }
+}
+
+impl Rider {
+    /// Turning the trunk about the hips advances its weight by Δsin times
+    /// the arm and lowers it by −Δcos times that arm. The hips travel only
+    /// the rest of the way. At the back of the saddle they can sit upright.
+    pub(super) fn fold(&self, along: f64) -> [f64; 3] {
+        let trunk = self.ways.trunk;
+        let start = self.ways.seat.stoops;
+        let end = trunk.tucks.max(start);
+        let sine = (start.sin() + along / trunk.high).clamp(0., end.sin());
+        let angle = sine.asin();
+        let ahead = trunk.high * (sine - start.sin());
+        let down = trunk.high * (start.cos() - angle.cos()).max(0.);
+        [along - ahead, down, angle - start]
+    }
+
+    /// Share a rise of the hips between lifting the rider's weight
+    /// and turning the trunk forward. For a given rise of the weight
+    /// spend at most as much travel folding as lifting.
+    pub(super) fn bending(&self, rise: f64) -> f64 {
+        let trunk = self.ways.trunk;
+        let start = self.ways.seat.stoops;
+        let cosine = start.cos() - rise.max(0.) / trunk.high;
+        let angle = cosine.clamp(0., 1.).acos().min(trunk.tucks);
+        (trunk.high * (angle.sin() - start.sin())).clamp(0., trunk.folds)
+    }
+
+    /// With room over the tank, the hips slide ahead after an ordinary
+    /// bend. Otherwise fold just far enough that the hips clear it. For
+    /// trunk angle θ and tank slope c, the clearance gained by bending
+    /// is h times the fall in cos θ − c sin θ.
+    pub(super) fn pose(&self, rise: f64, along: f64, walking: f64) -> [f64; 3] {
+        let trunk = self.ways.trunk;
+        // Standing up on the boots lets the hips move ahead at
+        // the same time as the shoulders, from the first lift.
+        let folds = trunk.folds + walking * (self.bending(rise) - trunk.folds);
+        if along <= folds {
+            return self.fold(along);
+        }
+        let s = self.ways.seat.stoops;
+        let c = trunk.clears;
+        let air = s.cos() - c * s.sin() - (c * along - rise) / trunk.high;
+        let angle = (air / c.hypot(1.)).clamp(-1., 1.).acos() - c.atan();
+        let ahead = trunk.high * (angle.min(trunk.tucks).sin() - s.sin());
+        let fold = ahead.max(folds).min(along);
+        let [hip, down, bend] = self.fold(fold);
+        [along - fold + hip, down, bend]
+    }
+
+    /// Least rise of the rider's mass centre that still clears the tank.
+    pub(super) fn over_tank(&self, along: f64) -> f64 {
+        let [hip, down, _] = self.fold(along);
+        (self.ways.trunk.clears * hip - down).max(0.)
+    }
+}
+
+impl Vehicle {
+    /// Where the hips of the rider are from the middle of the saddle, in frame axes, and how
+    /// much farther than usual the trunk folds ahead, rad. Weight goes ahead and back with the
+    /// trunk first, and then with the hips.
+    pub fn hips(&self) -> (Vec3, f64) {
+        let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
+            return ([0.; 3], 0.);
+        };
+        let [_, rise, along] = s.body.displacement;
+        let [hip, down, bend] = r.pose(rise, along, self.feels.walks);
+        // Some of that bend already goes into keeping both hands on the
+        // grips and ducking from the wind in the ordinary seated pose.
+        let how = r.ways.seat;
+        let stoop = how.ducks * self.speed().min(how.fast)
+            + how.follows * self.wheels[0].steer.abs()
+            + (1. - s.person.scale()).max(0.) * how.reaches;
+        ([s.shift, rise + down, hip], bend - stoop.min(bend.max(0.)))
+    }
+}
+
+impl Body {
+    /// How hard the machine presses them forward for each kg, m/s². Uphill it does so too.
+    pub(super) fn shoves(&self) -> f64 {
+        self.felt[2]
+    }
+}
+
+impl Stance {
+    /// Something tore their hands from the bars. Whoever moves people takes them off now.
+    pub fn torn(&self) -> bool {
+        self.body.torn
     }
 }
 
