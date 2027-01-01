@@ -19,6 +19,8 @@ pub(super) struct Sees {
     /// How far they rise from the saddle, and how far forward they go at a walk, m.
     pub rise: f64,
     pub fore: f64,
+    /// Extra travel of the knees for a lip, m.
+    pub stroke: f64,
     /// Where they are along the machine at speed, m, and how much of that it is, 0 to 1.
     pub back: f64,
     pub fast: f64,
@@ -104,16 +106,46 @@ impl Vehicle {
             -how.fore * over
         };
         let [walks, climbs] = how.climbs;
+        let fast = if look.lands.is_some() {
+            0.
+        } else {
+            pegs * ((speed - walks) / (climbs - walks).max(0.01)).clamp(0., 1.)
+        };
+        let mut stroke = 0.;
+        // At a drop, ride up with the fork if the rear will still
+        // be on level ground when the front comes off the lip.
+        // If both are already climbing, let the machine come up
+        // under bent knees instead. Start one knee stroke early.
+        let lead = speed / rider.ways.trunk.knees;
+        if fast > 0. && last > -base && last < base + lead {
+            let axle = rotate(self.orientation, front.local_axle());
+            let forward = unit_or(cross(axle, Y), Z);
+            let height = |ahead: f64| {
+                let [x, _, z] = add(front.position, scale(forward, last + ahead));
+                ground.height(x, z)
+            };
+            let step = how.steps;
+            let lip = height(-step);
+            if lip - height(step) > how.drop {
+                let rear = height(-base);
+                let starts = front.mount.spring.stands.max(how.bump);
+                let climb = stance::ease((lip - rear) / starts);
+                let both = stance::ease((rear - height(-2. * base)) / starts);
+                let load = stance::ease(1. - (last - base) / lead);
+                let clear = stance::ease(1. + last / base);
+                let extend = stance::ease(1. + last / step);
+                let high = rider.ways.trunk.tall;
+                let goal = high * extend * (1. - both);
+                stroke = fast * climb * load * clear * (goal - how.high);
+            }
+        }
         Sees {
             rise: pegs * how.high,
+            stroke,
             fore: pegs * fore,
             back: -how.hangs,
             // Once the rear wheel is over they come back to the middle.
-            fast: if look.lands.is_some() {
-                0.
-            } else {
-                pegs * ((speed - walks) / (climbs - walks).max(0.01)).clamp(0., 1.)
-            },
+            fast,
         }
     }
 

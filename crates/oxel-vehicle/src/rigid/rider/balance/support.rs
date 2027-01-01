@@ -128,12 +128,27 @@ impl Ride {
             ahead.min(trunk.drops * nose) + trunk.lands * races.max(0.)
         };
         let ahead = ahead.clamp(-trunk.behind, trunk.over);
-        let rise = sees.rise.max(r.over_tank(ahead));
+        // On the rear tyre alone, an extra push N can lift the nose
+        // by at most N (μh − b). Take the full stroke only with the
+        // same margin as on the light wheel. On loose ground keep
+        // the knees ready to absorb the landing.
+        let arm = (mu * self.high - self.b) / self.b.max(0.1);
+        let spring = ease(arm / trunk.keeps.max(f64::EPSILON));
+        let rise = (sees.rise + spring * sees.stroke).max(r.over_tank(ahead));
         // Exchange roll momentum with the moving trunk. Against a stop
         // lean uphill, while cornering keep the upper body over the pegs.
         let move_by = self.roll * (self.rate - s.rolling) / (own * trunk.high * trunk.quick);
         let stand = 1. - ease(self.speed / r.crawls);
-        let balance = -trunk.high * (e + self.road.slope + self.time() * self.rate);
+        // At rest the trunk has all the time to settle it. Driving off they only go by the fall
+        // ahead, and so they do as they walk it, which has to rock over from boot to boot.
+        let fall = self.time();
+        let (rocks, settles) = if s.steps.walks() {
+            (s.rolling, fall)
+        } else {
+            let leaves = ease(v.feels.gas / r.effort);
+            (0., trunk.settles + (fall - trunk.settles) * leaves)
+        };
+        let balance = -trunk.high * (e + self.road.slope + settles * (self.rate - rocks));
         // In a slow turn, keep the upper body over the contact line.
         // The arm to the shoulders is the height of the seat plus
         // that of the trunk above it. The spring takes 2/ω to follow
@@ -192,7 +207,22 @@ impl Ride {
         // boot to take weight for the very motion the outside boot
         // is producing. Catch the rate in excess of the planned one.
         let grows = grows - t * s.rolling * ease(self.speed / r.crawls);
-        let catch = grows + stand * (balance + swing - grows);
+        let falls = grows + stand * (balance + swing - grows);
+        // Going over to the foot on which they mean to stand pushes off the other boot, until one
+        // of them bears or the machine leans there by itself.
+        let plans = if s.stand.down {
+            1.
+        } else if s.boots() == [0.; 2] {
+            1. - (s.side * balance / r.tips).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let planned = if pole > 0. {
+            t * s.rolling / pole
+        } else {
+            t * s.rolling
+        };
+        let catch = falls - stand * plans * planned;
         // When the hands mainly point the wheel into the bend, the
         // grounded leg takes over the same critically damped return
         // about the moving goal. A release of the gas cannot remove
@@ -273,15 +303,16 @@ impl Ride {
                 0.
             },
             catch,
+            falls,
             // Once the bars can carry a turn, the inside boot and
             // the catch suffice even if the rear tread still spins.
             ready: (self.speed < r.crawls
                 && (v.feels.gas > r.effort || self.rear.slip > r.ways.feet.spins))
-                || (stop > 0. && fall.abs() > r.tips)
                 || (self.speed > r.ways.feet.stays
-                    && v.feels.aims * moment < 0.
-                    && self.speed < r.dabs
-                    && moment.abs() > r.ways.feet.light * arm),
+                    && ((stop > 0. && fall.abs() > r.tips)
+                        || (v.feels.aims * moment < 0.
+                            && self.speed < r.dabs
+                            && moment.abs() > r.ways.feet.light * arm))),
             ..Leg::default()
         }
     }

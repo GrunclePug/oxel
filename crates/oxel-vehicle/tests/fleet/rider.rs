@@ -197,6 +197,41 @@ fn at_a_stand_one_boot_stays_where_it_is() {
     }
 }
 
+/// The boots of somebody of 1.5 m do not reach the ground on both sides. They go over to one,
+/// and do not change back and forth as that sinks in.
+#[test]
+fn a_short_rider_goes_over_to_one_boot_and_stays_there() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut dice = Dice(7);
+        for k in 0..36 {
+            let mut road = Bank::any(&mut dice, 0.02);
+            if road.material == 4 {
+                road.material = 1;
+                road.moisture = 0.;
+            }
+            let mut bike = rolling(&road, 0.);
+            let height = dice.within(1.5, 1.62);
+            bike.stance.as_mut().unwrap().person.height = height;
+            drive(&mut bike, &mut road, dt, 4., brake());
+            let what = format!("{hz} Hz, {k}: {height:.2} m on {}", road.material);
+            let side = bike.lean()[0].signum();
+            let mut changes = 0;
+            let mut last = side;
+            for _ in 0..8 * hz {
+                bike.step(dt, brake(), &mut road);
+                let [lean, _] = bike.lean();
+                assert!(lean.abs() < 0.45, "{what}: {lean} rad");
+                if lean.signum() != last {
+                    last = lean.signum();
+                    changes += 1;
+                }
+            }
+            assert!(changes == 0, "{what}: changes sides {changes} times");
+        }
+    }
+}
+
 /// Backwards they walk it: one boot stands ahead of the hip and pushes, then the other one.
 #[test]
 fn backing_up_takes_a_long_push_from_a_boot_that_stands() {
@@ -331,5 +366,35 @@ fn nobody_goes_over_the_front_or_off_in_a_small_jump() {
             assert!(lowest > -0.9, "{what}: nose at {lowest} rad");
         }
         assert!(falls.is_empty(), "{}", falls.join("\n"));
+    }
+}
+
+/// Watch the run out too. A rear wheel racing on touchdown can turn
+/// a nose-down landing into a fall sideways a second later.
+#[test]
+fn a_rider_lands_a_short_lip_and_keeps_both_hands_on() {
+    for hz in RATES {
+        let mut ramp = Ramp {
+            material: 0,
+            from: 12.,
+            long: 1.37,
+            high: 0.49,
+        };
+        let mut bike = rolling(&ramp, 42. / 3.6);
+        let mut flight = false;
+        for i in 0..5 * hz {
+            bike.step(1. / f64::from(hz), go(0.46, 0.), &mut ramp);
+            flight |= bike.wheels.iter().all(|w| !w.grounded);
+            let nose = bike.forward()[1].asin();
+            assert!(
+                nose > -0.9
+                    && !bike.fallen
+                    && !bike.chassis_grounded
+                    && !bike.stance.as_deref().unwrap().torn(),
+                "{hz} Hz, step {i}, nose {nose}, lean {:?}",
+                bike.lean()
+            );
+        }
+        assert!(flight && bike.wheels.iter().any(|w| w.grounded));
     }
 }

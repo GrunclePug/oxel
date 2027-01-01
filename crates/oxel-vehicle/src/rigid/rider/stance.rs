@@ -278,12 +278,24 @@ impl Stance {
             .max(0.)
             .sqrt();
         // The ground falls away from under the tyres to where the boot stands, and it sinks in.
+        // They count on the same on the other side.
         let out = x + self.clear * self.rest.abs().sin();
-        let deep = self.sunk[usize::from(side < 0.)] + TOUCH + FLEX;
+        let [left, right] = self.sunk;
+        let deep = left.max(right) + TOUCH + FLEX;
         let drop = height + side * out * self.slope.sin() + deep - span - ANKLE[1];
         let lift = drop.min(BALL_AHEAD.hypot(ANKLE[1]) - ANKLE[1]);
         let down = (height - (drop - lift).max(0.)) / height.hypot(width);
         down.clamp(-1., 1.).acos() - width.atan2(height)
+    }
+
+    /// Only the boot on the side to which they did not mean to go bears.
+    fn stands_on_other(&self) -> bool {
+        let [left, right] = self.loaded.map(|load| load > 0.);
+        if self.side > 0. {
+            right && !left
+        } else {
+            left && !right
+        }
     }
 
     /// Pick the foot for a stop or a slow bend, and say how far they lean onto it.
@@ -332,12 +344,15 @@ impl Stance {
             } else {
                 1.
             };
-        } else if self.side * ahead < -over {
+        } else if self.side * ahead < -over || (self.side * ahead < 0. && self.stands_on_other()) {
             self.side = -self.side;
         }
+        // A boot that bears does reach the ground, however far they lean to it.
+        let bears = self.loaded[usize::from(self.side < 0.)] > 0.;
         if near > 0.
             && !self.stand.down
-            && far(self, self.side) > how.farthest.max(far(self, -self.side))
+            && !bears
+            && far(self, self.side) > how.farthest.max(far(self, -self.side) + how.level)
         {
             self.side = -self.side;
         }
@@ -382,18 +397,21 @@ impl Stance {
         speed < how.fast && holds * self.aside > how.slides
     }
 
-    /// Boots come off the pegs and go back there. `tips` is the lean that nothing holds.
+    /// Boots come off the pegs and go back there. `leg.catch` is how far it goes over against
+    /// what they mean to do, and `leg.falls` the lean that nothing holds.
     fn move_feet(&mut self, r: &Rider, bore: [f64; 2], speed: f64, leg: Leg, dt: f64) {
-        let tips = leg.catch;
+        let tips = leg.falls;
         let ready = leg.ready;
         let walks = self.steps.walks();
         let how = &r.ways.feet;
         let slow = self.supports(r, speed) > 0. || self.skids(r, speed);
         for (i, side) in SIDES.into_iter().enumerate() {
             // A foot goes out on the side to which it falls, and nobody lifts one that bears.
-            let catch = slow && side * tips > r.tips;
-            let bears = slow
-                && (bore[i] > how.light || (self.travel[i] > 0. && side * leg.press > how.light));
+            let catch = slow && side * leg.catch > r.tips;
+            // On the way the old boot finishes its push. At a stand the one that bears does all
+            // of it, and the other only comes down to catch a fall.
+            let pushes = speed > how.stays && self.travel[i] > 0. && side * leg.press > how.light;
+            let bears = slow && (bore[i] > how.light || pushes);
             let out =
                 (catch || bears || ready || side == self.side || walks) && (side > 0. || !leg.peg);
             let target = f64::from(u8::from(out));
@@ -476,7 +494,9 @@ impl Landing {
         )
     }
 
-    fn bears(&self, out: f64) -> f64 {
+    /// How much of its strength the leg can give, 0 to 1, with the boot so far out. The last of
+    /// it goes over the height of two rows of lugs.
+    pub(super) fn bears(&self, out: f64) -> f64 {
         ready(out) * ease((self.spare - TOUCH) / FLEX)
     }
 
@@ -930,13 +950,17 @@ impl Vehicle {
             let out = self.feet()[foot];
             let still = speed < how.stays && ready(out) > 0. && bore[foot] > 0.;
             let landing = if out == 0. {
+                let s = self.stance.as_deref_mut().expect("somebody rides");
+                s.steps.raise(foot);
                 None
             } else if walks {
                 self.stride_at(r, foot, ground)
             } else {
                 self.foothold(r, side, ground).map(|at| {
                     let s = self.stance.as_deref_mut().expect("somebody rides");
-                    let at = s.steps.keep(foot, at, still, 0.5 * r.boot + how.gives);
+                    let far = still.then_some(0.5 * r.boot + how.gives);
+                    let share = dt / how.reaches[1];
+                    let at = s.steps.keep(foot, self.position, at, far, share);
                     (self.land(side, at, 0., ground), true)
                 })
             };

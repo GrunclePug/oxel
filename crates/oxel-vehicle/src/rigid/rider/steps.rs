@@ -63,11 +63,41 @@ impl Steps {
             *at = add(*at, way);
         }
     }
-    /// One that stands there keeps its place until the machine has gone on from it.
-    pub(super) fn keep(&mut self, foot: usize, at: Vec3, still: bool, far: f64) -> Vec3 {
-        let kept = self.plants[foot].filter(|&p| still && norm(sub(p, at)) < far);
-        self.plants[foot] = still.then(|| kept.unwrap_or(at));
-        kept.unwrap_or(at)
+    /// One that stands there keeps its place, and comes along once the machine has gone on from
+    /// it by `far`. One that no longer stands goes back to where it belongs, by `share` of the
+    /// way in this step.
+    pub(super) fn keep(
+        &mut self,
+        foot: usize,
+        frame: Vec3,
+        at: Vec3,
+        far: Option<f64>,
+        share: f64,
+    ) -> Vec3 {
+        if far.is_none()
+            && let Some(stood) = self.plants[foot].take()
+        {
+            (self.left[foot], self.swings[foot]) = (Some(sub(stood, frame)), 0.);
+        }
+        self.swings[foot] = (self.swings[foot] + share).min(1.);
+        let now = match self.left[foot] {
+            Some(left) if self.swings[foot] < 1. => {
+                let from = add(frame, left);
+                add(from, scale(sub(at, from), ease(self.swings[foot])))
+            }
+            _ => at,
+        };
+        let Some(far) = far else {
+            return now;
+        };
+        let off = sub(self.plants[foot].unwrap_or(now), at);
+        let stood = add(at, scale(off, far / norm(off).max(far)));
+        self.plants[foot] = Some(stood);
+        stood
+    }
+    /// It is back on its peg.
+    pub(super) fn raise(&mut self, foot: usize) {
+        (self.plants[foot], self.left[foot]) = (None, None);
     }
     /// How far the push has built up, 0 to 1.
     pub(super) fn builds(&self, how: &crate::ways::Feet) -> f64 {
@@ -193,15 +223,17 @@ impl Vehicle {
         .min(r.lift * self.build.body.mass * self.gravity)
         .max(press.abs());
         let ([_, up, along], _) = self.hips();
+        // They bend over the bars with all of the trunk, even where their legs are too short to
+        // lift the hips off the saddle. As far as those rise they also go ahead over the tank.
+        let [hip, down, _] = r.fold(trunk.heaves);
+        let bent = trunk.heaves - hip;
         let pose = |height: f64| {
-            let fold = r.bending(0.5 * height).min(trunk.heaves);
-            let [_, down, _] = r.fold(fold);
             let ahead = if trunk.clears > 0. {
                 height / trunk.clears
             } else {
                 trunk.heaves
             };
-            (height - down, (fold + ahead).min(trunk.heaves))
+            (height - down, (bent + ahead).min(trunk.heaves))
         };
         let fits = |height: f64| {
             let (rise, fore) = pose(height);
@@ -249,25 +281,32 @@ impl Vehicle {
             (ahead, land.spare > 0.)
         };
         let goals = [0, 1].map(|k| self.foothold(r, SIDES[k], ground));
+        let ahead = dot(self.velocity, level);
         // Where it tips to a boot that can hardly press any more as they heave, that one comes
         // down anew beside the hip.
         for (k, side) in SIDES.into_iter().enumerate() {
-            let tired = steps.plants[k].is_some_and(|at| {
-                let land = self.land(side, at, 0., ground);
-                land.spare < 2.5 * oxel_systems::person::boot::LUG
-            });
+            let tired =
+                steps.plants[k].is_some_and(|at| self.land(side, at, 0., ground).bears(1.) < 1.);
             if steps.heaves() && tired && side * tips > r.tips {
                 steps.lift(k, self.position);
             }
         }
         for k in 0..2 {
             if steps.plants[k].is_none() {
-                let takes = if steps.heaves() { how.sets } else { how.swings };
+                // On the way back it has time, unless it comes from its peg and the push waits for
+                // it, or the other leg will not last until this boot comes down.
+                let left = scale(level, ahead * how.swings * (1. - steps.swings[k]));
+                let lasts = steps.plants[1 - k].is_some_and(|at| stretch(1 - k, sub(at, left)).1);
+                let hurries = steps.heaves() || steps.left[k].is_none() || !lasts;
+                let takes = if hurries { how.sets } else { how.swings };
                 steps.swings[k] = (steps.swings[k] + dt / takes).min(1.);
                 // It comes down at once where the machine falls to that side.
                 let falls = SIDES[k] * tips > r.tips && steps.swings[k] * takes > how.reaches[1];
                 if falls {
                     steps.plants[k] = goals[k];
+                    if steps.plants[k].is_some() && !steps.heaves() {
+                        steps.lead = SIDES[k];
+                    }
                 }
             }
         }

@@ -92,8 +92,10 @@ pub(super) struct Hands {
 pub(super) struct Leg {
     /// Left normal force less right normal force, N.
     press: f64,
-    /// How far it would fall before the other boot can land, rad.
+    /// How far it would go over against what they mean to do before the other boot can land, rad.
     catch: f64,
+    /// The lean that nothing holds by then, whatever they mean to do, rad.
+    falls: f64,
     /// Both boots should be ready.
     ready: bool,
     /// Keep the right boot on its peg within reach of the pedal.
@@ -325,11 +327,11 @@ impl Vehicle {
         input
     }
 
-    /// Keep the gear while the machine pitches, in the air and
-    /// where an upshift would break the rear tyre loose in a bend.
+    /// Hold the gear through rough ground, in flight and where an
+    /// upshift would break the rear tyre loose in a bend.
     pub(super) fn shaken(&self, rider: &Rider) -> bool {
         let pitches = dot(self.angular_velocity, rotate(self.orientation, X)).abs();
-        pitches > rider.ways.hand.shakes || !self.wheels[1].grounded || self.on_shoulder(rider)
+        pitches > rider.ways.hand.shakes || !self.wheels[1].grounded || self.keeps_gear(rider)
     }
 
     /// Torque the rear tyre can spare for spinning a slower crank.

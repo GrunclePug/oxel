@@ -219,6 +219,7 @@ impl Vehicle {
             ..ride.foot(self, r, stand, rest, press)
         };
         leg.catch += reserve * rolling * ride.leg;
+        leg.falls += reserve * rolling * ride.leg;
         if let Some((rise, ahead)) = self.gets_up(r, leg.press, ground) {
             posture[1] = rise;
             posture[2] = ahead;

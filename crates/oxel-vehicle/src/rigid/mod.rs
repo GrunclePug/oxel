@@ -651,6 +651,18 @@ impl Vehicle {
             }
         }
     }
+    /// From now on it rolls straight ahead this fast, and whoever sits on it moves along. One
+    /// that has stood there with them would leave them behind if only its velocity changed.
+    pub fn roll_at(&mut self, speed: f64) {
+        self.velocity = scale(self.forward(), speed);
+        for w in &mut self.wheels {
+            w.omega = speed / (w.mount.tyre.radius - w.deflection);
+        }
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.body.rest();
+        }
+        self.sync_wheels();
+    }
     pub fn sync_wheels(&mut self) {
         for w in &mut self.wheels {
             let d = rotate(self.orientation, w.mount.way);

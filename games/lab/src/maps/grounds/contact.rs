@@ -268,12 +268,7 @@ impl Course {
             for _ in 0..hz / 4 {
                 course.advance();
             }
-            let v = &mut course.driver.v;
-            v.velocity[2] = kmh / 3.6;
-            for w in &mut v.wheels {
-                w.omega = v.velocity[2] / (w.mount.tyre.radius - w.deflection);
-            }
-            v.sync_wheels();
+            course.driver.v.roll_at(kmh / 3.6);
         }
         course
     }
@@ -783,6 +778,9 @@ fn a_motorcycle_rider_rises_to_cross_rocks_and_kerbs() {
             let mut rise = 0_f64;
             let mut lowest = 5_f64;
             let mut travel = 0_f64;
+            // Before it rolls up there.
+            let low = bike.wheels[0].position[1];
+            let mut climbs = 0_f64;
             for _ in 0..2 * hz {
                 rig.advance();
                 let v = &rig.driver.v;
@@ -797,16 +795,18 @@ fn a_motorcycle_rider_rises_to_cross_rocks_and_kerbs() {
                 }
                 lowest = lowest.min(v.velocity[2]);
                 travel = travel.max(front.mount.spring.stands - front.travel);
+                climbs = climbs.max(front.position[1] - low);
                 assert!(!v.fallen && v.up()[1] > 0.85);
                 assert_eq!(v.feet(), [0.; 2]);
             }
             let run = rig.driver.at().relative_to(Location::ZERO)[2];
             println!(
-                "{hz} Hz {obstacle:?}, rose {rise:.3} m, compression {travel:.3} m, slowest {lowest:.3} m/s, passed by {run:.3} m"
+                "{hz} Hz {obstacle:?}, rose {rise:.3} m, compression {travel:.3} m, front wheel {climbs:.3} m up, slowest {lowest:.3} m/s, passed by {run:.3} m"
             );
             assert!(rise > 0.07 && lowest > 1.5 && run > 2.);
             // Prove the wheel met the obstacle. The loose 12 cm stone can
-            // roll away before the fork takes any substantial compression.
+            // roll away. Over the others the wheel rises, and with a rider off
+            // the saddle hardly any of that goes into the fork.
             if let Some((slot, ..)) = rig.loose {
                 let ports = rig.world.ports();
                 let rock = rig
@@ -818,7 +818,7 @@ fn a_motorcycle_rider_rises_to_cross_rocks_and_kerbs() {
                 let [x, _, z] = rock.at.relative_to(Location::ZERO);
                 assert!(x.hypot(z) > 0.06, "stone stayed at ({x}, {z})");
             } else {
-                assert!(travel > 0.015);
+                assert!(climbs > 0.04, "{obstacle:?}: {climbs} m up");
             }
         }
     }
