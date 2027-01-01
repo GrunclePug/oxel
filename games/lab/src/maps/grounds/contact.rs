@@ -268,12 +268,7 @@ impl Course {
             for _ in 0..hz / 4 {
                 course.advance();
             }
-            let v = &mut course.driver.v;
-            v.velocity[2] = kmh / 3.6;
-            for w in &mut v.wheels {
-                w.omega = v.velocity[2] / (w.mount.tyre.radius - w.deflection);
-            }
-            v.sync_wheels();
+            course.driver.v.roll_at(kmh / 3.6);
         }
         course
     }

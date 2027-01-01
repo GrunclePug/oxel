@@ -133,7 +133,13 @@ impl Ride {
         // lean uphill, while cornering keep the upper body over the pegs.
         let move_by = self.roll * (self.rate - s.rolling) / (own * trunk.high * trunk.quick);
         let stand = 1. - ease(self.speed / r.crawls);
-        let balance = -trunk.high * (e + self.road.slope + self.time() * self.rate);
+        // While they walk it, it has to rock over from boot to boot.
+        let rocks = if s.steps.walks() { s.rolling } else { 0. };
+        // Ready to drive off, the legs push. Before that the trunk has all the time to settle it.
+        let settles = trunk.settles + (self.time() - trunk.settles) * ease(v.feels.gas / r.effort);
+        let balance = -trunk.high * (e + self.road.slope + settles * (self.rate - rocks));
+        // And until a boot finds the ground they throw their weight to its side.
+        let balance = balance + trunk.high * trunk.goes * v.goes_over(r);
         // In a slow turn, keep the upper body over the contact line.
         // The arm to the shoulders is the height of the seat plus
         // that of the trunk above it. The spring takes 2/ω to follow
@@ -192,7 +198,22 @@ impl Ride {
         // boot to take weight for the very motion the outside boot
         // is producing. Catch the rate in excess of the planned one.
         let grows = grows - t * s.rolling * ease(self.speed / r.crawls);
-        let catch = grows + stand * (balance + swing - grows);
+        let falls = grows + stand * (balance + swing - grows);
+        // Going over to the foot on which they mean to stand pushes off the other boot, until one
+        // of them bears or the machine leans there by itself.
+        let plans = if s.stand.down {
+            1.
+        } else if s.boots() == [0.; 2] {
+            1. - (s.side * balance / r.tips).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let planned = if pole > 0. {
+            t * s.rolling / pole
+        } else {
+            t * s.rolling
+        };
+        let catch = falls - stand * plans * planned;
         // When the hands mainly point the wheel into the bend, the
         // grounded leg takes over the same critically damped return
         // about the moving goal. A release of the gas cannot remove
@@ -273,6 +294,7 @@ impl Ride {
                 0.
             },
             catch,
+            falls,
             // Once the bars can carry a turn, the inside boot and
             // the catch suffice even if the rear tread still spins.
             ready: (self.speed < r.crawls

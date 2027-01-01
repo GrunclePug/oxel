@@ -86,14 +86,9 @@ fn a_shift_opens_the_clutch_and_leaves_the_throttle_alone() {
     let mut road = Plain::default();
     let mut v = stands(&fleet::motorcycle(), &road);
     drive(&mut v, &mut road, TICK, 1., brake());
-    let speed = 17.;
-    v.velocity = scale(v.forward(), speed);
-    for wheel in &mut v.wheels {
-        wheel.omega = speed / (wheel.mount.tyre.radius - wheel.deflection);
-    }
+    v.roll_at(17.);
     v.power.drive.gear = 1;
     v.power.drive.crank = v.wheels[1].omega * v.build.gears.ratio(1, false);
-    v.sync_wheels();
     for asks in [0.7, 1., 0.2, 0.] {
         v.step(1. / 240., go(asks, 0.), &mut road);
         assert_eq!(v.power.drive.gear, 2);

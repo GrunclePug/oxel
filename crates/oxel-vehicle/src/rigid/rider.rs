@@ -92,8 +92,10 @@ pub(super) struct Hands {
 pub(super) struct Leg {
     /// Left normal force less right normal force, N.
     press: f64,
-    /// How far it would fall before the other boot can land, rad.
+    /// How far it would go over against what they mean to do before the other boot can land, rad.
     catch: f64,
+    /// The lean that nothing holds by then, whatever they mean to do, rad.
+    falls: f64,
     /// Both boots should be ready.
     ready: bool,
     /// Keep the right boot on its peg within reach of the pedal.
