@@ -66,12 +66,6 @@ pub const METHANE_COOLS: Coolant = Coolant {
     hot: 900.,
     critical: 45.99e5,
 };
-pub const HYDROGEN_COOLS: Coolant = Coolant {
-    heat: 14.9e3,
-    cold: 21.,
-    hot: 900.,
-    critical: 12.96e5,
-};
 
 /// How the wall stands.
 #[derive(Clone, Copy, Debug, PartialEq)]

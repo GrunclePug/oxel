@@ -3,9 +3,9 @@
 //! laces (`Strands`), with swim-to-sun wetness, rigid relocation, motion-vector
 //! vertex buffers, and LOD tiers budgeted for `< 0.5 ms/tick` on the player and
 //! `< 0.15 ms/tick` on nearby characters.
-use crate::cloth::cloth::{Cloth, Pin};
 use crate::cloth::mesh::Net;
 use crate::cloth::params::{OutfitSpec, Physics, WetParams};
+use crate::cloth::piece::{Cloth, Pin};
 use crate::cloth::rig::{Frame, Rig};
 use crate::cloth::sheet::{Fabric, Sheet};
 use crate::cloth::strand::{StrandPin, StrandSpec, Strands};

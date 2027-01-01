@@ -144,12 +144,6 @@ impl Address {
     }
 }
 
-/// A generator can return a uniform value without allocating a dense brick.
-pub enum Contents<T, Dense> {
-    Uniform(T),
-    Cells(Dense),
-}
-
 impl Neighbour {
     /// The four finer neighbours touching this side, in peer octant order.
     /// Exchange once per subface using that subface's physical area.

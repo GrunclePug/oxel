@@ -3,7 +3,7 @@
 //! a fourteenth of the next step. So it stays on the side of the triangles with which the
 //! cloth touches. Beside what is round itself it may still go 1 to 2 mm deeper than they
 //! do, and a ball of 25 cm shows by 6 to 8 mm through cells of 10 cm.
-use crate::cloth::cloth::Cloth;
+use crate::cloth::piece::Cloth;
 use glam::{DVec2, DVec3, Vec3A, Vec4};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

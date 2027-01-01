@@ -59,7 +59,7 @@
    9 crates/oxel-vehicle/src/burn/table.rs
   29 crates/oxel-vehicle/src/burn/tank.rs
    6 crates/oxel-bodies/src/cloth/air.rs
-   2 crates/oxel-bodies/src/cloth/cloth.rs
+   2 crates/oxel-bodies/src/cloth/piece.rs
    2 crates/oxel-bodies/src/cloth/cord.rs
   10 crates/oxel-bodies/src/cloth/mesh.rs
    9 crates/oxel-bodies/src/cloth/near.rs

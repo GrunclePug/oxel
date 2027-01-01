@@ -139,11 +139,6 @@ impl Clamp {
     pub fn undoes_at(&self, kind: &Kind) -> f64 {
         self.pull * kind.joint.undoes()
     }
-    /// Torque on the nut that moves it on. The twist that is left in the shank
-    /// does not matter, since it was the thread's share of the same torque.
-    pub fn goes_on_at(&self, kind: &Kind) -> f64 {
-        self.pull * kind.joint.arms().iter().sum::<f64>()
-    }
     /// The parts slid to one side by `far` from the middle. Returns the turn.
     pub fn slide(&mut self, kind: &Kind, far: f64) -> f64 {
         let turn = kind.slides(self.pull, far);

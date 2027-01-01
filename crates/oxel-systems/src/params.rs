@@ -238,7 +238,6 @@ pub mod unit {
     pub const MILLIMETRE: Unit = of("mm", 1e-3);
     pub const CENTIMETRE: Unit = of("cm", 1e-2);
     pub const KILOMETRE: Unit = of("km", 1e3);
-    pub const LITRE: Unit = of("L", 1e-3);
     pub const KILOWATT: Unit = of("kW", 1e3);
     pub const KILONEWTON: Unit = of("kN", 1e3);
     pub const KILOPASCAL: Unit = of("kPa", 1e3);

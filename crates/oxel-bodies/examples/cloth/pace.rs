@@ -1,7 +1,7 @@
 //! What cloth costs and how well it holds, by the length of a step. The canvas
 //! starts flat in the air, falls and snaps taut on two of its corners.
 use glam::{DVec3, Vec3A};
-use oxel_bodies::cloth::{cloth::Cloth, sheet::*, weave::Weave};
+use oxel_bodies::cloth::{piece::Cloth, sheet::*, weave::Weave};
 fn cpu() -> f64 {
     let s = std::fs::read_to_string("/proc/thread-self/schedstat")
         .expect("read schedstat of this thread");

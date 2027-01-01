@@ -78,9 +78,6 @@ impl Sheet {
     pub fn cell(&self, x: usize, z: usize) -> &Cell {
         &self.cells[z * self.size[0] + x]
     }
-    pub fn cell_mut(&mut self, x: usize, z: usize) -> &mut Cell {
-        &mut self.cells[z * self.size[0] + x]
-    }
     /// kg of snow and of sand.
     pub fn mass(&self) -> [f64; 2] {
         let sum = |k: fn(&Cell) -> f64| self.cells.iter().map(k).sum::<f64>() * CELL * CELL;

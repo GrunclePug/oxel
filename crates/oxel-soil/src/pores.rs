@@ -51,11 +51,6 @@ pub fn conductivity(fractions: [f64; 4]) -> f64 {
         None => weighted(fractions, *LOGS).exp(),
     }
 }
-/// How much the dry soil below a wetting front pulls, as a height of water in m.
-#[inline]
-pub fn front_suction(fractions: [f64; 4]) -> f64 {
-    front_suction_with(fractions, &PoreParams::default())
-}
 /// Wetting-front suction head using caller-supplied pore parameters, m.
 #[inline]
 pub fn front_suction_with(fractions: [f64; 4], p: &PoreParams) -> f64 {

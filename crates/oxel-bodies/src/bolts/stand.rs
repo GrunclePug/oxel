@@ -3,7 +3,7 @@
 //! published experiments run here.
 use crate::bolts::cluster::{Cluster, steps_in};
 use crate::bolts::joint::{Bolt, Joint};
-use crate::bolts::part::{Part, first, six};
+use crate::bolts::part::{Part, six};
 use glam::DVec3 as V;
 use std::f64::consts::{PI, TAU};
 
@@ -164,9 +164,5 @@ impl Stand {
         out.turn = 0.5 * (self.turned - from) * way;
         out.tension = self.tension();
         out
-    }
-    /// Force of the thread on the nut.
-    pub fn thread_force(&self) -> V {
-        first(&self.all.links[self.bolt.thread].force)
     }
 }

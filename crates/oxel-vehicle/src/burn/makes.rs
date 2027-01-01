@@ -23,17 +23,3 @@ pub fn main_engine(methane: &Arc<Table>) -> Design {
 pub fn landing_engine(methane: &Arc<Table>) -> Design {
     Design::liquid(methane.clone(), 12e3, 10e5, 3., 60.)
 }
-/// 4 kN in pulses, to turn a ship.
-pub fn turning_jet(methane: &Arc<Table>) -> Design {
-    Design {
-        pipes: 0.01,
-        lag: [0.005; 2],
-        valve: 0.01,
-        floor: 1.,
-        ..Design::liquid(methane.clone(), 4e3, 10e5, 2.5, 60.)
-    }
-}
-/// Nitrogen from a bottle, for a person with a pack.
-pub fn cold_jet(thrust: f64) -> Design {
-    Design::cold(28.01, thrust, 10e5, 50.)
-}
