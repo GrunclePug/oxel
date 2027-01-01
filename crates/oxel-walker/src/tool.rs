@@ -35,7 +35,7 @@ params! {
         /// Walk-up deceleration distance while stepping to a tree trunk.
         pub saw_pace_span: f64 = 0.35, "saw step brake span" [0.1..=1.0, "m", 0.05];
         /// Maximum walk-up speed share when approaching a tree to saw.
-        pub saw_pace_max: f64 = 0.65, "saw approach pace" [0.2..=1.0, "", 0.05];
+        pub saw_pace_max: f64 = 0.45, "saw approach pace" [0.2..=1.0, "", 0.05];
         /// Upper bound on the sawyer's hand speed placing or withdrawing the saw.
         pub saw_speed: f64 = 1.2, "saw hand speed" [0.5..=2.0, "m/s", 0.05];
         /// How long it takes to raise a tool into the hands or put it away.
