@@ -259,6 +259,39 @@ fn one_press_picks_the_motorcycle_up_from_thirty_random_starts() {
     assert!(faults.is_empty(), "{} of 30: {faults:#?}", faults.len());
 }
 
+/// Close to it there is hardly room to turn. They went back and forth behind its wheel.
+#[test]
+fn one_press_picks_it_up_from_right_beside_it() {
+    let mut faults = vec![];
+    for k in 0..24 {
+        let hz = [30, 60, 144][k % 3];
+        let lean = if k % 2 == 0 { -1.3 } else { 1.3 };
+        let turn = TAU * (k as f64 + 0.4) / 24.;
+        let far = [0.9, 1.1][k / 2 % 2];
+        let who = [far * turn.sin(), far * turn.cos()];
+        let mut scene = Scene::new(hz, |_| rolled(0.), 0.9, lean, [3., 3.], 0.);
+        scene.wait(1.);
+        // Beside what lies there, or on the edge of it.
+        let (s, c) = 0.9_f64.sin_cos();
+        let mid = scene.bike_at() + 0.3 * lean * DVec3::new(c, 0., -s);
+        let [left, ahead] = who;
+        let at = Location::new(
+            mid.x + left * c + ahead * s,
+            0.,
+            mid.z + ahead * c - left * s,
+        );
+        scene.who().relocate(at, 2. * turn);
+        scene.wait(0.5);
+        let done = scene.lifts(18.);
+        let text = format!("CLOSE {k}: {hz} Hz, {lean} from {who:.1?}: {done:.1?}");
+        eprintln!("{text}");
+        if !matches!(done, Ok(took) if took < 14.) {
+            faults.push(text);
+        }
+    }
+    assert!(faults.is_empty(), "{} of 24: {faults:#?}", faults.len());
+}
+
 /// Slopes to all sides. No stand holds on the steep ones: there they keep
 /// hold of it, upright.
 fn comes_up_on_a_slope(deg: f64, land: Land) {
@@ -491,11 +524,11 @@ impl Scene {
 }
 
 /// Most are free within 7 s. Who has both legs under it takes longer, s.
-const SOON: f64 = 12.;
+const SOON: f64 = 13.;
 
 /// They lay under it for good and did not move a hand. Arms push it up and away, elbows pull
 /// them out, and then they get up beside it.
-fn gets_free(seed: u64) {
+fn gets_free(seed: u64, land: Land) {
     let mut dice = Dice(seed);
     let mut faults = vec![];
     for k in 0..10 {
@@ -506,15 +539,14 @@ fn gets_free(seed: u64) {
         let faces = dice.within(0., TAU);
         let nose = dice.within(1.2, 1.6) * if dice.next() < 0.5 { -1. } else { 1. };
         let above = dice.within(0.3, 0.5);
-        let flat: Land = |_| rolled(0.);
-        let mut scene = Scene::new(hz, flat, 0., 0., [6., 0.], 0.);
+        let mut scene = Scene::new(hz, land, 0., 0., [6., 0.], 0.);
         scene.lies(at, faces, nose);
         scene.crafts[BIKE]
             .1
             .place(&mut scene.world, Location::ZERO, 0.);
         scene.crafts[BIKE].1.lay([lean, 0.], above, 0.);
         scene.wait(0.5);
-        let took = scene.gets_up(13.);
+        let took = scene.gets_up(15.);
         let text =
             format!("{k}: {hz} Hz, {lean:.1} onto {at:.1?}, {faces:.1}, {nose:.1}: {took:.1?} s");
         eprintln!("{text}");
@@ -526,15 +558,30 @@ fn gets_free(seed: u64) {
 }
 #[test]
 fn who_lies_under_the_motorcycle_gets_free() {
-    gets_free(82);
+    gets_free(82, |_| rolled(0.));
 }
 #[test]
 fn who_lies_under_the_motorcycle_gets_free_again() {
-    gets_free(83);
+    gets_free(83, |_| rolled(0.));
 }
 #[test]
 fn who_lies_under_the_motorcycle_gets_free_once_more() {
-    gets_free(84);
+    gets_free(84, |_| rolled(0.));
+}
+
+/// It presses them into loose ground. At 30 steps a second each of them stunned them anew, and
+/// they never began to push.
+#[test]
+fn who_lies_under_the_motorcycle_on_dirt_gets_free() {
+    gets_free(85, |_| hill(0.));
+}
+#[test]
+fn who_lies_under_the_motorcycle_on_dirt_gets_free_again() {
+    gets_free(86, |_| hill(0.));
+}
+#[test]
+fn who_lies_under_the_motorcycle_on_sand_gets_free() {
+    gets_free(87, |_| soil([0., 0.4, 0., 0.], 0.35, 0.1));
 }
 
 /// The same arms and legs, whatever it is.

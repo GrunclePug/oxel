@@ -228,7 +228,13 @@ impl Control {
             *s += (v.y.max(0.) / h - *s) * -(-h / 0.033).exp_m1();
             pulse += v.length();
         }
-        let hit = (pulse / mass - self.bearable() * h).max(0.);
+        // What lies on them presses them into the ground in jolts, one a tick, and the fewer
+        // ticks there are the harder each is. Its blows come by way of `collision`.
+        let hit = if self.in_vain {
+            0.
+        } else {
+            (pulse / mass - 18. * h).max(0.)
+        };
         self.steady = if self.in_vain {
             self.steady + (pulse / (mass * h) - self.steady) * -(-h / 0.4_f64).exp_m1()
         } else {
@@ -375,7 +381,9 @@ impl Control {
         // Whoever lies under something has to get out before anything else. Bent over it on
         // their way up they are no longer under it.
         let stands = matches!(self.effort, Effort::Plant | Effort::Stand);
-        let bent = stands && up.y < 0.45 && self.since > p.gets_free.bends;
+        let bent = stands
+            && (up.y < 0.45 && self.since > p.gets_free.bends
+                || up.y < 0.75 && self.since > p.gets_free.leans);
         let lies = !stands || bent;
         self.under = if !stands && free::under(p, body, tree, ahead) {
             self.under + h
