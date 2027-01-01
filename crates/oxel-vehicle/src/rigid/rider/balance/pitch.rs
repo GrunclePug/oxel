@@ -56,9 +56,27 @@ impl Ride {
         }
         let load = self.mass * self.g * up[1];
         let holds = load * self.rear.grip;
-        // Get that boot back before the front reaches full extension.
-        let pull = self.mass * Self::expect(v, r);
-        leg.peg = pull.min(holds) * (y + radius) > load * z;
+        // To lift a boot from a bend it takes more than the
+        // effort of a hard push. The *drive* in this ratio has to
+        // be able to lift the front. Allow for the current shaft
+        // torque too: a spinning crank can briefly give more.
+        let axle = rotate(v.orientation, rear.local_axle());
+        let shaft = rear.omega - dot(v.angular_velocity, axle);
+        let torque = v.power.pull.torque(shaft).max(0.);
+        let asks = self.mass * Self::pull(v, r);
+        let likely = asks.min(holds) * (y + radius);
+        let now = torque + y * (torque / radius).min(holds);
+        let full = self.mass * Self::expect(v, r);
+        let risky = full.min(holds) * (y + radius) > load * z;
+        // Keep the inside foot at the contact while it can
+        // carry the turn. A light front tyre is still on the
+        // ground. As soon as it leaves or the leg runs out of
+        // speed, bring that boot to the pedal.
+        let inside = v.feels.aims < -r.ways.feet.turns
+            && self.bank - self.road.level < -r.tips
+            && self.speed < r.dabs
+            && v.wheels[0].grounded;
+        leg.peg = !inside && risky && likely.max(now) > load * z;
         // Move over the tank from the first demand for a pull capable
         // of lifting the nose. The same stroke must be credited in full
         // even if a bump or the first pull has left the rider farther back.
@@ -73,7 +91,7 @@ impl Ride {
             || stance
                 .ahead
                 .climbing(r.ways.ledge.sees * self.speed, self.a + self.b);
-        if leg.peg && (!uneven || lifted) {
+        if risky && (!uneven || lifted) {
             *target = low;
         }
         let rises = -dot(v.angular_velocity, left);
@@ -84,9 +102,6 @@ impl Ride {
         // Solve for the largest shaft torque t the rider can leave after
         // pressing. With hub drag d/r and wheel inertia I, pull X is the
         // lesser of (t - d)/(r + I/Mr) and what the loaded tyre can hold.
-        let axle = rotate(v.orientation, rear.local_axle());
-        let shaft = rear.omega - dot(v.angular_velocity, axle);
-        let torque = v.power.pull.torque(shaft).max(0.);
         if torque <= 0. {
             return;
         }
@@ -229,6 +244,39 @@ mod tests {
                 assert!(dot(v.angular_velocity, left) < 0.);
                 self.pedal += dt;
             }
+        }
+    }
+
+    #[test]
+    fn a_right_boot_carrying_the_bend_stays_down_until_lift() {
+        let ground = Witness {
+            material: 0,
+            pedal: 0.,
+        };
+        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &ground);
+        let r = v.build.rider.unwrap();
+        v.feels.aims = -1.;
+        for w in &mut v.wheels[..2] {
+            w.grounded = true;
+            w.normal = Y;
+        }
+        let falls = v.topples(v.gravity);
+        let mut ride = Ride::feel(&mut v, &r, &ground, 1. / 240., &falls);
+        ride.rear.grip = 1.2;
+        ride.bank = -2. * r.tips;
+        ride.speed = 0.75 * r.dabs;
+        for (gas, grounded, peg) in [
+            (1., true, false),
+            (1., false, true),
+            (r.effort, false, false),
+        ] {
+            v.feels.gas = gas;
+            v.wheels[0].grounded = grounded;
+            let mut leg = Leg::default();
+            let mut target = [0.; 3];
+            ride.cover(&v, &r, &mut target, &mut leg);
+            assert_eq!(leg.peg, peg);
+            assert_eq!(leg.pedal, 0.);
         }
     }
 

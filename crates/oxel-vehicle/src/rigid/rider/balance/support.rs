@@ -50,6 +50,12 @@ impl Ride {
         (v.feels.gas / r.effort).min(1.) * r.ways.trunk.expects * ratio
     }
 
+    /// Sustained drive in this gear, in m/s². Use the open fraction
+    /// here. The higher effort estimate above also braces for a jolt.
+    pub(super) fn pull(v: &Vehicle, r: &Rider) -> f64 {
+        Self::expect(v, r) * v.feels.gas.max(r.effort)
+    }
+
     /// With both brakes pressed the largest deceleration is at
     /// the intersection of two torque limits and two grip limits.
     /// Nf L/M = gb + hx, Nr L/M = ga − hx. The sum of the two

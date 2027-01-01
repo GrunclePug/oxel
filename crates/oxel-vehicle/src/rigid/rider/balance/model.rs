@@ -30,6 +30,7 @@ impl Ride {
         let drive = front.tractive_force + rear.tractive_force;
         let own = v.carries(r);
         let pull = Self::expect(v, r);
+        let sustained = Self::pull(v, r);
         let s = v.stance.as_deref_mut().expect("a rider on two wheels");
         let bars = &r.ways.bars;
         let feel = (dt / bars.feels).min(1.);
@@ -88,7 +89,16 @@ impl Ride {
         } else {
             leg
         };
+        // Nf L = Mg b − h X. Credit all the forward stroke even
+        // before the clutch bites. The leg can still carry its
+        // own share if the front becomes too light to steer.
+        let reach = (r.ways.trunk.over - s.rider_offset()[2]).max(0.);
+        let far = b + reach * own / mass;
+        let pull = sustained.min(g * rear.grip);
+        let left = 1. - high * pull / (g * far).max(0.1);
+        let lifts = (1. - ease(left / bars.needs)) * (1. - leg);
         Self {
+            lifts,
             front,
             rear,
             fork,
@@ -116,6 +126,25 @@ impl Ride {
             carrying,
             drag: rear.grip * (speed / r.crawls).min(1.),
         }
+    }
+
+    /// Turn the lateral axis through one fall time. With pitch
+    /// α, a roll rate p about the horizontal contributes p tan α
+    /// to the heading rate in addition to the vertical spin.
+    pub(super) fn crossfall(&self, v: &Vehicle) -> f64 {
+        if self.leg == 1. {
+            return self.road.slope;
+        }
+        let Some(wheel) = v.wheels[..2].iter().find(|w| w.grounded) else {
+            return self.road.slope;
+        };
+        let [x, y, z] = v.forward();
+        let along = x.hypot(z);
+        let side = unit_or([z, 0., -x], X);
+        let rate = self.turns + v.lean()[1] * y / along.max(0.1);
+        let (s, c) = (rate * self.time()).sin_cos();
+        let across = sub(scale(side, c), scale(cross(side, Y), s));
+        dot(wheel.normal, across).atan2(wheel.normal[1].max(0.1))
     }
 
     /// Linearize the two patch slips at the measured spin and normal loads.
