@@ -718,6 +718,46 @@ fn nobody_leaves_a_motorcycle_that_sinks_into_sand() {
     stays_parked("sand", |_| soil([0., 0.4, 0., 0.], 0.35, 0.1), true);
 }
 
+/// A stand that comes out into a bank was thrown out of it at 7 m/s, and the bike with it.
+#[test]
+fn a_bank_under_the_stand_does_not_throw_a_motorcycle() {
+    fn bank(x: f64, rises: f64, compaction: f64) -> Column {
+        Column {
+            height: if x > 0.1 { rises } else { 0. },
+            compaction,
+            ..hill(0.)
+        }
+    }
+    let banks: [(&str, Land); 6] = [
+        ("2 cm, loose", |[x, _]| bank(x, 0.02, 0.6)),
+        ("4 cm, loose", |[x, _]| bank(x, 0.04, 0.6)),
+        ("6 cm, loose", |[x, _]| bank(x, 0.06, 0.6)),
+        ("2 cm, hard", |[x, _]| bank(x, 0.02, 1.)),
+        ("4 cm, hard", |[x, _]| bank(x, 0.04, 1.)),
+        ("6 cm, hard", |[x, _]| bank(x, 0.06, 1.)),
+    ];
+    let mut faults = vec![];
+    for (name, land) in banks {
+        for hz in [30, 60, 144] {
+            let mut scene = Scene::new(hz, land, 0., 0., [6., 0.], 0.);
+            scene.crafts[BIKE]
+                .1
+                .place(&mut scene.world, Location::ZERO, 0.);
+            let mut most = 0_f64;
+            for _ in 0..hz {
+                scene.step(false, 0.);
+                most = most.max(scene.bike().velocity[1]);
+            }
+            let text = format!("BANK {name}, {hz} Hz: up at {most:.2} m/s");
+            eprintln!("{text}");
+            if most > 0.8 {
+                faults.push(text);
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{} of 18: {faults:#?}", faults.len());
+}
+
 impl Scene {
     /// A bike on its stand, and somebody `who` m to its left and ahead of it.
     fn parked(hz: i32, land: Land, who: [f64; 2]) -> Self {
@@ -810,7 +850,7 @@ fn gets_off_on(seed: u64, ground: &(&str, f64, Land), lies_down: bool) -> Vec<St
             faults.push(format!("{text}: still in the saddle"));
             continue;
         };
-        let mut says = None;
+        let (mut says, mut knocked) = (None, 0.);
         // Some want to walk away from it at once.
         let mut helm = Helm::default();
         let [x, _, z] = scene.who().at().relative_to(Location::ZERO);
@@ -819,6 +859,9 @@ fn gets_off_on(seed: u64, ground: &(&str, f64, Land), lies_down: bool) -> Vec<St
         helm.controls.throttle = f64::from(k as u32 % 2);
         for tick in 0..14 * hz {
             scene.tick(&helm, WHO);
+            if scene.who().lies() {
+                knocked += 1. / f64::from(hz);
+            }
             let line = scene.crafts[BIKE].1.says();
             says = line.filter(|l| l.contains("goes down")).or(says);
             if tick == 7 * hz && scene.who().hands == [None; 2] {
@@ -835,13 +878,13 @@ fn gets_off_on(seed: u64, ground: &(&str, f64, Land), lies_down: bool) -> Vec<St
         let bears = bike.stand_load() > 60. && bike.speed() < 0.05;
         let stands = bears && !lies && !held;
         let text = format!(
-            "{text}: off after {off:.1} s, fell {fell}, {lean:.0}°, held {held}, spare {spare:.2?} m, {says:?}"
+            "{text}: off after {off:.1} s, fell {fell}, {lean:.0}°, held {held}, spare {spare:.2?} m, {says:?}, lay there for {knocked:.1} s"
         );
         eprintln!(
             "{text}, {}",
             if stands { "stands" } else { "does not stand" }
         );
-        if off > 6. || !(stands || lies_down && lies && (fell || says.is_some())) {
+        if off > 6. || knocked > 0. || !(stands || lies_down && lies && (fell || says.is_some())) {
             faults.push(text);
         }
     }

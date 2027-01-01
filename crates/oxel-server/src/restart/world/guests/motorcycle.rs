@@ -52,13 +52,13 @@ impl Roster {
             return None;
         };
         let stands = r.body.stance.is_some() && !r.body.needs_lift();
-        stands.then(|| oxel_walker::motorcycle::Hold::off(&r.body))
+        stands.then(|| r.hold.off(&r.body))
     }
 
     /// Whoever got off one has both hands on it until it stands by itself.
     pub(super) fn parts(&mut self, seat: u8, bike: usize, person: usize) {
         if let Actor::Rig(r) = &mut self.entries[bike].actor {
-            let side = oxel_walker::motorcycle::Hold::off(&r.body);
+            let side = r.hold.off(&r.body);
             r.hold.steps_off(&r.body, side);
             self.guides[usize::from(seat)] = Some(Lead {
                 bike,
@@ -166,7 +166,7 @@ impl Roster {
                 && !led.contains(&Some(i))
             {
                 if e.driver.is_some() {
-                    r.hold.ridden(DT);
+                    r.hold.ridden(&r.body, DT);
                 } else {
                     r.hold.rest(&mut r.body, DT);
                 }
@@ -553,7 +553,7 @@ fn on_a_host_a_rider_gets_off_on_any_slope() -> Result<()> {
         rig.body.sync_wheels();
         rig.hold = Default::default();
         rig.take(0, Keys::Owner)?;
-        let (mut off, mut down) = (None, false);
+        let (mut off, mut down, mut fell) = (None, false, false);
         for tick in 0..(20. / DT) as u32 {
             let time = f64::from(tick) * DT - 1.;
             let kind = if time < 0. {
@@ -563,17 +563,19 @@ fn on_a_host_a_rider_gets_off_on_any_slope() -> Result<()> {
             };
             guests.apply(&mut world, 0, wants(kind))?;
             guests.step(&mut world);
-            if guests.current(0) != Some(bike) {
-                off.get_or_insert(time);
+            if guests.current(0) != Some(bike) && off.is_none() {
+                off = Some(time);
+                fell = guests.lies_down(0, Kind::Motorcycle);
             }
             down |= guests.says(0) == Some(Why::LaysDown);
         }
         let off = off.context("still in the saddle")?;
         let lies = guests.lies_down(0, Kind::Motorcycle);
-        eprintln!("HOST OFF {i}: after {off:.1} s, lies {lies}, says so {down}");
+        eprintln!("HOST OFF {i}: after {off:.1} s, lies {lies}, says so {down}, fell {fell}");
         assert!(off < 4., "{off:.1} s in the saddle on bank {i}");
         assert!(!lies || i == 2 || i == 4, "it lies on bank {i}");
-        assert_eq!(down, lies, "bank {i}");
+        // One that fell with them in the saddle they did not lay down.
+        assert_eq!(down || fell, lies, "bank {i}");
     }
     Ok(())
 }

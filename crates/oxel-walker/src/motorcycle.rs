@@ -151,9 +151,22 @@ impl Parting {
     /// They can get off it now, with their hands on it if its stand does not bear it yet.
     pub fn lets_go(&self, bike: &Vehicle) -> bool {
         let slow = bike.speed() < Self::CATCHES;
-        let hands = self.still > Self::PATIENCE || self.wants > Self::AT_MOST && slow;
+        let tips = self.wants > 0. && bike.lean()[0].abs() > TIPS;
+        let hands = self.still > Self::PATIENCE || (self.wants > Self::AT_MOST || tips) && slow;
         bike.can_dismount() || bike.stance.is_some() && hands
     }
+}
+
+/// On the way to where its stand holds.
+#[derive(Clone, Copy, Debug)]
+struct Goes {
+    /// 1 ahead and -1 back.
+    way: f64,
+    /// So much time is left for it, s.
+    time: f64,
+    /// How far they still roll it straight on, m. Without this they turn it until the ground is
+    /// level across it.
+    on: Option<f64>,
 }
 
 /// The walker owns this grip. Letting go never deploys a hidden support.
@@ -178,10 +191,12 @@ pub struct Hold {
     unheld: bool,
     /// They got off it and want nothing else of it.
     parts: bool,
-    /// They roll it this way, 1 ahead, until its stand holds, and have so much time left for
-    /// that, s. And whether they have done so already.
-    turns: Option<[f64; 2]>,
+    /// Where they roll it so that its stand holds, and whether they have turned it round
+    /// already.
+    turns: Option<Goes>,
     turned: bool,
+    /// How often they have rolled it on to other ground.
+    rolled: u8,
     /// They have tried in vain to pick it up here.
     beaten: bool,
     /// What they pull on top of what its weight takes, as long as it comes up too slowly, N m.
@@ -192,6 +207,11 @@ pub struct Hold {
     calm: f64,
     /// Share of its weight that they have handed over to the stand.
     eased: f64,
+    /// The stand was out since they began to park it.
+    out: bool,
+    /// How the hill lies as far as they have seen it: the level part of its normal, in the axes
+    /// of the world.
+    hill: Option<[f64; 2]>,
     /// Why they let go, and for how long that is still to be read, s.
     says: Option<(Why, f64)>,
 }
@@ -215,6 +235,7 @@ pub enum Why {
     LaysDown,
     Slipped,
     TurnsIt,
+    RollsOn,
 }
 impl Why {
     pub fn line(self) -> &'static str {
@@ -229,6 +250,7 @@ impl Why {
             Self::LaysDown => "The stand does not hold here, so the bike goes down on its side.",
             Self::Slipped => "It slipped out of their hands. F tries it again.",
             Self::TurnsIt => "The stand holds badly this way round. They turn the bike first.",
+            Self::RollsOn => "The stand sinks in here. They roll the bike on a bit.",
         }
     }
 }
@@ -255,16 +277,28 @@ const LEVEL: f64 = 0.05;
 const UPRIGHT: f64 = 0.15;
 /// Whoever turns it round on a slope gives up after so long, s.
 const ROUND: f64 = 7.;
+/// How far they roll it on from where the stand sank in, m.
+const FRESH: f64 = 0.5;
+/// And in how many other places they try it.
+const SPOTS: u8 = 2;
+/// How much of the way tells them how the hill lies, m.
+const LOOKS: f64 = 1.;
+/// A rider does not bring one back up by themselves that leans further than this, rad.
+const TIPS: f64 = 0.4;
 /// What moves on its stand faster than this rolls off it, m/s.
 const ROLLS: f64 = 0.25;
 
-/// How steeply the ground under its tyres falls to its left, and how steeply it rises ahead, rad.
-fn slopes(bike: &Vehicle) -> [f64; 2] {
-    let (s, c) = bike.yaw().sin_cos();
+/// The level part of the normal of the ground under its tyres. It points down the slope.
+fn falls_to(bike: &Vehicle) -> Option<[f64; 2]> {
     let tyres = bike.wheels[..2].iter().filter(|w| w.grounded);
     let n: DVec3 = tyres.map(|w| DVec3::from(w.normal)).sum();
-    let up = n.y.max(0.1);
-    [(n.x * c - n.z * s) / up, -(n.x * s + n.z * c) / up]
+    (n.y > 0.1).then_some([n.x / n.y, n.z / n.y])
+}
+
+/// How steeply a hill falls to its left, and how steeply it rises ahead, rad.
+fn slopes(bike: &Vehicle, [x, z]: [f64; 2]) -> [f64; 2] {
+    let (s, c) = bike.yaw().sin_cos();
+    [x * c - z * s, -(x * s + z * c)]
 }
 
 /// How far a straight back bows in the deepest squat, rad.
@@ -492,10 +526,17 @@ impl Hold {
         self.stage != Stage::Away
     }
 
-    /// The side on which they get off, 1 for its left: uphill where the ground falls across it,
-    /// and beside the stand elsewhere.
-    pub fn off(bike: &Vehicle) -> f64 {
-        if slopes(bike)[0] > 0.03 { -1. } else { 1. }
+    /// The side on which they get off, 1 for its left: below one that tips over, uphill where
+    /// the ground falls across it, and beside the stand elsewhere.
+    pub fn off(&self, bike: &Vehicle) -> f64 {
+        let lean = bike.lean()[0];
+        if lean.abs() > TIPS {
+            lean.signum()
+        } else if self.slopes(bike)[0] > 0.03 {
+            -1.
+        } else {
+            1.
+        }
     }
 
     /// They got off it to that side, with both hands on the bar and the rail until it stands by
@@ -513,6 +554,7 @@ impl Hold {
             lifted: true,
             parts: true,
             says: self.says,
+            hill: self.hill,
             ..Self::default()
         };
     }
@@ -547,12 +589,15 @@ impl Hold {
         self.read(dt);
     }
 
-    /// Somebody rides it, so nothing of this is left but the line that they still read.
-    pub fn ridden(&mut self, dt: f64) {
+    /// Somebody rides it, so nothing of this is left but the line that they still read and the
+    /// hill that they see.
+    pub fn ridden(&mut self, bike: &Vehicle, dt: f64) {
         *self = Self {
             says: self.says,
+            hill: self.hill,
             ..Self::default()
         };
+        self.looks(bike, dt);
         self.read(dt);
     }
 
@@ -572,6 +617,7 @@ impl Hold {
             eased: 0.,
             strain: 0.,
             crept: 0.,
+            out: false,
             ..*self
         };
     }
@@ -664,6 +710,7 @@ impl Hold {
             }
             return;
         }
+        self.looks(bike, dt);
         let input = self.turns_round(bike, input, how.pushes, dt);
         let lies = Lies::new(bike, self.side, self.flipped);
         let scale = who.stature.scale();
@@ -709,7 +756,20 @@ impl Hold {
         // In the squat both boots stay where they are. Then they walk in under it.
         let mut gap = goal - hips;
         gap.y = 0.;
-        let steps = 1. - smooth((deep - 0.45) / 0.3) * f64::from(u8::from(gap.length() < 0.3));
+        let ends = shoulders(who.yaw(), bow, scale).map(DVec3::from);
+        // Where the arms still do not reach that far they step up to it, or the bike stays where
+        // it is.
+        let bent = self.stage == Stage::Takes && self.since > how.grasps;
+        let short = if bent || self.stage == Stage::Parks {
+            (0.02 - slack).max(0.)
+        } else {
+            0.
+        };
+        let mut reach = grips[0] + grips[1] - ends[0] - ends[1];
+        reach.y = 0.;
+        gap += reach.normalize_or_zero() * 6. * short;
+        let squats = short == 0. && gap.length() < 0.3;
+        let steps = 1. - smooth((deep - 0.45) / 0.3) * f64::from(u8::from(squats));
         let walking = ((how.goes * gap + lies.drift) * steps).clamp_length_max(how.steps);
         who.intent = Intent {
             go: [walking.x, walking.z].map(|v| v / who.build.walk),
@@ -722,7 +782,6 @@ impl Hold {
         if self.stage == Stage::Takes && self.since < 0.3 * how.grasps {
             return;
         }
-        let ends = shoulders(who.yaw(), bow, scale).map(DVec3::from);
         who.hands = std::array::from_fn(|i| Some(self.touch(&lies, grips[i], ends[i], i)));
         // The lower grip comes to them when the bar is at its stop. Up there it points ahead.
         // The stand wants it straight.
@@ -756,7 +815,7 @@ impl Hold {
         self.work(who, bike, &lies, strong, [hips, gap], [slack, pushes], dt);
         let wants = input.throttle != 0. || input.steer != 0.;
         let parked = self.stage == Stage::Parks && self.eased == 1. && bike.rests_on_stand();
-        let level = slopes(bike)[1] > -how.across;
+        let level = self.slopes(bike)[1] > -how.across;
         if self.parts && parked && level && wants {
             // The stand has it, and they have somewhere to go.
             bike.lead_bars(None);
@@ -776,42 +835,95 @@ impl Hold {
         pace: f64,
         dt: f64,
     ) -> VehicleControls {
-        let Some([way, left]) = &mut self.turns else {
+        let [falls, _] = self.slopes(bike);
+        let wants = !self.parts && (input.throttle != 0. || input.steer != 0.);
+        let Some(goes) = &mut self.turns else {
             return input;
         };
-        *left -= dt;
-        let wants = !self.parts && (input.throttle != 0. || input.steer != 0.);
-        let [falls, _] = slopes(bike);
-        // With the nose down the weight is nearer to the front tyre, where the stand holds less.
-        let level = if *way > 0. && falls > 0. {
-            0.1 * LEVEL
-        } else {
-            LEVEL
-        };
-        if wants || falls.abs() < level || *left < 0. || self.stage != Stage::Holds {
+        goes.time -= dt;
+        // First it has to stand upright in their hands. Until then the tyres hardly bear and
+        // what moves is not the way that it goes.
+        let upright = bike.lean()[0].abs() < UPRIGHT;
+        let there = upright
+            && match &mut goes.on {
+                Some(left) => {
+                    let (s, c) = bike.yaw().sin_cos();
+                    let [x, _, z] = bike.velocity;
+                    *left -= goes.way * (x * s + z * c) * dt;
+                    *left < 0.
+                }
+                // With the nose down the weight is nearer to the front tyre, where the stand
+                // holds less.
+                None if goes.way > 0. && falls > 0. => falls < 0.1 * LEVEL,
+                None => falls.abs() < LEVEL,
+            };
+        if wants || there || goes.time < 0. || self.stage != Stage::Holds {
             self.turns = None;
             self.lifted = !wants;
             return input;
         }
-        // First it has to stand upright in their hands. Where the slope pulls it along they
-        // squeeze the brake.
-        let goes = bike.lean()[0].abs() < UPRIGHT && bike.speed() < pace;
+        // Where the slope pulls it along they squeeze the brake.
+        let rolls = upright && bike.speed() < pace;
         VehicleControls {
-            throttle: if goes { *way } else { 0. },
-            steer: falls.signum(),
+            throttle: if rolls { goes.way } else { 0. },
+            steer: if goes.on.is_some() {
+                0.
+            } else {
+                falls.signum()
+            },
             brake: false,
             ..input
         }
     }
 
+    /// What lies right under a tyre is a rut or a heap as often as the slope of the hill. They
+    /// go by the last stretch of the way. Whoever lifts it from the ground sees it only once
+    /// both tyres bear.
+    fn looks(&mut self, bike: &Vehicle, dt: f64) {
+        if let Some(now) = falls_to(bike) {
+            let lifts = self.lifted && !self.parts && bike.lean()[0].abs() > UPRIGHT;
+            let was = self.hill.filter(|_| !lifts).unwrap_or(now);
+            let share = -(-bike.speed() * dt / LOOKS).exp_m1();
+            self.hill = Some(std::array::from_fn(|i| was[i] + (now[i] - was[i]) * share));
+        }
+    }
+
+    /// How steeply the hill falls to its left the way it stands now, and how steeply it rises
+    /// ahead, rad.
+    fn slopes(&self, bike: &Vehicle) -> [f64; 2] {
+        slopes(bike, self.hill.unwrap_or_default())
+    }
+
     /// Whether they have to turn it round before they park it, and can.
     fn can_turn(&mut self, bike: &Vehicle, across: f64, how: &Leads) -> bool {
-        let [falls, rises] = slopes(bike);
+        let [falls, rises] = self.slopes(bike);
         let can = !self.turned && falls.abs() > across && falls.hypot(rises) < how.steep;
         if can {
-            self.turns = Some([if rises >= 0. { -1. } else { 1. }, ROUND]);
+            self.turns = Some(Goes {
+                way: if rises >= 0. { -1. } else { 1. },
+                time: ROUND,
+                on: None,
+            });
             (self.turned, self.lifted) = (true, false);
             self.says = Some((Why::TurnsIt, READS));
+        }
+        can
+    }
+
+    /// Whether the stand may hold a bit further on. A boot or a wheel has dug a hole here, or the
+    /// ground is soft.
+    fn can_roll_on(&mut self, bike: &Vehicle, how: &Leads) -> bool {
+        let [falls, rises] = self.slopes(bike);
+        let can = self.rolled < SPOTS && falls.hypot(rises) < how.steep;
+        if can {
+            self.turns = Some(Goes {
+                way: if rises >= 0. { -1. } else { 1. },
+                time: ROUND,
+                on: Some(FRESH),
+            });
+            self.rolled += 1;
+            self.lifted = false;
+            self.says = Some((Why::RollsOn, READS));
         }
         can
     }
@@ -1087,7 +1199,9 @@ impl Hold {
                 self.beaten &= self.calm == 0.;
                 if pushes != 0. && self.calm > 0. {
                     self.unheld = false;
-                    self.turned &= self.turns.is_some();
+                    if self.turns.is_none() {
+                        (self.turned, self.rolled) = (false, 0);
+                    }
                 } else if self.lifted && self.calm > 0.35 {
                     if self.can_turn(bike, how.across, &how) {
                         return;
@@ -1109,6 +1223,10 @@ impl Hold {
                 if bike.stand_load() > 0. {
                     self.eased = (self.eased + dt / how.eases).min(1.);
                 }
+                // It folds again where it is too steep for it, or over a hole.
+                let out = bike.stand_shoe().is_some();
+                let folds = self.out && !out;
+                self.out = out;
                 // One that still sinks in does so slowly. They see how far it has come.
                 let (s, c) = bike.yaw().sin_cos();
                 self.crept += (s * bike.velocity[0] + c * bike.velocity[2]) * dt;
@@ -1126,7 +1244,7 @@ impl Hold {
                     self.waits + dt
                 };
                 // With the nose down only the gear holds it, and in dirt that creeps.
-                let down = if slopes(bike)[1] < -how.across {
+                let down = if self.slopes(bike)[1] < -how.across {
                     4.
                 } else {
                     1.
@@ -1134,14 +1252,15 @@ impl Hold {
                 if self.calm > how.watches * down {
                     bike.lead_bars(None);
                     *self = Self::default();
-                } else if self.since > how.gives_up
+                } else if folds
+                    || self.since > how.gives_up
                     || self.waits > 2. * how.watches
                     || lean > how.leans
                     || self.eased == 1. && bike.speed() > ROLLS
                 {
                     // Over a ditch, in mud or on too steep a slope no stand bears. They take
                     // it back and turn it round, or keep hold of it.
-                    if self.can_turn(bike, LEVEL, &how) {
+                    if self.can_turn(bike, 1.5 * LEVEL, &how) || self.can_roll_on(bike, &how) {
                         self.turn_to(Stage::Holds);
                         return;
                     }

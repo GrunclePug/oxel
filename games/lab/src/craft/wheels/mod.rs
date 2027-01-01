@@ -285,7 +285,7 @@ impl Craft for Rolls {
     }
     fn off(&self) -> Option<f64> {
         let stands = self.with.stance.is_some() && !self.with.needs_lift();
-        stands.then(|| oxel_walker::motorcycle::Hold::off(&self.with))
+        stands.then(|| self.by_hand.off(&self.with))
     }
     fn steps_off(&mut self, side: f64) {
         self.by_hand.steps_off(&self.with, side);
@@ -420,7 +420,7 @@ impl Craft for Rolls {
         self.parting.step(wants, &self.with, dt);
         if self.manned {
             self.parking.wake();
-            self.by_hand.ridden(dt);
+            self.by_hand.ridden(&self.with, dt);
             self.with.lead_bars(None);
             self.with.side_stand(self.leaving.is_some());
         }
