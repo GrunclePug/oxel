@@ -3319,7 +3319,7 @@ impl Renderer {
                     actors.opaque(&mut p);
                 }
             }
-            let sources = frame.sources(s.settings.picture.woods.through as f32);
+            let sources = frame.sources(s.settings.picture.woods.leaf_light());
             bounce.illuminate_sky(cmd, sources, sky_light);
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))

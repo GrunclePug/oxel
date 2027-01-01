@@ -20,22 +20,15 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec4};
 use half::f16;
-use oxel_ground::{Location, systems::params};
+use oxel_ground::{
+    Location,
+    systems::{params, params::unit},
+};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{util::DeviceExt, *};
 
-/// Light passing through a leaf is yellower. The last channel is the
-/// fraction of the sun scattered towards the shaded side.
-pub(super) fn leaf_light(gain: f32) -> [f32; 4] {
-    [1.15 * gain, 1.1 * gain, 0.5 * gain, 0.6]
-}
-
 pub(super) fn constants() -> String {
-    let [r, g, b, sun] = leaf_light(1.);
-    format!(
-        "const OCCLUDERS={}u; const LEAF_LIGHT=vec4f({r:?},{g:?},{b:?},{sun:?});",
-        crate::OCCLUDERS
-    )
+    format!("const OCCLUDERS={}u;", crate::OCCLUDERS)
 }
 
 /// What a piece looks like. Colours are linear, and with a [`Skin`] they dye its pictures.
@@ -565,6 +558,14 @@ params! {
         pub cracks: f64 = 1., "cracks in bark" [0.0..=3., "×", 0.05];
         /// How bright leaves are with the sun behind them.
         pub through: f64 = 1., "light through leaves" [0.0..=3., "×", 0.05];
+        /// How much red a leaf transmits relative to its reflected colour.
+        pub leaf_red: f64 = 1.15, "red through leaves" [0.0..=2., "×", 0.05];
+        /// How much green a leaf transmits relative to its reflected colour.
+        pub leaf_green: f64 = 1.1, "green through leaves" [0.0..=2., "×", 0.05];
+        /// How much blue a leaf transmits relative to its reflected colour.
+        pub leaf_blue: f64 = 0.5, "blue through leaves" [0.0..=2., "×", 0.05];
+        /// Share of direct sunlight scattered towards the shaded side of a leaf.
+        pub leaf_sun: f64 = 0.6, "sun through leaves" [0.0..=1., unit::PERCENT, 0.05];
         /// How much darker leaves are inside a crown than at its edge.
         pub dark: f64 = 1., "darkness in crowns" [0.0..=1.8, "×", 0.05];
         /// How much of the soil that a fallen tree tore out hangs on its roots. 0 leaves them bare.
@@ -573,6 +574,18 @@ params! {
         pub splinters: f64 = 1., "length of splinters" [0.0..=3., "×", 0.05];
         /// How many roots stretch, slide out and tear between a tree that tips and the hole.
         pub roots: f64 = 1., "roots at the hole" [0.0..=1., "×", 0.25];
+    }
+}
+
+impl Woods {
+    pub(super) fn leaf_light(&self) -> [f32; 4] {
+        let gain = self.through as f32;
+        [
+            self.leaf_red as f32 * gain,
+            self.leaf_green as f32 * gain,
+            self.leaf_blue as f32 * gain,
+            self.leaf_sun as f32,
+        ]
     }
 }
 
