@@ -813,14 +813,6 @@ impl Hold {
         }
         let strong = [rider.leg, rider.paddles];
         self.work(who, bike, &lies, strong, [hips, gap], [slack, pushes], dt);
-        let wants = input.throttle != 0. || input.steer != 0.;
-        let parked = self.stage == Stage::Parks && self.eased == 1. && bike.rests_on_stand();
-        let level = self.slopes(bike)[1] > -how.across;
-        if self.parts && parked && level && wants {
-            // The stand has it, and they have somewhere to go.
-            bike.lead_bars(None);
-            *self = Self::default();
-        }
     }
 }
 
