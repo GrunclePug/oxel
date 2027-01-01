@@ -218,6 +218,7 @@ fn a_long_saved_drive_refreshes_only_the_levels_that_fell_behind() -> std::io::R
 
     // Two distant vertices cover all 1,280 edits. One lies on a cut.
     // Repeated views must neither regenerate the beds nor lose a cut.
+    w.bed.map.site.forget();
     calls.store(0, Ordering::Relaxed);
     for x in [160, 0] {
         let mut rise = if x == 0 { 0.125 } else { 0. };
@@ -443,6 +444,7 @@ fn a_second_look_needs_no_new_columns() {
     let mut mesh = Mesh::default();
     let start = Location::new(-94., 0., 212.);
     let mut look = |at| {
+        world.bed.map.site.forget();
         calls.store(0, Relaxed);
         world.mesh(at, 5., 0, &mut mesh);
         calls.load(Relaxed)
@@ -646,6 +648,7 @@ fn a_full_sheet_reads_without_new_ground() {
     patch.data[local(c)].sync();
     let own = patch.data[local(c)];
     map.dormant.insert(tile(c), Archive::exact(&mut patch));
+    map.site.forget();
     calls.store(0, Relaxed);
     assert_eq!(map.full(c), own);
     let look = crate::view::Look {

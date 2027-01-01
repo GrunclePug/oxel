@@ -30,6 +30,10 @@ impl Made {
         let kept = self.kept.read().unwrap_or_else(PoisonError::into_inner);
         kept.tiles.get(&key).cloned()
     }
+    #[cfg(test)]
+    pub fn clear(&self) {
+        *self.kept.write().unwrap_or_else(PoisonError::into_inner) = Kept::default();
+    }
     pub fn has(&self, key: Key) -> bool {
         let kept = self.kept.read().unwrap_or_else(PoisonError::into_inner);
         kept.tiles.contains_key(&key)

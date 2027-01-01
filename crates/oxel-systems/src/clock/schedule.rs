@@ -2,7 +2,24 @@
 //! seconds, so that tests need no real clock.
 use super::Rate;
 
-/// An interval so many times longer than a frame is a stall of the display.
+crate::params! {
+    /// How the picture stays even while the machine is too slow for the world.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct SlowMotion {
+        /// Share by which the world falls behind when the picture takes all of this care.
+        pub full: f64 = 0.1, "full care" [0.01..=1., "", 0.01];
+        /// Time that the poses in hand last beyond the next tick then.
+        pub spare: f64 = 0.05, "spare" [0.0..=0.2, "s", 0.005];
+        /// Time in which the picture comes to the pace for that.
+        pub eases: f64 = 0.03, "eases" [0.001..=0.5, "s", 0.005];
+        /// Longest time that a frame trails the newest tick, also for one long tick.
+        pub slowest: f64 = 0.4, "longest delay" [0.05..=1., "s", 0.01];
+        /// Highest pace, in that of the last second, while there are poses in hand.
+        pub catches_up: f64 = 1.1, "catches up" [1.0..=2., "", 0.05];
+    }
+}
+
+/// An interval so many times longer than usual is a stall, of the display or of a tick.
 const LATE: f64 = 2.5;
 /// Share of each interval in the mean length of a frame.
 const EVENS: f64 = 0.1;
@@ -10,16 +27,6 @@ const EVENS: f64 = 0.1;
 const CATCHES: f64 = 0.15;
 /// Real time in seconds in which the picture comes to the moment that it should show.
 const NEARER: f64 = 0.3;
-/// Share by which the world runs too slowly when the picture takes all of the care below.
-const SLOW: f64 = 0.1;
-/// Seconds that the poses in hand last beyond the next tick then,
-const SPARE: f64 = 0.05;
-/// in which the picture comes to the pace for that,
-const EASES: f64 = 0.03;
-/// and the longest time that a frame trails the newest tick.
-const SLOWEST: f64 = 0.4;
-/// With more poses in hand than that the picture may catch up as fast as ever.
-const CATCHES_UP: f64 = 1.1;
 /// Seconds between two frames before anybody has measured them.
 const FRAME: f64 = 1. / 60.;
 /// Beyond this much delay the past is dropped instead of caught up, in seconds.
@@ -200,6 +207,7 @@ pub(super) struct Playhead {
     usual: f64,
     /// Highest pace at which the poses in hand last until the next tick.
     pace: f64,
+    pub even: SlowMotion,
 }
 
 impl Playhead {
@@ -222,6 +230,7 @@ impl Playhead {
             ready: now,
             usual: tick,
             pace: 1.,
+            even: SlowMotion::default(),
         }
     }
     /// Reserve interpolation room in real seconds so a single late step does not
@@ -239,7 +248,7 @@ impl Playhead {
     }
     /// How much of the care for slow motion the picture needs, from 0 to 1.
     fn slow(&self) -> f64 {
-        ((1. - self.motion_rate) / SLOW).clamp(0., 1.)
+        ((1. - self.motion_rate) / self.even.full).clamp(0., 1.)
     }
     fn target_delay(&self) -> f64 {
         let floor = self.reserve_floor * self.speed;
@@ -253,7 +262,7 @@ impl Playhead {
         let delay = (delay + margin).max(floor).min(PATIENCE);
         if self.reserve_floor > 0. {
             // One tick may take twice as long as usual.
-            (delay + self.slow() * self.usual).min(SLOWEST)
+            (delay + self.slow() * self.usual).min(self.even.slowest)
         } else {
             delay
         }
@@ -281,7 +290,7 @@ impl Playhead {
             return;
         }
         // One hitch says little about the ticks after it.
-        let since = (ready - self.ready).clamp(0., 2.5 * self.usual);
+        let since = (ready - self.ready).clamp(0., LATE * self.usual);
         self.usual += 0.5 * (since - self.usual);
         self.ready = ready;
         let slot = self.slot_at(ready);
@@ -364,7 +373,7 @@ impl Playhead {
         // takes, and the picture would stand still before each of them. The poses in hand
         // have to last until the next tick is usually there. That slows the picture evenly,
         // and not at the end of each tick.
-        let spare = self.slow() * SPARE * self.speed;
+        let spare = self.slow() * self.even.spare * self.speed;
         let limit = if self.reserve_floor > 0.
             && !turning
             && !stalled
@@ -374,9 +383,9 @@ impl Playhead {
         {
             let left = (latest - self.motion).max(0.);
             let wait = (self.ready + self.usual - last_frame).max(0.) + spare;
-            let eased = -(-dt / (EASES * self.speed)).exp_m1();
-            self.pace += ((left / wait).min(CATCHES_UP) - self.pace) * eased;
-            let last = -left * (-4. * dt / spare).exp_m1();
+            let eased = -(-dt / (self.even.eases * self.speed)).exp_m1();
+            self.pace += ((left / wait).min(self.even.catches_up) - self.pace) * eased;
+            let last = -left * (-dt / (0.25 * spare)).exp_m1();
             limit.min(self.motion + last.min(self.pace * dt))
         } else {
             self.pace = 1.;

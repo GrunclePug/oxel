@@ -1809,6 +1809,7 @@ mod tread_tests {
         let mut b = Stone(Location::at_cell(512, 512), 0., [0.; 3]);
         let dt = 1. / 60.;
         world.step_among(dt, Controls::default(), None, &mut [&mut a, &mut b]);
+        world.bed.map.site.forget();
         reads.store(0, Ordering::Relaxed);
         world.step_among(dt, Controls::default(), None, &mut [&mut a, &mut b]);
         assert_eq!(reads.load(Ordering::Relaxed), 0, "rebuilt distant ground");

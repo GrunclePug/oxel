@@ -2152,6 +2152,7 @@ fn successive_saves_compare_against_the_same_generated_ground() -> io::Result<()
         patch.data[53].env.water.depth = depth;
         let saved = Archive::exact(&mut patch);
         calls.store(0, Ordering::Relaxed);
+        site.forget();
         map.sleep_tiles(vec![(key, saved)], false);
         map.flush()?;
         if depth < 0.5 {
@@ -2184,7 +2185,7 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
     let mut patch = Patch::new([0, 0], &site, 0);
     let sheet = Archive::exact(&mut patch);
     let dir = tempfile::tempdir()?;
-    let store = Store::open(site, &dir.path().join("trail"), 7, 42, 1)?;
+    let store = Store::open(site.clone(), &dir.path().join("trail"), 7, 42, 1)?;
     let mut writing = Writing::default();
     let dirty: Vec<_> = (-512..512)
         .map(|x| {
@@ -2205,6 +2206,7 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
         .enumerate()
     {
         calls.store(0, Ordering::Relaxed);
+        site.forget();
         store
             .writer
             .commit(group, Default::default(), None, None, &mut writing)?;
@@ -2918,11 +2920,13 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
     // Measure exact single-corner and single-tile generator cost for this site.
     let probe_calls = Arc::new(AtomicUsize::new(0));
     let probe = make(probe_calls.clone(), None);
+    probe.bed.map.site.forget();
     probe_calls.store(0, Ordering::Relaxed);
     let _ = probe.bed.map.site.initial(Location::ZERO.cell);
     let per_corner = probe_calls.swap(0, Ordering::Relaxed);
     let _ = probe.bed.map.site.tile([0, 0]);
     let per_tile = probe_calls.swap(0, Ordering::Relaxed);
+    assert!(per_corner > 0 && per_tile > 0, "nothing counts here");
     let total_tiles = near_resident.len() + outer_resident.len() + distant.len();
     let far_calls = total_tiles * 4 * per_corner;
     let expected_open_calls = far_calls + (near_resident.len() + outer_resident.len()) * per_tile;
@@ -2937,6 +2941,7 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
     for &key in &outer_resident {
         reopened.bed.map.ensure(key, 1);
     }
+    reopened.bed.map.site.forget();
     calls.store(0, Ordering::Relaxed);
     reopened.open_slot(&path, 9, 42, 1, 64 << 20)?;
     let generated = calls.load(Ordering::Relaxed);
@@ -2979,6 +2984,7 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
     for &key in near_resident.iter().chain(&outer_resident) {
         all_near.bed.map.ensure(key, 0);
     }
+    all_near.bed.map.site.forget();
     exact_calls.store(0, Ordering::Relaxed);
     all_near.open_slot(&path, 9, 42, 1, 64 << 20)?;
     let actual_exact = exact_calls.load(Ordering::Relaxed);
@@ -3009,6 +3015,7 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
                 (key, cancelled.bed.map.patches[slot].data.to_vec())
             })
             .collect();
+        cancelled.bed.map.site.forget();
         calls.store(0, Ordering::Relaxed);
         stop.store(false, Ordering::Relaxed);
         let err = cancelled

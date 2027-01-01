@@ -29,16 +29,18 @@ pub struct Parking {
 /// What the water does to a vehicle that stands still in it.
 #[derive(Clone, Copy, Default)]
 struct Soaked {
-    /// Push in N and N m. The first step still settles after the short ones before it, so
-    /// the second one counts.
+    /// Push in N and N m, as it was [`SETTLES`] seconds into the rest.
     push: [f64; 6],
-    steps: u32,
+    /// Seconds that it rests.
+    rested: f64,
     /// Height of the shoe of the side stand over the ground, m.
     shoe: Option<f64>,
 }
 /// The ground takes a change of the push up to this without anything moving, in N and N m.
 /// The pickup has the same limit.
 const HIDDEN: f64 = 100.;
+/// Time in seconds in which the push still settles after the last full step.
+const SETTLES: f64 = 0.1;
 
 impl Parking {
     pub fn asleep(&self) -> bool {
@@ -126,10 +128,10 @@ impl Parking {
         let ([a, b, c], [d, e, f]) = v.momenta();
         let push = [a, b, c, d, e, f].map(|j| j / dt);
         v.halt();
-        soaked.steps = soaked.steps.saturating_add(1);
-        if soaked.steps <= 2 {
+        if soaked.rested < SETTLES {
             soaked.push = push;
         }
+        soaked.rested += dt;
         self.soaked = Some(soaked);
         let hidden = |(now, was): (f64, f64)| (now - was).abs() < HIDDEN;
         if !push.into_iter().zip(soaked.push).all(hidden) {
