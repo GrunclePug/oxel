@@ -178,8 +178,12 @@ impl Vehicle {
         body.displacement[0] += body.velocity[0] * dt;
         // Knees and elbows are springs that they set. What they do not hold goes into their own
         // motion against the machine.
+        // Where they weigh little they stretch their legs slowly, or they would jump off and take
+        // the machine along.
+        let light = (self.gravity / STANDARD_GRAVITY).min(1.).sqrt();
+        let knees = trunk.knees * if target[1] > 0. { light } else { 1. };
         let springs = [
-            (1, trunk.knees, [-trunk.pulls, trunk.legs]),
+            (1, knees, [-trunk.pulls, trunk.legs]),
             (2, trunk.elbows, [-trunk.arms, trunk.arms]),
         ];
         for (k, rate, [least, most]) in springs {
@@ -199,7 +203,13 @@ impl Vehicle {
                 continue;
             }
             let saddle = k == 1 && beyond < 0.;
-            body.torn |= !saddle && body.velocity[k].abs() > trunk.grips;
+            // Ahead of them is the tank, unless it stands on its nose.
+            let holds = if k == 2 && beyond > 0. {
+                trunk.grips.max(trunk.tank * up[1] / self.gravity)
+            } else {
+                trunk.grips
+            };
+            body.torn |= !saddle && body.velocity[k].abs() > holds;
             body.displacement[k] -= beyond;
             body.velocity[k] = 0.;
         }

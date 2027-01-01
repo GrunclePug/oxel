@@ -734,7 +734,11 @@ impl Vehicle {
         let ahead = if rear.grounded {
             ahead
         } else {
-            ahead.min(trunk.drops * self.forward()[1].clamp(-1., 1.).asin())
+            // A rear wheel that races in the air shoots the machine ahead as it lands. They
+            // hear the engine, and lean into that.
+            let races = rear.omega * rear.mount.tyre.radius - speed;
+            let nose = self.forward()[1].clamp(-1., 1.).asin();
+            ahead.min(trunk.drops * nose) + trunk.lands * races.max(0.)
         };
         let ahead = ahead.clamp(-trunk.behind, trunk.over);
         // The tank is in the way of the hips.

@@ -165,6 +165,8 @@ params! {
         pub reaches: f64 = 0.5, "reaches" [0.1..=0.8, unit::CENTIMETRE, 0.01];
         /// The jerk at the end of that which their hands can still hold.
         pub grips: f64 = 1.3, "holds on to a jerk of" [0.1..=10., "m/s", 0.1];
+        /// How hard they can run up against the tank and stay on.
+        pub tank: f64 = 3., "stays on behind the tank up to" [0.1..=10., "m/s", 0.1];
         /// Share of its load that they try to keep on either wheel as it pulls or brakes.
         pub keeps: f64 = 0.3, "keeps on the light wheel" [0.0..=0.9, unit::PERCENT, 0.05];
         /// How far over the bars they get.
@@ -179,6 +181,8 @@ params! {
         pub clears: f64 = 0.6, "rises over the tank" [0.0..=2., "", 0.05];
         /// How far back they hang from a nose that drops in the air.
         pub drops: f64 = 0.6, "hangs back from a drop" [0.0..=2., "m/rad", 0.05];
+        /// How far ahead they lean there for each m/s by which the rear wheel races.
+        pub lands: f64 = 0.01, "leans into a landing under power" [0.0..=0.1, "s", 0.005];
         /// How far ahead they are while they heave it out of a hole.
         pub heaves: f64 = 0.24, "ahead to heave" [0.0..=0.5, unit::CENTIMETRE, 0.01];
     }
@@ -245,8 +249,11 @@ params! {
         pub backs: [f64; 2] = [-0.24, 0.33];
         /// How far behind it, one after the other, both boots go that heave it ahead, m.
         pub heaves: [f64; 2] = [0.2, 0.5];
-        /// Time for a boot to the next foothold.
-        pub swings: f64 = 0.42, "sets a boot anew in" [0.1..=2., "s", 0.02];
+        /// Time for a boot to the next foothold on the way back, where the other leg pushes
+        /// meanwhile.
+        pub swings: f64 = 0.8, "steps back in" [0.1..=2., "s", 0.02];
+        /// And to set both of them for a push out of a hole.
+        pub sets: f64 = 0.42, "sets a boot to heave in" [0.1..=2., "s", 0.02];
         /// How high they lift a boot for the next step.
         pub lifts: f64 = 0.078, "lifts the boot" [0.01..=0.3, unit::CENTIMETRE, 0.005];
         /// How high over the ground it waits for its turn.
