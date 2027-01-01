@@ -72,3 +72,15 @@ These are the assumptions of the simulation. This is not a field manual.
   above, an overhanging end below. [Limbing and bucking](https://www.osha.gov/etools/logging/manual-operations/limbing-bucking)
   also require checking for spring-loaded branches and staying uphill of wood
   that can roll.
+
+## Lodged trees
+
+The [WorkSafe guidance on manual felling, §§21.9–21.10](https://www.worksafe.govt.nz/topic-and-industry/forestry/safe-practice-for-forestry-and-harvesting-operations/part-e-mobile-plant-and-harvesting/21-0-managing-the-risks-manual-tree-felling/)
+distinguishes a brush against a neighbour from a tree caught in its crown.
+Both can move again. In a [study of lodged Norway spruce, §4](https://www.mdpi.com/1999-4907/11/11/1225)
+the support trees stood less than 5.78 m away and the supported stems
+were 76–83° above horizontal. This was a sample of hang-ups, not a
+distance or lateral offset at which every impact should lodge. In the
+simulation the remaining length, contact forces and damage to branches
+decide whether a stem stays supported, rebounds or slides clear. The
+operator checks for standing trees in the lay before starting a cut.

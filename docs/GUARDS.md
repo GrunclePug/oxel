@@ -184,6 +184,17 @@ on the resulting skeleton and tool.
   slot with an edited bed and an unfinished pine and rejects a newer wood
   version without losing the terrain.
 
+[Contact with another tree](../crates/oxel-plants/tests/forest.rs)
+`a_falling_tree_meets_its_neighbour` keeps the two sustained hangs at
+their actual 30 cm stump height. The same 25 cm spruce also meets a
+35 cm spruce 6 m ahead and 5 cm off its line with a 40 cm stump. Its
+top must still be over 90% of standing height at 12 s. When it slides
+off the crown the stems must clear one another on the same side all
+the way down. Loose and hanging timber must be still at 30 s. Only
+the rooted 10 cm neighbour at 6 m may still sway. In the trace its top
+moved 5.8 cm from 29.5 to 30 seconds and stopped at 34.5 s. The test
+requires it to settle by 35 s.
+
 # Ground mesh guards
 
 [Mesh tests](../crates/oxel-ground/src/mesh/anew.rs) and
