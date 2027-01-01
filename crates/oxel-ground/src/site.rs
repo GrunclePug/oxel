@@ -219,6 +219,12 @@ impl Site {
         self.made.put(key, &cells);
         cells
     }
+    /// Let go of the tiles that it worked out. Who counts how often the generator is asked
+    /// does this first, or the answer is 0 for whatever somebody has asked for already.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.made.clear();
+    }
     /// Whether [`Self::tile`] has to work out this one.
     pub(crate) fn is_new(&self, key: Key) -> bool {
         self.repeated.is_none() && !self.made.has(key)

@@ -3229,6 +3229,7 @@ mod solid_tests {
         w.bed.debris.laid.push(clod);
 
         // Unchanged active fine tile: multiple 1/8 s probe windows must not call Geology::ground.
+        w.bed.map.site.forget();
         let before_steady = calls.load(Relaxed);
         for _ in 0..20 {
             w.step_empty(1. / 60., here);
@@ -3269,6 +3270,7 @@ mod solid_tests {
             w.bed.map.index(lower_at.cell).is_none(),
             "expected tile at clod to have retired"
         );
+        w.bed.map.site.forget();
         let before_retired = calls.load(Relaxed);
         for _ in 0..30 {
             w.step_empty(1. / 60., far);
