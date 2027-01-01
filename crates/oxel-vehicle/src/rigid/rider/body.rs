@@ -54,7 +54,7 @@ impl Body {
     // Seated whole-body centre near the waist. The rider sits just off
     // centre to balance the asymmetric machine. Preserve a positive inertia
     // about the bare frame's own centre even for workshop edits to the mass.
-    fn seated(build: &Build, mass: f64) -> Vec3 {
+    pub(super) fn seated(build: &Build, mass: f64) -> Vec3 {
         let frame = &build.body;
         let at = [-0.012, 0.21, -0.14];
         let inertia = frame.inertia.into_iter().fold(f64::INFINITY, f64::min);
@@ -218,6 +218,61 @@ impl Vehicle {
     }
 }
 
+impl Rider {
+    /// Turning the trunk about the hips advances its weight by Δsin times
+    /// the arm and lowers it by −Δcos times that arm. The hips travel only
+    /// the rest of the way. At the back of the saddle they can sit upright.
+    pub(super) fn fold(&self, along: f64) -> [f64; 3] {
+        let trunk = self.ways.trunk;
+        let start = self.ways.seat.stoops;
+        let end = trunk.tucks.max(start);
+        let sine = (start.sin() + along / trunk.high).clamp(0., end.sin());
+        let angle = sine.asin();
+        let ahead = trunk.high * (sine - start.sin());
+        let down = trunk.high * (start.cos() - angle.cos()).max(0.);
+        [along - ahead, down, angle - start]
+    }
+
+    /// Share a rise of the hips between lifting the rider's weight
+    /// and turning the trunk forward. For a given rise of the weight
+    /// spend at most as much travel folding as lifting.
+    pub(super) fn bending(&self, rise: f64) -> f64 {
+        let trunk = self.ways.trunk;
+        let start = self.ways.seat.stoops;
+        let cosine = start.cos() - rise.max(0.) / trunk.high;
+        let angle = cosine.clamp(0., 1.).acos().min(trunk.tucks);
+        (trunk.high * (angle.sin() - start.sin())).clamp(0., trunk.folds)
+    }
+
+    /// With room over the tank, the hips slide ahead after an ordinary
+    /// bend. Otherwise fold just far enough that the hips clear it. For
+    /// trunk angle θ and tank slope c, the clearance gained by bending
+    /// is h times the fall in cos θ − c sin θ.
+    pub(super) fn pose(&self, rise: f64, along: f64, walking: f64) -> [f64; 3] {
+        let trunk = self.ways.trunk;
+        // Standing up on the boots lets the hips move ahead at
+        // the same time as the shoulders, from the first lift.
+        let folds = trunk.folds + walking * (self.bending(rise) - trunk.folds);
+        if along <= folds {
+            return self.fold(along);
+        }
+        let s = self.ways.seat.stoops;
+        let c = trunk.clears;
+        let air = s.cos() - c * s.sin() - (c * along - rise) / trunk.high;
+        let angle = (air / c.hypot(1.)).clamp(-1., 1.).acos() - c.atan();
+        let ahead = trunk.high * (angle.min(trunk.tucks).sin() - s.sin());
+        let fold = ahead.max(folds).min(along);
+        let [hip, down, bend] = self.fold(fold);
+        [along - fold + hip, down, bend]
+    }
+
+    /// Least rise of the rider's mass centre that still clears the tank.
+    pub(super) fn over_tank(&self, along: f64) -> f64 {
+        let [hip, down, _] = self.fold(along);
+        (self.ways.trunk.clears * hip - down).max(0.)
+    }
+}
+
 impl Vehicle {
     /// Where the hips of the rider are from the middle of the saddle, in frame axes, and how
     /// much farther than usual the trunk folds ahead, rad. Weight goes ahead and back with the
@@ -226,10 +281,15 @@ impl Vehicle {
         let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
             return ([0.; 3], 0.);
         };
-        let trunk = &r.ways.trunk;
         let [_, rise, along] = s.body.displacement;
-        let folds = along.clamp(-0.5 * trunk.folds, trunk.folds);
-        ([s.shift, rise, along - folds], folds / trunk.bends)
+        let [hip, down, bend] = r.pose(rise, along, self.feels.walks);
+        // Some of that bend already goes into keeping both hands on the
+        // grips and ducking from the wind in the ordinary seated pose.
+        let how = r.ways.seat;
+        let stoop = how.ducks * self.speed().min(how.fast)
+            + how.follows * self.wheels[0].steer.abs()
+            + (1. - s.person.scale()).max(0.) * how.reaches;
+        ([s.shift, rise + down, hip], bend - stoop.min(bend.max(0.)))
     }
 }
 

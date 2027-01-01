@@ -203,6 +203,7 @@ impl Vehicle {
         self.feels.swing = 0.;
         if let Some(s) = self.stance.as_deref_mut() {
             s.body.rest();
+            s.fork = 0.;
         }
         for w in &mut self.wheels {
             (w.velocity, w.omega, w.travel_rate) = ([0.; 3], 0., 0.);

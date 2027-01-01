@@ -1,0 +1,173 @@
+//! From a desired course rate to the torque the rider can actually supply.
+//! Angles below are rotations of the fork about its raked axis.
+use super::*;
+
+impl Vehicle {
+    /// The front hub and axle move with the fork as well as the
+    /// frame. The guide is parallel to the kingpin and the axle is
+    /// perpendicular, so neither component includes slide or spin.
+    /// Return both velocities in frame axes.
+    pub(in crate::rigid) fn fork_motion(&self, i: usize) -> Option<[Vec3; 2]> {
+        if i != 0 {
+            return None;
+        }
+        let rate = self.stance.as_deref()?.fork;
+        if rate == 0. {
+            return None;
+        }
+        let w = &self.wheels[i];
+        let turn = scale(w.mount.kingpin, rate);
+        let arm = sub(w.local_position(), w.mount.pivot);
+        Some([cross(turn, arm), turn])
+    }
+}
+
+pub(super) struct Fork {
+    pub course: f64,
+    /// Sideways travel of the patch opposite a change of course, m/rad.
+    pub trail: f64,
+    /// Change in roll moment per radian of front wheel course.
+    pub couple: f64,
+    pub rake: f64,
+    pub twist: f64,
+    inertia: f64,
+    load: f64,
+}
+
+impl Fork {
+    pub fn at(v: &Vehicle) -> Self {
+        let w = &v.wheels[0];
+        let axis = w.mount.kingpin;
+        let axle = w.local_axle();
+        let world = rotate(v.orientation, axle);
+        let left = unit_or(cross(Y, v.forward()), X);
+        let course = (-dot(world, cross(left, Y))).atan2(dot(world, left));
+        let hub = sub(w.local_position(), w.mount.pivot);
+        let arm = cross(axis, hub);
+        let inertia = 0.5 * w.inertia() + w.mass() * dot(arm, arm);
+        let up = inverse(v.orientation, w.normal);
+        let rim = v.moulds[0].support(axle, scale(up, -1.));
+        let at = add(hub, add(rim, scale(up, w.deflection)));
+        let along = unit_or(cross(axle, up), Z);
+        let side = cross(up, along);
+        let push = add(
+            scale(up, w.normal_load),
+            add(scale(along, w.tractive_force), scale(side, w.lateral_force)),
+        );
+        let spin = scale(axle, w.omega * w.inertia());
+        let gyro = cross(inverse(v.orientation, v.angular_velocity), spin);
+        // The tread turns with the wheel, but ploughing resistance acts
+        // at the hub. Its lever can be on the other side of the stem.
+        let radius = -dot(axle, cross(sub(at, hub), along));
+        let tread = w.torque / radius.max(0.01);
+        let hub_pull = w.tractive_force - tread;
+        let plough = cross(sub(hub, at), scale(along, hub_pull));
+        let load = dot(axis, sub(add(cross(at, push), plough), gyro));
+        // Course is a turn about the vertical. Project both the axle
+        // offset and the travel of the round tyre onto that plane.
+        let up = axis[1].max(0.1);
+        let axis_up = dot(axis, inverse(v.orientation, Y)).max(0.1);
+        let forward = inverse(v.orientation, cross(left, Y));
+        let offset = dot(arm, inverse(v.orientation, left));
+        let trail = (-w.mount.tyre.core * dot(axis, forward) - offset) / axis_up;
+        let twist = trail * tread - arm[0] / up * hub_pull;
+        Self {
+            course,
+            trail,
+            couple: trail * w.normal_load + radius * hub_pull,
+            twist,
+            rake: -axis[2] / up,
+            inertia,
+            load,
+        }
+    }
+
+    /// A steering rate is a request. The hands must overcome the trail
+    /// moment, fork flop and gyroscopic reaction before the wheel turns.
+    /// The ordinary steering transport keeps the momentum of both bodies.
+    pub fn turn(&self, v: &Vehicle, r: &Rider, course: f64, dt: f64) -> f64 {
+        let w = &v.wheels[0];
+        let steering = v.build.steering;
+        let (left, forward) = course.sin_cos();
+        let side = unit_or(cross(Y, v.forward()), X);
+        let way = add(scale(side, left), scale(cross(side, Y), forward));
+        let [x, y, z] = inverse(v.orientation, way);
+        let [_, up, back] = w.mount.kingpin;
+        let angle = x.atan2(z * up - y * back);
+        let wanted = (angle - w.steer) / dt;
+        let s = v.stance.as_deref().expect("a rider at the bars");
+        let limit = r.ways.bars.torque;
+        let hand = (self.inertia * (wanted - s.fork) / dt - self.load).clamp(-limit, limit);
+        let rate = s.fork + (hand + self.load) * dt / self.inertia;
+        let new = w.steer + rate.clamp(-steering.rate, steering.rate) * dt;
+        new.clamp(-steering.lock, steering.lock)
+    }
+}
+
+/// Speed from which the hands can stop short of a slip limit.
+/// The patch moves by trail times the course rate, equivalent
+/// to another lead time in addition to the stopping distance.
+fn arriving(gap: f64, lead: f64, decel: f64) -> f64 {
+    let paid = lead * decel;
+    ((paid * paid + 2. * decel * gap.abs()).sqrt() - paid).copysign(gap)
+}
+
+impl Ride {
+    pub(super) fn hands(&self, v: &Vehicle, r: &Rider) -> [f64; 2] {
+        let bar = r.ways.bars;
+        let steer = v.build.steering;
+        let course = self.fork.course;
+        let stops = [-steer.lock, steer.lock]
+            .map(|stop| ((stop - course) / bar.feels).clamp(-steer.rate, steer.rate));
+        // A rubber brush gives no more side thrust when steered
+        // through a greater angle than the one that saturates it.
+        // Leave enough room to straighten the fork on landing, even
+        // if the first request to catch a fall would be full lock.
+        let wheel = &v.wheels[0];
+        let tyre = self.front;
+        if tyre.load == 0. || bar.torque == 0. {
+            return stops;
+        }
+        let across = self.across - self.height() * self.rate + self.a * self.turns;
+        let way = across.atan2(self.v);
+        let speed = self.v.hypot(across);
+        let lead = self.fork.trail.max(0.) / speed;
+        let inertia = self.fork.inertia.max(1e-6);
+        let enough = tyre.lateral() / tyre.load.max(1.);
+        let roll = self.bank - self.road.slope;
+        let rolls = (wheel.patch_speed.hub + wheel.patch_speed.slip).abs();
+        let moving = if tyre.camber > 0. {
+            ease(self.speed / r.crawls)
+        } else {
+            1. - self.leg
+        };
+        let share = ease(rolls / self.v) * moving;
+        let [low, high] = [0, 1].map(|i| {
+            let force = if i == 0 { -enough } else { enough };
+            let slip = tyre.angle(wheel, force, roll, speed, r);
+            // Rubber returns slip speed divided by speed. Soil
+            // already returns an angle. With a sticking tread the
+            // rider still has to allow for error in lateral speed.
+            let slip = if tyre.camber > 0. {
+                slip.clamp(-1., 1.).asin()
+            } else if tyre.shear {
+                slip
+            } else {
+                slip + bar.drifts.atan2(speed).copysign(force)
+            };
+            let gap = way + slip - course;
+            let moment = (bar.torque - self.fork.load * gap.signum()).max(0.);
+            let safe = arriving(gap, lead, moment / inertia).clamp(stops[0], stops[1]);
+            stops[i] + share * (safe - stops[i])
+        });
+        [low, high.max(low)]
+    }
+}
+
+#[test]
+fn trail_and_stopping_travel_together_exhaust_the_angle() {
+    for gap in [-0.5, -0.05, 0., 0.04, 0.3] {
+        let u = arriving(gap, 0.03, 170.);
+        assert!((0.03 * u + u * u.abs() / 340. - gap).abs() < 1e-12);
+    }
+}

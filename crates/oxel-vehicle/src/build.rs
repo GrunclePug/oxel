@@ -595,10 +595,6 @@ params! {
         pub leans: f64 = 0.80, "lean" [0.05..=1.2, unit::DEGREE, unit::DEGREE.one];
         /// How much of the grip under them they dare to use for a lean.
         pub trusts: f64 = 0.85, "trust in the grip" [0.05..=1.5, unit::PERCENT, 0.05];
-        /// How fast they bring a lean about.
-        pub quick: f64 = 4.5, "quickness" [0.5..=12., "rad/s", 0.1];
-        /// How well they damp it. With little of it they sway.
-        pub calm: f64 = 0.9, "calm" [0.1..=3., unit::PERCENT, 0.05];
         /// With this much swing at most they turn their trunk against a machine that tips over,
         /// also in a jump. Back on the ground they have to straighten up again.
         pub throws: f64 = 15., "swing of the body" [0.0..=60., "N m s", 1.];
@@ -615,8 +611,6 @@ params! {
         pub weighs: f64 = 75., "weight" [1.0..=200., "kg", 1.];
         /// How hard they push it along then, as far as their boots hold, and lift it.
         pub paddles: f64 = 300., "push of the feet" [0.0..=600., "N", 10.];
-        /// How far past the direction of travel they steer to shear loose ground.
-        pub shear_angle: f64 = 0.12, "steering slip on soil" [0.0..=0.4, unit::DEGREE, unit::DEGREE.one];
         /// Share of the usual lean they risk while the ground gives way.
         pub trail: f64 = 0.55, "lean on loose ground" [0.1..=1., unit::PERCENT, 0.05];
         /// The rider walks the machine up to this speed.
@@ -776,8 +770,8 @@ impl Build {
             return Err("somebody balances on two wheels");
         };
         let sizes = [
-            r.leans, r.trusts, r.quick, r.stands, r.dabs, r.foot[0], r.leg, r.weighs, r.pace,
-            r.effort, r.backs, r.calm, r.crawls, r.tips,
+            r.leans, r.trusts, r.stands, r.dabs, r.foot[0], r.leg, r.weighs, r.pace, r.effort,
+            r.backs, r.crawls, r.tips,
         ];
         let sizes = sizes.iter().all(|&v| v > 0.)
             // The sole is sampled on a grid when fitting a saved rider.

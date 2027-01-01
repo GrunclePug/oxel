@@ -25,6 +25,15 @@ pub(super) struct Sees {
 }
 
 impl Ahead {
+    pub(super) fn climbing(&self, approach: f64, base: f64) -> bool {
+        self.rough
+            .is_some_and(|[first, last]| first <= approach && last >= -base)
+    }
+
+    pub(super) fn landing(&self) -> bool {
+        self.lands.is_some()
+    }
+
     pub(in crate::rigid) fn valid(&self) -> bool {
         self.seen.is_finite()
             && self
@@ -143,4 +152,25 @@ impl Vehicle {
         });
         raised
     }
+}
+
+/// Written by the version 11 rider while above a flat road. A row
+/// written by today's structs could not catch the loss of `lands`.
+#[test]
+fn a_saved_rider_remembers_the_landing() -> std::io::Result<()> {
+    let row = include_bytes!("../../../data/rigs/motorcycle-v11.bin");
+    oxel_systems::state::payload(*b"RIGS", 11, row)?;
+    let (v, parked) = crate::state::decode(row)?;
+    let test = |v: &Vehicle| {
+        let rider = v.stance.as_deref().unwrap();
+        assert_eq!(rider.person.height, 1.81);
+        assert_eq!(rider.ahead.lands, Some(0.));
+        assert!(!rider.on_pedal());
+        assert_eq!(rider.fork, 0.);
+    };
+    test(&v);
+    let saved = crate::state::encode(&v, &parked)?;
+    oxel_systems::state::payload(*b"RIGS", 12, &saved)?;
+    test(&crate::state::decode(&saved)?.0);
+    Ok(())
 }

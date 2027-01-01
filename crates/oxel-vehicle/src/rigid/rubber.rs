@@ -77,13 +77,18 @@ impl Rubber {
     pub fn bent(&self) -> [f64; 2] {
         self.now
     }
+    /// Invert the brush response along the direction of its bend.
+    /// The stiffness for that direction turns this into a slip ratio.
+    pub fn strain(holds: f64, grip: f64) -> f64 {
+        let most = 3. * grip.max(1e-6);
+        let left = (1. - 3. * holds.abs() / most).max(0.);
+        most * (1. - left.cbrt()) * holds.signum()
+    }
+
     /// The slip angle in rad at which a tyre holds this much of its load to one side, out
     /// of the `grip` there is, while it leans to that side with this slope.
     pub fn angle(tyre: &Tyre, holds: f64, leans: f64, grip: f64) -> f64 {
-        let most = 3. * grip.max(1e-6);
-        let left = (1. - 3. * holds.abs() / most).max(0.);
-        let slips = most * (1. - left.cbrt()) * holds.signum();
-        (slips - tyre.cambers * leans) / tyre.corners
+        (Self::strain(holds, grip) - tyre.cambers * leans) / tyre.corners
     }
 }
 

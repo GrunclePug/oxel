@@ -84,13 +84,13 @@ impl Steps {
 impl Vehicle {
     /// How deep a wheel sits in a hole, m: the ground before and behind it over its lowest
     /// point.
-    fn sits(&self, wheel: usize, ground: &impl Road) -> f64 {
+    fn sits(&self, wheel: usize, span: f64, ground: &impl Road) -> f64 {
         let w = &self.wheels[wheel];
         let radius = w.mount.tyre.radius;
         let [x, _, z] = self.forward();
         let level = unit_or([x, 0., z], Z);
         let rim = |way: f64| {
-            let [x, _, z] = add(w.position, scale(level, way * 1.4 * radius));
+            let [x, _, z] = add(w.position, scale(level, way * span * radius));
             ground.height(x, z)
         };
         0.5 * (rim(1.) + rim(-1.)) - (w.position[1] - radius)
@@ -99,23 +99,31 @@ impl Vehicle {
     /// Whether they have to walk it, and how much of their weight is on their boots by now.
     pub(super) fn walks(&mut self, rider: &Rider, input: Controls, ground: &impl Road, dt: f64) {
         let how = &rider.ways.feet;
-        let ahead = dot(self.velocity, self.forward());
         let speed = self.velocity[0].hypot(self.velocity[2]);
+        // A powered skid can show no progress at all along the frame.
+        // Only plant both feet for a heave if both ends have bogged down.
+        let moving = self.wheels.iter().fold(speed, |fast, w| {
+            fast.max(w.velocity[0].hypot(w.velocity[2]))
+        });
         let pulls = input.throttle > how.means && !input.brake;
         let tips = self.tips();
-        let deep =
-            ahead.abs() < how.on_below && self.sits(0, ground).max(self.sits(1, ground)) > how.sunk;
+        let forward = dot(self.velocity, self.forward()).abs();
+        let deep = moving < how.on_below
+            && self
+                .sits(0, how.rim, ground)
+                .max(self.sits(1, how.rim, ground))
+                > how.sunk;
         let Some(s) = self.stance.as_deref_mut() else {
             return;
         };
         // The tread that has gone by, less than a tenth of which got them on.
         let spins = if pulls {
-            s.spun + (s.slips[1] - 10. * ahead.abs()) * dt
+            s.spun + (s.slips[1] - 10. * forward) * dt
         } else {
             0.
         };
         s.spun = spins.clamp(0., 2. * how.spun);
-        let deep = pulls && (deep || s.spun > how.spun);
+        let deep = pulls && (deep || (moving < how.on_below && s.spun > how.spun));
         // Whoever falls to one side has something else to do.
         let falls = (tips - s.level()).abs() > how.over * rider.tips;
         let steps = &mut s.steps;
@@ -136,7 +144,7 @@ impl Vehicle {
             let mut plants = [None; 2];
             let mut swings = [0.; 2];
             for foot in 0..2 {
-                if s.feet[foot].out > 0.99
+                if stance::ready(s.feet[foot].out) > 0.
                     && let Some(sole) = self.feels.soles[foot]
                 {
                     let mut at = add(self.position, rotate(self.orientation, sole));
@@ -160,29 +168,62 @@ impl Vehicle {
         *walks += (wants - *walks).clamp(-rider.sits_down * dt, rider.stands_up * dt);
     }
 
-    /// How far whoever heaves with both legs is off the saddle and ahead, m: as high as legs
-    /// that stretch back to their boots leave the hips.
-    pub(super) fn gets_up(&self, r: &Rider) -> Option<(f64, f64)> {
-        use oxel_systems::person::{ANKLE, HIP, PELVIS};
+    /// Ask both legs how high they could rise and still press the
+    /// ground. A tuck lowers the rider's mass relative to their hips.
+    /// Treating the rise of the hips as a rise of the mass by as much
+    /// again can leave both boots hanging clear of the ground.
+    pub(super) fn gets_up(&self, r: &Rider, press: f64, ground: &impl Road) -> Option<(f64, f64)> {
         let s = self.stance.as_deref()?;
         if !s.steps.heaves() {
             return None;
         }
-        let how = &r.ways.feet;
-        let ground = s.steps.plants.iter().flatten().map(|p| p[1]);
-        let ground = ground.fold(f64::NEG_INFINITY, f64::max);
-        let seat = crate::fleet::MOTORCYCLE_SEAT[1] + (HIP[1] - PELVIS[1]) * s.person.scale();
-        let hips = self.position[1] + seat * self.up()[1];
-        let leg = s.person.leg();
-        // Half up on the balls of their feet.
-        let toes = 0.5 * (BALL_AHEAD.hypot(ANKLE[1]) - ANKLE[1]);
-        let high = (leg * leg - how.heaves[0].powi(2)).max(0.).sqrt() + ANKLE[1] + toes;
-        let rise = if ground.is_finite() {
-            ground + high - hips
-        } else {
-            0.
+        let trunk = r.ways.trunk;
+        let places = [0, 1].map(|i| {
+            let side = SIDES[i];
+            s.steps.plants[i]
+                .or_else(|| self.foothold(r, side, ground))
+                .map(|at| self.land(side, at, 0., ground))
+        });
+        let common = Stance::heave(
+            r,
+            self.mass() * self.gravity,
+            self.carries(r) * self.gravity,
+            1.,
+        )
+        .min(r.lift * self.build.body.mass * self.gravity)
+        .max(press.abs());
+        let ([_, up, along], _) = self.hips();
+        let pose = |height: f64| {
+            let fold = r.bending(0.5 * height).min(trunk.heaves);
+            let [_, down, _] = r.fold(fold);
+            let ahead = if trunk.clears > 0. {
+                height / trunk.clears
+            } else {
+                trunk.heaves
+            };
+            (height - down, (fold + ahead).min(trunk.heaves))
         };
-        Some((rise.clamp(0., how.off), r.ways.trunk.heaves))
+        let fits = |height: f64| {
+            let (rise, fore) = pose(height);
+            let [hip, down, _] = r.pose(rise, fore, 1.);
+            let shift = rotate(self.orientation, [0., rise + down - up, hip - along]);
+            places.iter().enumerate().all(|(i, foot)| {
+                let load = 0.5 * (common + SIDES[i] * press);
+                foot.is_some_and(|land| land.reaches(shift, load, s, r, ground))
+            })
+        };
+        let mut lo = 0.;
+        let mut hi = r.ways.feet.off;
+        // A millimetre is finer than the tread on either boot.
+        while hi - lo > 0.001 {
+            let mid = 0.5 * (lo + hi);
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(pose(lo))
     }
 
     /// Set the boots of somebody who walks it. `bore` is what each has borne, and `tips` the
@@ -224,7 +265,7 @@ impl Vehicle {
                 let takes = if steps.heaves() { how.sets } else { how.swings };
                 steps.swings[k] = (steps.swings[k] + dt / takes).min(1.);
                 // It comes down at once where the machine falls to that side.
-                let falls = SIDES[k] * tips > r.tips && steps.swings[k] > 0.3;
+                let falls = SIDES[k] * tips > r.tips && steps.swings[k] * takes > how.reaches[1];
                 if falls {
                     steps.plants[k] = goals[k];
                 }
@@ -253,6 +294,19 @@ impl Vehicle {
                     } else {
                         0.
                     };
+                    // A stalled heave can leave both soles within
+                    // reach of their old prints but with no leg travel
+                    // left. Move the lighter boot first if a new place
+                    // would give at least half a boot more stroke.
+                    if steps.vain > 0. && steps.plants.iter().all(Option::is_some) {
+                        let k = usize::from(bore[1] < bore[0]);
+                        if let (Some(at), Some(goal)) = (steps.plants[k], goals[k])
+                            && dot(sub(goal, at), level) > 0.5 * r.sole
+                            && fresh(k, Some(goal))
+                        {
+                            steps.lift(k, self.position);
+                        }
+                    }
                     steps.pushes = 0.;
                 }
             }
