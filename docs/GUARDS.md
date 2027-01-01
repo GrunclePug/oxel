@@ -97,7 +97,8 @@ world snapshot, propagation paths and mixer as a live game.
   The opening is 75°, depth a fifth of the diameter, hinge length at least
   80% of DBH, thickness 10% up to 30 mm and mismatch at most 1 mm.
   `the_saw_sets_the_height_even_next_to_an_existing_joint` checks 15 cm
-  and three cuts at or close to a beam joint.
+  and three cuts at or close to a beam joint. Only the matching fold
+  may use the saw profile when a natural break bends on the same tree.
 - `saw_power_pays_for_the_swept_wood_at_all_three_rates` requires 29.3,
   24.2 and 26.45 cm²/s within 5% on spruce, pine and oak at 30, 60 and
   144 Hz. The chain must feed faster at the bark than across the centre.

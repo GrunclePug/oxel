@@ -46,6 +46,27 @@ fn the_saw_sets_the_height_even_next_to_an_existing_joint() {
         let work = Survey::new(&stem, height, DVec3::ZERO, STANDARD_GRAVITY).lay(&stem, DVec3::Z);
         let mut cutting = tree.clone();
         assert!(cutting.saw(work.section(&stem.tree, tree.tough)));
+        // A second joint can be folding in the same frame. Drawing
+        // torn end grain there is still necessary.
+        let mut bent = cutting.clone();
+        for l in &mut bent.links[1..] {
+            l.tear = Some(crate::moving::Tear {
+                open: 0.05,
+                most: 0.05,
+                parts: 0.15,
+                way: DVec3::X,
+                energy: 1.,
+            });
+        }
+        let piece = crate::forest::piece::Piece::new(&stem, bent, Location::ZERO);
+        let drawn = piece.drawn(oxel_systems::Slot::default());
+        let mut sawn = 0;
+        for link in &drawn.links[1..] {
+            let here = link.hinge.unwrap().sawn;
+            assert_eq!(here, (link.span[0] - height).abs() < 1e-8);
+            sawn += usize::from(here);
+        }
+        assert_eq!(sawn, 1);
         let top = cutting.part(height).unwrap();
         assert!((top.span()[0] - height).abs() < 1e-8);
         assert!((cutting.span()[1] - height).abs() < 1e-8);

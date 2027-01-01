@@ -102,6 +102,9 @@ pub struct Break {
 /// A break whose fibres still hold.
 #[derive(Clone, Copy, Debug)]
 pub struct Hinge {
+    /// This joint folds at the saw cut. Its exposed faces follow the
+    /// kerfs already in the mesh.
+    pub sawn: bool,
     /// How far it is open, and at what angle it parts, rad.
     pub open: f64,
     pub parts: f64,
@@ -219,6 +222,10 @@ impl Piece {
                 press: l.press,
                 leaves: l.leaves,
                 hinge: l.tear.map(|t| Hinge {
+                    sawn: self
+                        .body
+                        .sawn
+                        .is_some_and(|c| (c.height - l.from).abs() < 1e-5),
                     open: t.open,
                     parts: t.parts,
                     way: t.way,
