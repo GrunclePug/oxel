@@ -230,7 +230,7 @@ Depends on optional `oxel-chunks` (world commits and tile layout), `postcard` an
 - `cargo test --profile play -p oxel-ground --features store --test ground_store -- --exact excavated_ground_changes_a_distant_mesh_after_restart --nocapture` checks the emitted triangles at a fixed eye 2 km away. It measures an off-grid brush stroke and a 56 m crater while live and after reopening.
 - `cargo test --profile play -p oxel-ground --features store --test ground_store -- --ignored --test-threads=1 --nocapture` measures two minutes of walking with and without cuts, then the long route with both archives. For process memory comparisons run each test separately. A pickup makes four ruts first. A vehicle-free simulation centre then travels 5 km each way at 300 m/s, cutting a mark every 10 m on the way out. The timings cover the moving simulation ticks. They exclude the brush, turnaround, restart and rendering. The disk run checks every mark again after reopening.
 - `cargo test -p oxel-ground` (unit and integration tests; `#[ignore]` marks slow or profiling runs)
-- `cargo run --release -p oxel-ground --example tour -- divide` (also `drive_bench`, `throw_bench`, `imprint_map`, `sky_drive`)
+- `cargo run --release -p oxel-ground --example tour -- divide`
 
 ## Known limits
 

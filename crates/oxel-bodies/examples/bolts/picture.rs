@@ -1,5 +1,5 @@
 //! Draws the benches without a graphics card, to check their shapes:
-//! `cargo run --release -p oxel-bodies --example picture -- <folder>`.
+//! `cargo run --release -p oxel-bodies --example bolts_picture -- <folder>`.
 use glam::{DQuat as Q, DVec3 as V, Vec3};
 use oxel_bodies::Bodies;
 use oxel_bodies::bolts::{Exhibit, Hands, Works, mesh::Shape, scene::Thing, shapes};

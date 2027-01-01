@@ -1,6 +1,6 @@
 //! Two coated things, as pictures.
 //!
-//! `cargo run --release -p oxel-scene-render --example look -- target/captures/coat drum`
+//! `cargo run --release -p oxel-scene-render --example coat_look -- target/captures/coat drum`
 //!
 //! `drum` has mud all over, spins up, and throws it. `rain` is a dusty plate on which it
 //! starts to rain. `road` is a drum that rolls out of a muddy field onto a road, and `field`

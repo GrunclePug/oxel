@@ -628,7 +628,7 @@ fn wind_streaks(xz:vec2f, fast:bool)->f32 {
     return 0.55*s1+0.45*s2;
 }
 
-/// Resolved physical wind-wave elevation (m) matching `oxel_sea::wind_sea::WindSea::eval`,
+/// Resolved physical wind-wave elevation (m) matching `oxel_hydro::sea::wind_sea::WindSea::eval`,
 /// unscaled by artistic shading controls and attenuated only on coarser LOD mesh rings
 /// (at finest `vertex_step = CELL = 0.140625 m`, all waves >= `CUTOFF_WAVELENGTH_M = 0.30 m`
 /// exceed the 2-cell Nyquist limit).

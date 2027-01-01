@@ -12,7 +12,7 @@ Each module configures an `oxel_ground::Domain` world and a step callback compar
 - **Soil, snow, and wheels**: single-column soil plate sinkage (`plate`, `cases::plate_on_loam`), granular column collapse (`cases::sand_column`), single-wheel soil bins on sand, snow, and clay (`soil_bin`, `wheel`, `cases`), snow-covered tyre prints (`prints`, `cases::print_under_snow`), and April snow-thaw mobility (`thaw::from_snow_to_mud`).
 - **Bodies, cloth, plants, and air**: rigid-body drops (`cases::ball_into_sand`, `ball_into_water`), wind-borne dust (`cases::puff_in_wind`), bolted joints (`joint::two_joints`), pipe flange (`flange::pipe_flange`), motorcycle lean (`bike::lean_and_balance`), EN 12195-1 strapped cargo braking (`cargo::hard_brakes`), storm-loaded tarpaulins (`tarp::scene`), a sailing raft (`sail::across_the_pond`), and tree winching (`winched::winched_tree`).
 
-`pace` defaults to 60 steps/s (`tick`, `ticks`, `scaled`); `tests/scenes.rs` steps every scene in `SHOWS` to completion at 30, 60, and 144 Hz.
+`pace` defaults to 60 steps/s (`tick`, `ticks`, `scaled`); `tests/scenes/scenes.rs` steps every scene in `SHOWS` to completion at 30, 60, and 144 Hz.
 
 ## Where to start
 
@@ -30,8 +30,8 @@ let oxel_validation::scenes::Scene { mut world, mut play } = (show.begin)();
 while play.step(&mut world, 1. / 60.) {}
 ```
 
-- Run all unit tests and the 23-scene `libtest-mimic` suite (`tests/scenes.rs`): `cargo test -p oxel-validation`
-- Run one scene by rig name: `cargo test -p oxel-validation --test scenes -- scene/water/dam-break-box`
+- Run all unit tests and the 23-scene `libtest-mimic` suite (`tests/scenes/scenes.rs`): `cargo test -p oxel-validation`
+- Run one scene by rig name: `cargo test -p oxel-validation --test scenes_scenes -- scene/water/dam-break-box`
 
 ## Dependencies and limits
 

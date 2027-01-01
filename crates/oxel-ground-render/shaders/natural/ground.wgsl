@@ -529,7 +529,7 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
 }
 /// Snow of 550 kg/m³. Fresh snow has 150.
 const NAT_OLD_SNOW=vec3f(0.80,0.845,0.875);
-// Low plants and crowns from above. `oxel_planet::cover` has the same, so that ground has
+// Low plants and crowns from above. `oxel_space::terrain::cover` has the same, so that ground has
 // one colour near by and from an orbit.
 const NAT_GREEN=vec3f(0.060,0.088,0.027);
 const NAT_STRAW=vec3f(0.215,0.165,0.085);

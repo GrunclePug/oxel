@@ -40,13 +40,11 @@ Use `RaySnapshot::input`, `walk` and `decode` for the packed interface. [WGSL](s
 Run from the workspace root with the play profile.
 
 ```sh
-cargo run --locked --profile play -p oxel-chunks --features disk --example ray_cost
-cargo run --locked --profile play -p oxel-chunks --example flicker
-cargo nextest run --locked --cargo-profile play --profile sim --all-features -p oxel-chunks -p oxel-chunks-render
+cargo nextest run --locked --cargo-profile play --profile sim --all-features -p oxel-chunks
 cargo nextest run --locked --cargo-profile play --profile sim -p oxel-ground-render -E 'test(every_loop)'
 ```
 
-[Spatial cost](examples/ray_cost.rs) counts each reachable encoded object once by digest, including the root. The denominator is the exposed interior voxel face area at 25 cm pitch. The 32 m through tunnel has radius 1.25 m. The cave has ellipsoid radii 6.5, 3.25 and 2.5 m. Database pages, retained history and working memory are separate.
+Spatial cost counts each reachable encoded object once by digest, including the root. The denominator is the exposed interior voxel face area at 25 cm pitch. The 32 m through tunnel has radius 1.25 m. The cave has ellipsoid radii 6.5, 3.25 and 2.5 m. Database pages, retained history and working memory are separate.
 
 | Fixture | Cubes | Area m² | Object B | B/cube | B/m² | Hits / 1,024 | Node tests/ray | Samples/ray |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -67,7 +65,7 @@ An untouched 1,000 km planet interval adds **zero cube or index bytes, zero node
 
 A moving view exposes fresh pages after its first complete picture. All three views were complete on the arrival picture when motion stopped at the tested positions.
 
-**Flicker** is the RMS change in linear luminance error against 8 × 8 samples per pixel. The [test scene](examples/flicker.rs) pans 0.25 pixels per picture over a striped checkerboard 1,000 m away, at 3.25 m per pixel. All rays read step one from 1 m cells. The run covers 24 × 12 pixels and 64 pictures from cold.
+**Flicker** is the RMS change in linear luminance error against 8 × 8 samples per pixel. The test scene pans 0.25 pixels per picture over a striped checkerboard 1,000 m away, at 3.25 m per pixel. All rays read step one from 1 m cells. The run covers 24 × 12 pixels and 64 pictures from cold.
 
 | One sample per picture | Luminance RMSE | Flicker RMS |
 |---|---:|---:|

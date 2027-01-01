@@ -1,6 +1,6 @@
 //! Pictures of a race from above and from the side, without a renderer.
 //!
-//! `cargo run --release -p oxel-boat --example look -- speed=14 time=0.6 out=target/captures/race`
+//! `cargo run --release -p oxel-boat --example whitewater_look -- speed=14 time=0.6 out=target/captures/race`
 use oxel_boat::whitewater::{carry::AIR, *};
 use oxel_boat::{prop::*, race::settled};
 use std::{f64::consts::TAU, time::Instant};

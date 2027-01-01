@@ -27,12 +27,12 @@
 
 ```sh
 cargo test -p oxel-space
-cargo run --release -p oxel-space --example pictures -- globe
-cargo run --release -p oxel-space --example play -- bay 20
-cargo run --release -p oxel-space --example bits
+cargo run --release -p oxel-space --example terrain_pictures -- globe
+cargo run --release -p oxel-space --example terrain_play -- bay 20
+cargo run --release -p oxel-space --example terrain_bits
 ```
 
-Unit tests live beside the code. `tests/faults.rs` holds faults of the ground that were repaired. `tests/cover.rs` compares the colour of far land with that of the ground there. `pictures` writes PNGs to `target/captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
+Unit tests live beside the code. `tests/terrain/faults.rs` holds faults of the ground that were repaired. `tests/terrain/cover.rs` compares the colour of far land with that of the ground there. `pictures` writes PNGs to `target/captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
 
 ## Workspace dependencies
 
@@ -44,7 +44,7 @@ Reference Earth measurements in [data/expected.json](../data/terrain/expected.js
 
 ## Limits
 
-- Building a level-10 globe for a new seed takes seconds on the first run (`cargo run --release --example first FOLDER` measures it) and writes ~230 MB to the user cache folder (`store::folder()`). A broken file is made again, a second game waits for the first, and where nothing can be written the globe stays in memory.
+- Building a level-10 globe for a new seed takes seconds on the first run (`cargo run --release --example terrain_first FOLDER` measures it) and writes ~230 MB to the user cache folder (`store::folder()`). A broken file is made again, a second game waits for the first, and where nothing can be written the globe stays in memory.
 - Another level of the sea or relief moves heights as they are: no wave cuts the new shore, and rivers end where the old one was. Ground that somebody has asked for before stays.
 - Rivers wider than 150 m end without a delta or a spit.
 - `Land` uses a spherical planet (`RADIUS`, zero flattening).

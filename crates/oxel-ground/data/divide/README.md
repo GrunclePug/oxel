@@ -21,7 +21,7 @@ X = 7.9453125 m has its own local stage. The creek workbook supplies no
 transformation from the wading tape to this LiDAR grid or NAVD88.
 The location of the gravel trial, raised road, sill and placement of the
 measured cross section within this catchment are design choices. The
-wading transect in `src/alluvium.rs` comes from the
+wading transect in `src/divide/alluvium.rs` comes from the
 [Anderson Creek surveys](https://www.hydroshare.org/resource/51bbc4e748b04656b0d61ee4187eb5bc/)
 (Hempel & Lewis, 2018, Oregon State University, CC BY 4.0;
 `Anderson_Discharge.xlsx`, sheet `052314`, with other survey dates kept
@@ -49,7 +49,7 @@ resampled input before runtime interpolation.
 
 These errors bound digital encoding only. Absolute accuracy, unresolved
 features, temporal change and the enlarged support of distant triangles
-are separate sources of error. `src/survey.rs` uses tensor cubic
+are separate sources of error. `src/divide/survey.rs` uses tensor cubic
 interpolation for the ground and its gradients, blending levels from
 85.5% to 98.5% of each radius. That gradient includes the derivative
 of the blend. At the last level the signed-address procedural relief
@@ -116,7 +116,7 @@ the wind and shade coefficients and the taper are assumptions. No local
 snow survey calibrates them. This sets only the initial ice mass.
 Subsequent thaw, runoff, contact and transport follow the same physical
 columns used for the mesh. Exposure contrasts are sensitivity tests.
-Gauge and layer residuals are measured separately in `tests/landform.rs`.
+Gauge and layer residuals are measured separately in `tests/divide/landform.rs`.
 
 ## The track
 
@@ -126,7 +126,7 @@ valley and from the start the other way, 288 m each. The steepest grade is
 0.15, the tightest bend 15 m, as on narrow forest roads. `route.bin` holds
 X of the middle and the height of the edges for each 8 m of Z, as f32.
 The grade lies 0.10 m above the smoothed ground. Crown, ditches and banks
-are parameters in `src/track.rs`. It writes the file again, always the same:
+are parameters in `src/divide/track.rs`. It writes the file again, always the same:
 
 ```sh
 python3 -I -B route.py

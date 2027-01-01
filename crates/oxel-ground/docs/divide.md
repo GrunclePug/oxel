@@ -33,7 +33,7 @@ Depends on `oxel-ground` (`CELL`, `Column`, `Domain`, `Geology`, `GroundCell`, `
 
 ```sh
 cargo test -p oxel-ground
-cargo test -p oxel-ground --test landform --test sites --test surface
+cargo test -p oxel-ground --test divide_landform --test divide_sites --test divide_surface
 ```
 
 ## Data sources and limits

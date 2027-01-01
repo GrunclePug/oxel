@@ -22,7 +22,7 @@ The simulation supplies mass per area and the movement of the panel. Details sma
 ## Look at it
 
 ```sh
-cargo run --release -p oxel-scene-render --example look -- target/captures/coat drum
+cargo run --release -p oxel-scene-render --example coat_look -- target/captures/coat drum
 ```
 
 `drum` spins mud off, `rain` falls on a dusty plate, and `road` and `field` show a drum that rolls out of a muddy field onto a road.

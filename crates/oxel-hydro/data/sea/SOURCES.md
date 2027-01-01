@@ -1,6 +1,6 @@
 # Sources
 
-How much of each source was consulted: **F** in full or all sections that matter, **P** in part, **A** abstract, press text or search result, **R** read in a paper that quotes it, **D** data file, **N** not opened, from general knowledge. No third-party code was copied. `src/wind.rs` is written anew after the code of UMWM, whose notice is in [LICENSE-UMWM.txt](../../LICENSE-UMWM.txt). "Fit" and "held out" refer to [expected.json](expected.json).
+How much of each source was consulted: **F** in full or all sections that matter, **P** in part, **A** abstract, press text or search result, **R** read in a paper that quotes it, **D** data file, **N** not opened, from general knowledge. No third-party code was copied. `src/sea/wind.rs` is written anew after the code of UMWM, whose notice is in [LICENSE-UMWM.txt](../../LICENSE-UMWM.txt). "Fit" and "held out" refer to [expected.json](expected.json).
 
 ## Data files
 

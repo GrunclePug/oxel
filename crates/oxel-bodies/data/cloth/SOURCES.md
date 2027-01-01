@@ -1,6 +1,6 @@
 # Sources
 
-Read: **full**, **part**, **abstract** or **search result** — how much of each source was consulted. Values used are in `expected.json`, `src/sheet.rs` and `crates/oxel-validation/src/rigs/subjects/cloth`.
+Read: **full**, **part**, **abstract** or **search result** — how much of each source was consulted. Values used are in `expected.json`, `src/cloth/sheet.rs` and `crates/oxel-validation/src/rigs/subjects/cloth`.
 
 ## Solvers and contact
 

@@ -34,8 +34,8 @@ let preload_n = stand.tension();
 ## Running Tests and Examples
 
 - Unit and integration tests (`assembly`, `bench`, `hosts`, `stiffness`, `tools`): `cargo test --release -p oxel-bodies`
-- Software-rendered bench images (no GPU): `cargo run --release -p oxel-bodies --example picture -- <folder>`
-- Validation rigs against `data/expected.json`: `cargo run --release -p oxel-validation -- bolts`
+- Software-rendered bench images (no GPU): `cargo run --release -p oxel-bodies --example bolts_picture -- <folder>`
+- Validation rigs against `data/bolts/expected.json`: `cargo run --release -p oxel-validation -- bolts`
 
 ## Dependencies and Data
 

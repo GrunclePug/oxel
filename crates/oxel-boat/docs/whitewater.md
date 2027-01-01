@@ -32,8 +32,8 @@ free-surface height over arbitrary bathymetry, and updates bubbles and surface f
 
 ```sh
 cargo test -p oxel-boat
-cargo run --release -p oxel-boat --example look -- speed=14 time=0.6 out=target/captures/race
-cargo run --release -p oxel-boat --example water_bench -- speed
+cargo run --release -p oxel-boat --example whitewater_look -- speed=14 time=0.6 out=target/captures/race
+cargo run --release -p oxel-boat --example whitewater_water_bench -- speed
 ```
 
 `water_bench` accepts `speed`, `open`, or `calm`.
@@ -42,9 +42,9 @@ cargo run --release -p oxel-boat --example water_bench -- speed
 
 - **Dependencies**: `oxel-ground` (`Ground`, `Location`, `CELL`, `foam`, `systems::Froth`), `rayon`;
   examples also use `oxel-boat` and `image`.
-- **Data**: no external data files; physical constants are cited inline in `src/air.rs`,
-  `src/carry.rs`, and `src/spinner.rs`.
+- **Data**: no external data files; physical constants are cited inline in `src/whitewater/air.rs`,
+  `src/whitewater/carry.rs`, and `src/whitewater/spinner.rs`.
 - **Limits**: columns must be 16 or 32 cells deep; `Race` caps active tiles at `MOST` (64),
   `REACH` (7 m), or 3 s after last stirring; speeds above 80 m/s trigger a solver fault that
-  clears all tiles; the 1 m to 2.5 m shallow-water handoff depths in `src/world.rs` are
+  clears all tiles; the 1 m to 2.5 m shallow-water handoff depths in `src/whitewater/world.rs` are
   uncalibrated heuristics.

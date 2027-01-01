@@ -35,7 +35,7 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 ## Dependencies and data
 
 - Depends only on the Rust standard library (no other workspace crates).
-- Contains no data files; all parameters live as constants in `src/soft.rs` alongside their published citations.
+- Contains no data files; all parameters live as constants in `src/matter/soft.rs` alongside their published citations.
 
 ## Tests
 
@@ -43,4 +43,4 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 cargo test -p oxel-soil
 ```
 
-Runs the unit tests in `src/coating.rs`, `src/soft.rs` (`pressing_further_takes_more`, `slopes_belong_to_their_curves`) and `src/relax.rs` (`steps_do_not_matter`).
+Runs the unit tests in `src/matter/coating.rs`, `src/matter/soft.rs` (`pressing_further_takes_more`, `slopes_belong_to_their_curves`) and `src/matter/relax.rs` (`steps_do_not_matter`).

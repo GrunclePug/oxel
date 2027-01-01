@@ -35,6 +35,6 @@ At smaller input sizes a tent fills gaps and near-centre measurements carry
 more weight. This is a reconstruction filter and cannot restore a feature
 missed by every sample.
 
-Run `cargo test -p oxel-path --test pictures -- --nocapture` on a graphics
+Run `cargo test -p oxel-path --test upscale_pictures -- --nocapture` on a graphics
 adapter for controlled coverage, motion, mask, cut and resize measurements.
 The ground renderer also measures convergence against 64 projections.

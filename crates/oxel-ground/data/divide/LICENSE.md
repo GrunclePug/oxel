@@ -15,7 +15,7 @@ navigation, hazard assessment, construction or engineering decisions.
 See the [source metadata](https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/OR_McKenzieRiver_2021_B21/metadata/USGS_1M_10_x57y491_OR_McKenzieRiver_2021_B21.xml)
 and the source URLs and checksums in `manifest.json`.
 
-The creek wading cross-section in `src/alluvium.rs` (`TRANSECT`,
+The creek wading cross-section in `src/divide/alluvium.rs` (`TRANSECT`,
 23 May 2014, `Anderson_Discharge.xlsx` sheet `052314`) is from Hempel, L.,
 and Lewis, S. (2018), *No Snow_No Flow; The 2015 Snow Drought in the
 Oregon Cascades; Raw and Modeled Hydrologic and Geomorphic Data*, Oregon
