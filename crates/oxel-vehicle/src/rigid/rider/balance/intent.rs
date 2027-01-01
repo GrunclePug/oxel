@@ -71,10 +71,13 @@ impl Ride {
         // would put a hard kick into the road as the fork lifts.
         let level = self.road.level;
         let leaving = self.leg - self.carrying;
-        // A leg stretched out over a hole holds nothing.
-        let bears = |side| match v.foothold(r, side, ground) {
-            Some(_) => stance::ready(v.feet()[usize::from(side < 0.)]),
-            None => 0.,
+        // A leg stretched out over a hole or a ditch holds nothing.
+        let bears = |side| {
+            if v.touches_down(r, side, ground) {
+                stance::ready(v.feet()[usize::from(side < 0.)])
+            } else {
+                0.
+            }
         };
         let held = level + held_bank(self.bank - level, want - level, leaving, bears);
         let want = (held + (want - held) * light).clamp(-r.leans, r.leans);
@@ -400,7 +403,7 @@ fn only_a_ready_inside_boot_can_keep_the_bend() {
 }
 
 /// With the fork light, the bank they plan to keep is what the inside boot can hold up. It can
-/// be stretched out over a hole.
+/// be stretched out over a hole, or over a ditch that is a little too deep for it.
 #[test]
 fn a_boot_over_a_hole_keeps_no_bend() {
     use oxel_systems::ground::{Ground, Surface};
@@ -424,6 +427,10 @@ fn a_boot_over_a_hole_keeps_no_bend() {
     let mut ride = Ride::feel(&mut v, &r, &flat, 1. / 240., &falls);
     (ride.leg, ride.carrying, ride.lifts) = (1., 0., 1.);
     (ride.speed, ride.v, ride.bank) = (2., 2., 0.1);
-    let [firm, hole] = [0., 1.].map(|deep| ride.bend(&v, &r, 1., &Ridge(deep)).bank);
-    assert!(firm > 0.02 && hole.abs() < 0.2 * firm, "{firm} {hole}");
+    let [firm, ditch, hole] = [0., 0.18, 1.].map(|deep| ride.bend(&v, &r, 1., &Ridge(deep)).bank);
+    assert!(firm > 0.02, "{firm}");
+    assert!(v.foothold(&r, 1., &Ridge(0.18)).is_some());
+    for over in [ditch, hole] {
+        assert!(over.abs() < 0.2 * firm, "{firm} {ditch} {hole}");
+    }
 }

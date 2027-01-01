@@ -91,6 +91,13 @@ impl Roster {
         })
     }
 
+    /// They want to ride this one, whatever they asked before.
+    pub(super) fn rides_on(&mut self, bike: usize) {
+        if let Actor::Rig(r) = &mut self.entries[bike].actor {
+            r.hold.rides_on();
+        }
+    }
+
     /// Nobody gets off this one here, and they read why.
     pub(super) fn keeps(&mut self, bike: usize) {
         if let Actor::Rig(r) = &mut self.entries[bike].actor {
@@ -730,6 +737,9 @@ fn on_a_host_nobody_gets_off_into_a_crate() -> Result<()> {
         assert_eq!(rides, closed, "closed: {closed}");
         assert_eq!(said == Some(Why::NoRoom), closed, "they read {said:?}");
         if closed {
+            // The answer is to that wish only. They ride on and may ask again at once.
+            guests.apply(&mut world, 0, wants(Kind::Motorcycle))?;
+            assert_eq!(guests.says(0), None);
             continue;
         }
         let person = guests.person(0).context("nobody")?;

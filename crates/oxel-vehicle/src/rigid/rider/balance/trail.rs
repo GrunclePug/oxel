@@ -63,7 +63,13 @@ impl Ride {
         let fall = bank + self.time() * self.rate;
         // Leave the lever alone once both the bank and where it is
         // heading are upright. Hand over to the feet at a crawl.
-        let lean = bank.abs().max(fall.abs());
+        // Straight across a slope the balanced bank is a little off
+        // upright. That is no bend as long as the frame stays upright
+        // and the heading stays the same.
+        let bends = (self.speed * self.turns / self.g).atan();
+        let frame = [self.lean, self.lean + self.time() * self.rate, bends];
+        let frame = frame.into_iter().fold(0., |most: f64, x| most.max(x.abs()));
+        let lean = bank.abs().max(fall.abs()).min(frame);
         let share = ease(self.speed / r.crawls) * ease(lean / r.tips - 1.) * bend;
         if share == 0. {
             return 1.;
@@ -182,6 +188,18 @@ mod tests {
         ride.bank -= 0.18;
         ride.speed = 0.;
         assert_eq!(ride.squeeze(&v, &r), 1.);
+        // Straight on across a firm slope of 30°, upright, with the latch of the bend still set.
+        let crown = ride.crown;
+        let slope = 30_f64.to_radians();
+        ride.speed = 10.;
+        ride.road.slope = slope;
+        ride.road.level = slope + crown.bank(-slope);
+        (ride.lean, ride.bank, ride.rate, ride.turns) = (0., 0., 0., 0.);
+        assert!(ride.road.level.abs() > r.tips);
+        assert_eq!(ride.squeeze(&v, &r), 1.);
+        // Still in the bend there.
+        ride.turns = 0.3;
+        assert!(ride.squeeze(&v, &r) < 1.);
     }
 
     #[test]

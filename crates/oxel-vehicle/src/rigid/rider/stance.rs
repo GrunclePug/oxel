@@ -824,6 +824,18 @@ impl Vehicle {
         Some(self.land(side, at, 0., ground))
     }
 
+    /// Whether the knee and the ankle let that boot get to the ground on its side. It may skim
+    /// far ahead, and comes back below the hip to bear.
+    pub(super) fn touches_down(&self, r: &Rider, side: f64, ground: &impl Road) -> bool {
+        let Some(Landing { at, hip, .. }) = self.landing(r, side, ground) else {
+            return false;
+        };
+        let ahead = cross(unit_or(cross(Y, self.forward()), X), Y);
+        let back = dot(sub(at, hip), ahead) - BALL_AHEAD;
+        let below = sub(at, scale(ahead, back.max(0.)));
+        self.land(side, below, 0., ground).spare > 0.
+    }
+
     /// Fraction of the requested load that could reach the ground now.
     pub(super) fn bearing(&self, r: &Rider, side: f64, ground: &impl Road) -> f64 {
         let out = self.feet()[usize::from(side < 0.)];
