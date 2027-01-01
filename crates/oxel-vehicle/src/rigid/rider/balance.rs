@@ -122,7 +122,7 @@ impl Ride {
         let reserve =
             remains * self.time() * h * self.yaw * error[3] / (self.a.max(0.1) * self.roll);
         let limit = self.weight() / -(-reach / self.time()).exp_m1();
-        let hands = self.hands(v, r);
+        let hands = self.hands(v, r, d, error[3]);
         let strength = r.leg.min(r.ways.feet.dabs) * r.foot[0];
         let boot = [
             (limit * (d + reserve.min(0.))).clamp(-strength, 0.),
