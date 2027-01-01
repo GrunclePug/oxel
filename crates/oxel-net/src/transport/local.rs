@@ -10,6 +10,9 @@ const MAX_PAGES: usize = 128;
 // An offscreen film may wait for another renderer to start. Keep the
 // shorter deadline for admission and input.
 const VIEW_LIMIT: Duration = Duration::from_secs(60);
+// Closing only asks for a last packet. Without a moment for it to leave, the
+// other side waits until the connection has been idle for a minute.
+const FAREWELL: Duration = Duration::from_millis(250);
 
 fn local(address: SocketAddrV4) -> io::Result<SocketAddr> {
     if *address.ip() != Ipv4Addr::LOCALHOST {
@@ -145,6 +148,7 @@ impl Listener {
                 }
             }
             endpoint.close(0u8.into(), b"world stopped");
+            let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
         };
         let worker = thread::Builder::new()
             .name("local players".into())
@@ -197,10 +201,14 @@ impl Link {
         // Keep servicing acknowledgements and timers throughout that gap.
         let handle = runtime.handle().clone();
         let (stop, end) = oneshot::channel();
+        let leaves = endpoint.clone();
         let worker = thread::Builder::new()
             .name("local Quinn".into())
             .spawn(move || {
-                let _ = runtime.block_on(end);
+                runtime.block_on(async {
+                    let _ = end.await;
+                    let _ = timeout(FAREWELL, leaves.wait_idle()).await;
+                });
             })?;
         Ok(Self {
             client,
@@ -228,7 +236,7 @@ impl Link {
             return Err(ErrorKind::InvalidInput.into());
         }
         self.runtime.block_on(async {
-            let (mut incoming, count) = timeout(VIEW_LIMIT, async {
+            let (mut incoming, mut count) = timeout(VIEW_LIMIT, async {
                 let (mut out, mut incoming) = self.client.open_bi().await.map_err(Error::other)?;
                 out.write_all(input).await.map_err(Error::other)?;
                 out.finish().map_err(Error::other)?;
@@ -237,15 +245,16 @@ impl Link {
                     .read_exact(&mut count)
                     .await
                     .map_err(Error::other)?;
-                Ok::<_, Error>((incoming, usize::from(count[0])))
+                Ok::<_, Error>((incoming, count))
             })
             .await??;
-            if count > MAX_PAGES {
+            let pages = usize::from(count[0]);
+            if pages > MAX_PAGES {
                 return Err(ErrorKind::InvalidData.into());
             }
             let mut buffer = Vec::new();
             let mut total = 1;
-            for _ in 0..count {
+            for _ in 0..pages {
                 let mut size = [0; 4];
                 timeout(VIEW_LIMIT, incoming.read_exact(&mut size))
                     .await?
@@ -261,9 +270,11 @@ impl Link {
                 receive(&buffer)?;
                 total += 4 + len;
             }
-            timeout(VIEW_LIMIT, incoming.read_to_end(0))
-                .await?
-                .map_err(Error::other)?;
+            // In order like all before it, see the test below.
+            let more = timeout(VIEW_LIMIT, incoming.read(&mut count)).await?;
+            if more.map_err(Error::other)?.is_some() {
+                return Err(ErrorKind::InvalidData.into());
+            }
             Ok(total)
         })
     }
@@ -284,4 +295,114 @@ fn refuses_nonlocal_addresses_before_binding_or_dialling() {
     let other = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
     assert!(Listener::bind(other).is_err());
     assert!(Link::connect(other, vec![]).is_err());
+}
+
+/// Letting go of either end stopped its runtime before that had sent the farewell. The host kept
+/// the seat, and the player waited, until the connection had been idle for a minute.
+#[test]
+fn both_ends_hear_at_once_that_the_other_left() -> io::Result<()> {
+    let bind = || Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    let soon = Duration::from_secs(2);
+    let wait = Builder::new_current_thread().enable_all().build()?;
+    for _ in 0..10 {
+        let mut host = bind()?;
+        let link = Link::connect(host.address, host.certificate.clone())?;
+        drop(link);
+        let heard = wait.block_on(async { timeout(soon, host.events.recv()).await });
+        assert!(matches!(heard, Ok(Some(Event::Gone(_)))), "the host waits");
+        let link = Link::connect(host.address, host.certificate.clone())?;
+        drop(host);
+        let heard = wait.block_on(async { timeout(soon, link.client.closed()).await });
+        assert!(heard.is_ok(), "the player waits");
+    }
+    Ok(())
+}
+
+/// A datagram that comes late brings bytes that its repeat brought already. Quinn keeps the
+/// second copy beyond the last read in order, and gives it out again to whoever reads to the end
+/// without order. The exchange failed, and letting go of the stream panicked in a debug build.
+#[test]
+fn a_reply_that_arrives_twice_ends_once() -> io::Result<()> {
+    use std::net::UdpSocket;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    /// Longer than the host waits before it repeats what nobody confirmed.
+    const PAUSE: Duration = Duration::from_millis(120);
+    /// A datagram with a page in it. Those that only confirm are smaller.
+    const PAGE: usize = 400;
+    let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    let mut listener = Listener::bind(at)?;
+    let cert = listener.certificate.clone();
+    let to_host = SocketAddr::V4(listener.address);
+    let relay = UdpSocket::bind(at)?;
+    let SocketAddr::V4(door) = relay.local_addr()? else {
+        unreachable!()
+    };
+    relay.set_read_timeout(Some(Duration::from_millis(50)))?;
+    let (holds, twice) = <(AtomicBool, AtomicU32)>::default();
+    let host = move || {
+        while let Some(Event::Request(call)) = listener.events.blocking_recv() {
+            // The last page leaves in a datagram of its own.
+            let pages = [0_u8, 1].map(|n| (n, PAUSE / 4 * u32::from(n)));
+            call.pages(pages.into_iter().map(|(n, after)| {
+                thread::sleep(after);
+                Ok(vec![n; PAGE])
+            }));
+        }
+    };
+    let late = |done: &AtomicBool| {
+        let mut data = vec![0; 65_535];
+        let (mut peer, mut held) = (None, None::<Vec<u8>>);
+        let mut n = 0_u32;
+        while !done.load(Relaxed) {
+            let Ok((len, from)) = relay.recv_from(&mut data) else {
+                continue;
+            };
+            let sent = &data[..len];
+            if from != to_host {
+                peer = Some(from);
+                let _ = relay.send_to(sent, to_host);
+                continue;
+            }
+            let Some(player) = peer else { continue };
+            let page = len >= PAGE && holds.load(Relaxed);
+            n += u32::from(page);
+            // Every second page waits until the host has repeated it.
+            if page && n.is_multiple_of(2) && held.is_none() {
+                held = Some(sent.to_vec());
+                continue;
+            }
+            let _ = relay.send_to(sent, player);
+            if page && let Some(old) = held.take() {
+                let _ = relay.send_to(&old, player);
+                twice.fetch_add(1, Relaxed);
+            }
+        }
+    };
+    let done = AtomicBool::new(false);
+    thread::scope(|s| {
+        let host = s.spawn(host);
+        s.spawn(|| late(&done));
+        let play = || -> io::Result<()> {
+            let mut link = Link::connect(door, cert)?;
+            holds.store(true, Relaxed);
+            for _ in 0..8 {
+                let mut got = Vec::new();
+                link.exchange(b"?", |page| {
+                    got.push(page.to_vec());
+                    // Meanwhile both copies of the last page come in.
+                    thread::sleep(PAUSE);
+                    Ok(())
+                })?;
+                assert_eq!(got, [0, 1].map(|n| vec![n; PAGE]));
+            }
+            Ok(())
+        };
+        let played = play();
+        // The relay still has to bring the host the farewell.
+        host.join().expect("host");
+        done.store(true, Relaxed);
+        played
+    })?;
+    assert!(twice.load(Relaxed) > 2, "no page came twice");
+    Ok(())
 }
