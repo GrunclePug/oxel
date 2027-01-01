@@ -285,7 +285,7 @@ impl Game {
     /// Let the camera keep up with the craft the player is in.
     fn follow(&mut self, report: &Report, previous: Subject, elapsed: f64) {
         self.offline = report.offline;
-        self.notice = report.notice;
+        self.notice = report.says.or(report.notice);
         self.desk.shared = report.remote.is_some() || report.offline;
         self.desk.save_error.clone_from(&report.save_error);
         self.footing = report.footing;
@@ -511,7 +511,8 @@ impl Game {
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
         d.down = d.near.is_some_and(|near| {
             let mut all = self.crafts.iter();
-            all.any(|c| c.card == near && c.down)
+            let there = report.remote.as_ref().is_some_and(|r| r.down);
+            all.any(|c| c.card == near && c.down) || there && near.key == "motorcycle"
         });
         d.sealed = here.sealed() || here.rolls;
     }

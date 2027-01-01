@@ -149,9 +149,9 @@ fn a_walker_parks_a_motorcycle_on_a_slope_or_lets_it_lie_down() {
             let (says, at) = (r.bike.says(), r.bike.at());
             let gap = r.who.hips().relative_to(at);
             eprintln!("{hz} Hz on {slope:?}: held {held}, {ends:.2?}, {says:?}, {gap:.1?}");
-            // A bike on its side slides down 31 degrees. They try, and then they give it up.
-            let gives_up = r.bike.by_hand.lost(bike, 0.);
-            if slope[1] > 0.5 && gives_up {
+            // Down 31 degrees a bike on its side slides away, and nobody holds that.
+            if slope[1] > 0.5 {
+                assert!(!held && bike.needs_lift(), "{hz} Hz on {slope:?}: {ends:?}");
                 continue;
             }
             assert!(!bike.needs_lift(), "{hz} Hz on {slope:?}: {ends:?}");
@@ -159,8 +159,14 @@ fn a_walker_parks_a_motorcycle_on_a_slope_or_lets_it_lie_down() {
             let steep = slope[0].hypot(slope[1]) > 0.2;
             assert!(steep || !held, "{hz} Hz on {slope:?}: {ends:?}");
             if held {
-                r.go(4., 0., 0., true);
-                assert!(!r.bike.by_hand.active() && r.bike.with.needs_lift());
+                r.go(6., 0., 0., true);
+                let lean = r.bike.with.lean()[0];
+                let lies = !r.bike.by_hand.active() && r.bike.with.needs_lift();
+                assert!(
+                    lies,
+                    "{hz} Hz on {slope:?}: {lean:.2}, {:?}",
+                    r.bike.by_hand
+                );
             }
         }
     }
@@ -231,6 +237,8 @@ fn a_walker_who_cannot_get_to_the_bar_gives_up() {
             assert!(k > hz || r.bike.by_hand.active());
         }
         assert!(!r.bike.by_hand.active(), "{hz} Hz");
-        assert!(r.bike.says().is_some(), "{hz} Hz: they do not say why");
+        // It stands, so R does not bring it out, and nobody tells them so.
+        let no_way = oxel_walker::motorcycle::Why::NoWay.line();
+        assert_eq!(r.bike.says(), Some(no_way), "{hz} Hz");
     }
 }

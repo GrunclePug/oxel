@@ -169,6 +169,8 @@ impl Craft for Walk {
         let delta = shift(self.who.at());
         let f = glam::DQuat::from_rotation_y(self.who.yaw()).slerp(turn, amount) * glam::DVec3::Z;
         self.grips = pose.hubs.as_slice().try_into().ok();
+        let squats = pose.squat != [0; 2];
+        self.who.heave = squats.then(|| pose.squat.map(|x| f64::from(x) / 100.));
         self.who.correct_pose(
             delta.to_array(),
             f.x.atan2(f.z),
@@ -184,6 +186,10 @@ impl Craft for Walk {
     fn launch(&mut self, _: &mut Domain, bodies: &Bodies) {
         self.hands.launch(bodies);
         self.feet.launch(bodies);
+    }
+    fn says(&self) -> Option<&'static str> {
+        let stuck = oxel_walker::motorcycle::Why::Stuck;
+        self.who.stuck().then(|| stuck.line())
     }
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
         at.local[1] = world.sample(at).height;
@@ -298,6 +304,9 @@ impl Craft for Walk {
         }
         self.hands.act(world, &mut self.who, dt);
         self.feet.act(world, &mut self.who, self.hands.holds(), dt);
+    }
+    fn spare_things(&mut self, spares: bool) {
+        self.hands.spares = spares;
     }
     fn attend(&mut self, worker: Option<Worker>) {
         if self.attending.is_some() != worker.is_some() {

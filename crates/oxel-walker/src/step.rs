@@ -105,6 +105,7 @@ impl Person {
             }
         }
         self.span = dt;
+        self.down = if self.lies() { self.down + dt } else { 0. };
         self.roof = self.headroom();
         if self.heave.is_some() {
             self.still = 0.;
