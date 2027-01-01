@@ -88,6 +88,38 @@ fn fixture(kind: &'static oxel_plants::Species, diameter: f64) -> ([Drawn; 3], C
     ([stump, log, whole], cuts, centre, width)
 }
 
+/// An open face on a flared stem. Set the entry heights first and
+/// aim both planes at the same chord a fifth of the diameter in.
+pub(super) fn meeting(stem: &Drawn, height: f64) -> Cuts {
+    let tree = &stem.tree;
+    let bow = Bow::new(tree, stem.looks);
+    let diameter = tree.diameter(height);
+    let edge = bow.at(false, height).x - 0.3 * diameter;
+    let notch = |rise| {
+        let entry = height + rise * diameter;
+        let depth = edge - bow.at(false, entry).x + 0.5 * tree.diameter(entry);
+        Some(Cut {
+            height: entry,
+            way: [1., 0.],
+            climbs: (height - entry) / depth,
+            depth,
+            kerf: 0.009,
+            ..Cut::default()
+        })
+    };
+    Cuts {
+        notch: [notch(-0.05), notch(0.32)],
+        open: true,
+        back: Some(Cut {
+            height,
+            way: [-1., 0.],
+            depth: 0.8 * diameter - (0.1 * diameter).min(0.03),
+            kerf: 0.009,
+            ..Cut::default()
+        }),
+    }
+}
+
 #[test]
 fn the_bar_removes_only_the_wood_it_passes_through() {
     let ([_, _, mut stem], cuts, centre, width) = fixture(&PINE, 0.43);
@@ -526,14 +558,65 @@ fn a_supported_log_can_be_cut_through_from_one_side() {
 }
 
 #[test]
+fn shortening_a_log_keeps_the_first_notch_and_tear() {
+    let ([_, mut log, _], cuts, centre, d) = fixture(&PINE, 0.41);
+    log.end_cuts[0] = cuts;
+    let draw = |p: &Drawn| p.mesh(Detail::Near, SUMMER);
+    let butt = |parts: &[Part]| {
+        [0.14, 0.30, 0.73].map(|f| {
+            let at = centre + DVec3::new((f - 0.5) * d, 0., 0.031 * d);
+            hits(parts, at, DVec3::Y)
+                .into_iter()
+                .filter(|&(h, s)| h < 1.5 && matches!(s, Surface::Wood | Surface::Rings))
+                .collect::<Vec<_>>()
+        })
+    };
+    let old = butt(&draw(&log));
+    assert!(old.iter().all(|hits| !hits.is_empty()));
+    assert!(old[1].iter().any(|h| h.1 == Surface::Wood));
+    let height = 2.61;
+    let width = log.tree.diameter(height);
+    let bar = Cut {
+        height,
+        way: [0., 1.],
+        depth: width / 3.,
+        kerf: 0.009,
+        ..Cut::default()
+    };
+    log.cuts.notch[0] = Some(bar);
+    let kerf = [height - bar.kerf / 2., height + bar.kerf / 2.];
+    let p = Bow::new(&log.tree, log.looks).at(false, height)
+        + DVec3::new(0.02 * width, 0., -0.24 * width);
+    for parting in [false, true] {
+        if parting {
+            log.links[0].span[1] = height;
+            log.ends[1] = Edge::Sawn;
+            log.cuts.back = Some(Cut {
+                way: [0., -1.],
+                depth: width - bar.depth,
+                ..bar
+            });
+            log.end_cuts[1] = std::mem::take(&mut log.cuts);
+        }
+        let mesh = draw(&log);
+        assert_eq!(butt(&mesh), old);
+        let mut new = marks(&mesh, p);
+        new.retain(|&h| h > 1.5);
+        near(&new, if parting { &kerf[..1] } else { &kerf });
+    }
+}
+
+#[test]
 #[ignore = "save close views with the ordinary bark and daylight"]
 fn the_saw_opens_a_notch() {
     let Ok(out) = std::env::var("OXEL_SECTIONS") else {
         return;
     };
-    let ([mut stump, mut log, mut stem], cuts, _, _) = fixture(&PINE, 0.41);
+    let ([mut stump, mut log, mut stem], cuts, _, width) = fixture(&PINE, 0.41);
     let mut view = View::paint(std::slice::from_ref(&stem), true);
     let mut shot = |name: &str, p: &Drawn, yaw, pitch, range| {
+        let height = if p.ends[0] == Edge::Sawn { 0. } else { 0.8 };
+        view.focus = p.origin.translated([0., height, 0.]);
         view.frame_at(std::slice::from_ref(p), [0.; 2], range, yaw, pitch);
         view.gpu
             .screenshot(&view.target)
@@ -541,7 +624,7 @@ fn the_saw_opens_a_notch() {
             .save(format!("{out}/wood-{name}.png"))
             .unwrap();
     };
-    stem.origin = Location::new(0., 0.8, 0.);
+    stem.origin = Location::ZERO;
     shot("uncut", &stem, 1.3, 0.08, 1.03);
     stem.cuts.notch[0] = cuts.notch[0];
     shot("slot", &stem, 1.3, 0.08, 1.03);
@@ -554,6 +637,7 @@ fn the_saw_opens_a_notch() {
     stump.origin = stem.origin;
     stump.end_cuts[1] = cuts;
     shot("stump", &stump, 0.84, 0.83, 1.09);
+    log.origin = Location::new(0., 0.5 * width, 0.);
     log.end_cuts[0] = cuts;
     shot("butt", &log, 0.32, 0.51, 1.18);
 }
@@ -678,4 +762,56 @@ fn shadows_end_where_the_stump_does() {
             assert!((map[i] - ray[i]).abs() < 8., "{lengths:?}");
         }
     }
+}
+
+#[test]
+fn a_waiting_bar_only_needs_its_latest_position() {
+    let ([_, _, mut stem], cuts, _, width) = fixture(&PINE, 0.38);
+    stem.origin = Location::new(0., 0.8, 0.);
+    let mut view = View::new(std::slice::from_ref(&stem));
+    view.moment.wait = false;
+    // Let the chain keep running while a worker is busy. Release one
+    // result at a time to exercise the same order on a fast machine.
+    view.grown.hands = Some(Hands::new(
+        view.seen.plan,
+        (view.seen.lush, false),
+        &view.grown.nursery,
+        (0, false),
+    ));
+    let pending = |view: &View| {
+        let q = view.grown.hands.as_ref().unwrap().table.open();
+        (q.cuts.len(), q.left[1])
+    };
+    let complete = |view: &mut View| {
+        let job = {
+            let mut q = view.grown.hands.as_ref().unwrap().table.open();
+            q.left[1] -= 1;
+            q.cuts.pop_front().unwrap()
+        };
+        let done = job.make(view.gpu.rays);
+        view.grown.take(&view.gpu, Done::Cut(Box::new(done)));
+    };
+    for advance in 0..100 {
+        stem.cuts.notch[0] = Some(Cut {
+            way: [0., 1.],
+            bank: 0.,
+            depth: (0.12 + 0.13 * f64::from(advance) / 99.) * width,
+            ..cuts.notch[0].unwrap()
+        });
+        view.seen.pieces = std::slice::from_ref(&stem).into();
+        view.grown.place(&view.gpu, &view.seen, &view.moment);
+        assert_eq!(pending(&view), (1, 1));
+        assert_eq!(view.grown.crowd.plots.len(), 1);
+    }
+    let mut visible = vec![];
+    for left in [1, 0] {
+        complete(&mut view);
+        view.render_at([0.; 2], 0.83, 0., 0.025);
+        let image = view.gpu.screenshot(&view.target).unwrap();
+        visible.push(image.pixels().filter(|v| v[1] > v[0]).count());
+        assert_eq!(pending(&view), (left, left));
+        assert_eq!(view.grown.crowd.plots.len(), 1);
+    }
+    eprintln!("fresh wood after 100 advances, two uploads {visible:?}");
+    assert!(visible[0] > 0 && visible[1] > visible[0], "{visible:?}");
 }

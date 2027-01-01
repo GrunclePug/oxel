@@ -209,6 +209,7 @@ struct View {
     mesh: Mesh,
     world: Domain,
     target: wgpu::Texture,
+    focus: Location,
     prepare: f64,
     settings: Settings,
 }
@@ -286,6 +287,7 @@ impl View {
             world,
             grown,
             target,
+            focus: Location::new(0., 1.6, 0.),
             prepare: 0.,
             settings: Settings {
                 targets: true,
@@ -321,7 +323,7 @@ impl View {
     ) -> oxel_ground_render::camera::Lens {
         let gpu = &self.gpu;
         let camera = Orbit {
-            target: Location::new(0., 1.6, 0.),
+            target: self.focus,
             yaw,
             pitch,
             range,
@@ -366,7 +368,21 @@ impl View {
 
 #[test]
 fn end_grain_stays_put_through_sixty_jitters() {
-    let trees = staged();
+    check_jitter(staged(), 10, "ends");
+}
+
+#[test]
+fn the_two_sides_of_a_felling_cut_stay_put() {
+    let mut trees = staged();
+    let cuts = bar::meeting(&trees[0], 0.8);
+    trees[0].end_cuts[1] = cuts;
+    trees[1].end_cuts[0] = cuts;
+    // Stay inside the back cut. The torn edge, like the bark silhouette,
+    // really does move over the neighbouring pixel as the sample moves.
+    check_jitter(trees, 5, "hinges");
+}
+
+fn check_jitter(trees: [Drawn; 3], half: u32, name: &str) {
     let mut view = View::new(&trees);
     let mut before: Option<image::RgbaImage> = None;
     let mut change = [0_u64; 3];
@@ -378,12 +394,12 @@ fn end_grain_stays_put_through_sixty_jitters() {
         if let Ok(out) = std::env::var("OXEL_SECTIONS")
             && i == 0
         {
-            image.save(format!("{out}/ends.png")).unwrap();
+            image.save(format!("{out}/{name}.png")).unwrap();
         }
-        // 20 x 20 pixels inside each end, and the same uncut bark.
+        // Patches inside each end, and the same uncut bark.
         for (j, mid) in [135, 216, 297].into_iter().enumerate() {
-            for y in 110..130 {
-                for x in mid - 10..mid + 10 {
+            for y in 120 - half..120 + half {
+                for x in mid - half..mid + half {
                     let p = image.get_pixel(x, y);
                     grain[j] += u64::from(p[1] > p[0]);
                     if let Some(old) = &before {
@@ -396,22 +412,24 @@ fn end_grain_stays_put_through_sixty_jitters() {
         }
         before = Some(image);
     }
-    let mean = change.map(|c| c as f64 / (59. * 400. * 2.));
+    let area = 4 * half * half;
+    let samples = 60 * u64::from(area);
+    let mean = change.map(|c| c as f64 / (59. * f64::from(area) * 2.));
     eprintln!(
-        "stump, log, control: changes in display levels {mean:?}, exposed end pixels {grain:?} of 24000"
+        "stump, log, control: changes in display levels {mean:?}, exposed end pixels {grain:?} of {samples}"
     );
     assert!(
         mean[0] <= mean[2] + 0.01 && mean[1] <= mean[2] + 0.01,
         "{mean:?}"
     );
-    assert_eq!(grain, [24000, 24000, 0]);
+    assert_eq!(grain, [samples, samples, 0]);
 }
 
 #[test]
 #[ignore = "run alone, with timestamp queries"]
 fn cost_of_two_hundred_stumps() {
     let [stump, _, standing] = staged();
-    for stem in [stump, standing] {
+    for (profile, stem) in [(false, stump.clone()), (false, standing), (true, stump)] {
         let sawn = stem.ends.contains(&Edge::Sawn);
         let stumps: Vec<_> = (0..200)
             .map(|i| {
@@ -421,6 +439,9 @@ fn cost_of_two_hundred_stumps() {
                 p.origin = Location::new(f64::from(i % 20) - 9.5, 0., f64::from(i / 20) - 4.5);
                 if sawn {
                     p.links[0].span[1] = 0.24 + f64::from(i) * 0.002;
+                    if profile {
+                        p.end_cuts[1] = bar::meeting(&p, p.links[0].span[1]);
+                    }
                 }
                 p
             })
@@ -449,7 +470,7 @@ fn cost_of_two_hundred_stumps() {
             samples[samples.len() / 2][k]
         });
         eprintln!(
-            "200 stems (sawn={sawn}), median prepare and submit, GPU, elapsed ms {median:?}, triangles view/shadow {:?}",
+            "200 stems (sawn={sawn}, profile={profile}), median prepare and submit, GPU, elapsed ms {median:?}, triangles view/shadow {:?}",
             view.grown.crowd.triangles()
         );
     }
