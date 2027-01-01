@@ -87,6 +87,36 @@ world snapshot, propagation paths and mixer as a live game.
 - `oxel-coat` → `one_wet_row_survives_a_wide_sweep` compares the exact water uptake on a seven-centimetre channel across a wide body, with and without a cached grid, including one that exceeds the cache limit.
 - `oxel-coat-render` → `a_streak_on_paint_moves_before_a_deep_sheet_forms` checks motion at 75 g/m² on a vertical painted panel. `a_wet_underside_keeps_its_shape_at_grazing_angles` measures how much of the lower face of a wet plastic lip becomes a bright patch.
 
+# Felling and bucking
+
+[Cut and load tests](../crates/oxel-plants/src/forest/saw/tests.rs) use the
+[measurements behind the saw](../crates/oxel-plants/data/FELLING.md).
+
+- `a_felling_face_meets_the_level_back_cut_on_a_leaning_tree` measures the
+  two actual planes and the back cut in world coordinates on 100 stems.
+  The opening is 75°, depth a fifth of the diameter, hinge length at least
+  80% of DBH, thickness 10% up to 30 mm and mismatch at most 1 mm.
+  `the_saw_sets_the_height_even_next_to_an_existing_joint` checks 15 cm
+  and three cuts at or close to a beam joint.
+- `saw_power_pays_for_the_swept_wood_at_all_three_rates` requires 29.3,
+  24.2 and 26.45 cm²/s within 5% on spruce, pine and oak at 30, 60 and
+  144 Hz. The chain must feed faster at the bark than across the centre.
+  `an_inclined_face_pays_for_the_taper_all_the_way_to_the_hinge` compares
+  its energy with 4096 slices of the changing trunk, to within 0.2%.
+  `bar_reach_and_chip_exit_follow_the_rail_on_a_banked_cut` checks the
+  actual 44 cm reach, even where the bank tips a half cut beyond it.
+- `the_last_holding_wood_steers_a_loaded_tree` runs the beam through
+  release on two sets of 100 spruce, pine, birch and oak stems at each rate.
+  Diameter 8–80 cm, lean up to 8°, ground up to 20°, wind up to 2 m/s.
+  At least 95 of each set must part and fall within 10° of the chosen lay. No fall
+  may enter the rear half-plane containing the escape paths.
+- `only_an_actual_bore_leaves_a_tie_at_the_rear` checks the area still
+  holding either half of the stem and fracture under reverse bending.
+  `back_lean_closes_the_slot_until_a_wedge_bears_on_it` tests a trapped bar.
+  `another_sawyer_can_continue_the_same_tree_after_a_pause` checks that
+  a second operator inherits the exact kerf after eight seconds away
+  and that one tick can only pay for one advance.
+
 # Ground mesh guards
 
 [Mesh tests](../crates/oxel-ground/src/mesh/anew.rs) and

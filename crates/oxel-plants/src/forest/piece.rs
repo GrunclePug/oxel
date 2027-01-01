@@ -1,7 +1,9 @@
 //! A tree that something moved, or a part of one, between its body and the
 //! ground.
 use super::{
+    Cuts,
     drawn::{Bow, Break, Edge},
+    saw::Sawing,
     site::{self, FILM},
 };
 use crate::{
@@ -210,6 +212,10 @@ pub struct Piece {
     pub draw: Draw,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
+    /// Only a stem that has met a saw pays for keeping its profile.
+    pub sawing: Option<Box<Sawing>>,
+    pub end_cuts: [Option<Box<Cuts>>; 2],
+    pub worked: Option<Time>,
     pub breaks: [Option<Break>; 2],
     pub bow: Bow,
     /// The wind woke it.
@@ -253,6 +259,9 @@ impl Piece {
             roots_dirty: false,
             draw: Draw(seed),
             ends: Default::default(),
+            sawing: None,
+            end_cuts: Default::default(),
+            worked: None,
             breaks: [None; 2],
             blown: false,
             bow: Bow::new(&tree, super::looks(seed)),
@@ -278,6 +287,16 @@ impl Piece {
             age: 0.,
         });
         let breaks = [broke, std::mem::replace(&mut self.breaks[1], broke)];
+        let high = top.span()[0];
+        let profile = self
+            .sawing
+            .take_if(|w| (w.height() - high).abs() < 1e-5)
+            .map(|w| Box::new(w.cuts));
+        let sawing = self.sawing.take_if(|w| w.height() > high);
+        let end_cuts = [
+            profile.clone(),
+            std::mem::replace(&mut self.end_cuts[1], profile),
+        ];
         let seed = self.draw.next().to_bits();
         Self {
             perch: Some(own),
@@ -288,13 +307,15 @@ impl Piece {
             owes: self.owes,
             draw: Draw(seed),
             ends: [cut, last],
+            sawing,
+            end_cuts,
             breaks,
             blown: self.blown,
             ..Self::new(&self.grew(), top, self.origin)
         }
     }
     /// The tree that it was before anything happened to it.
-    fn grew(&self) -> Stem {
+    pub(super) fn grew(&self) -> Stem {
         Stem {
             name: self.name,
             tree: self.body.tree,
@@ -606,7 +627,7 @@ impl Piece {
 
     /// Whether it has stood through, and is left alone from now on.
     fn is_calm(&self) -> bool {
-        self.stands() && self.alone > HOLDS
+        self.sawing.is_none() && self.stands() && self.alone > HOLDS
     }
     /// Whether it has nothing left on it that the wind could seize.
     fn is_stump(&self) -> bool {

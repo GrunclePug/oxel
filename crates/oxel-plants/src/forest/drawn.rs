@@ -253,8 +253,14 @@ impl Piece {
             links: links.collect(),
             fronds,
             ends: self.ends,
-            cuts: Default::default(),
-            end_cuts: Default::default(),
+            cuts: self
+                .sawing
+                .as_ref()
+                .map_or_else(Default::default, |w| w.cuts),
+            end_cuts: self
+                .end_cuts
+                .each_ref()
+                .map(|cut| cut.as_deref().copied().unwrap_or_default()),
             plate,
             home: self.body.plate.as_ref().map(|p| p.home),
             clod: self.clod,

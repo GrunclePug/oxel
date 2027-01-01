@@ -4,6 +4,8 @@ Simulates standing forests and dynamic trees that stand by their roots, sway in 
 
 ## What it computes
 
+- [Felling and crosscutting](data/FELLING.md) explains the saw, the holding wood, the stance and the sources behind them.
+
 - **Root anchorage (`roots::Roots`)**: a stiff soil-and-root plate held by tension-only root strands (peeling and Weibull breaking/sliding curves), bearing and tearing soil pads, and Rankine passive lateral resistance. Wind, winches, impacts, scour, excavation, water table, and frost all act on this single law without choosing beforehand whether a tree uproots or snaps.
 - **Articulated stem (`beam::Chain`, `moving::Moving`)**: an implicit backward-Euler multi-link beam (up to 12 links, Cholesky solve) with elasto-plastic bending, stem snapping, breakable branch brushes, ground contact/friction, buoyancy/added-mass/Gippel cross-flow drag in water, wind drag, winched cables, and body impacts.
 - **Limbs and leaves (`shape`)** grow from species, size, light and seed. Spruce and young pine have whorls, old pine and oak crooked crowns, birch hanging twigs and hazel many canes. Limb thickness follows the pipe model. Coconut palms carry a rosette of fronds at the bud. The [growth tables](data/GROWTH.md) give dimensions by age and the assumptions for stalks that bend and break on contact.

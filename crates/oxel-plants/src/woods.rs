@@ -202,6 +202,8 @@ pub struct Seen {
     pub known: Known,
     /// Whatever moved, one by one.
     pub pieces: Arc<[Drawn]>,
+    /// Where a chain worked this tick, and the fraction of full power it took.
+    pub chains: Vec<(Location, f64)>,
     pub places: Places,
     pub flown: Arc<Flown>,
     /// How far this moment is after the one of `flown`, s.
@@ -557,6 +559,15 @@ impl Woods {
             self.winch = None;
         }
         let blasts: Arc<[BlastWave]> = self.forest.blasts(world).into();
+        let mut chains = vec![];
+        if self.time != Some(world.graph().now()) {
+            for cut in self.forest.cutting(world) {
+                if let Some(piece) = pieces.iter().find(|p| p.slot == cut.slot) {
+                    let at = self.bits.chips(&cut, piece, &self.flies);
+                    chains.push((at, cut.load));
+                }
+            }
+        }
         let flown = self.fly(world, &pieces, &blasts, cold);
         Seen {
             plan: self.plan,
@@ -566,6 +577,7 @@ impl Woods {
             ahead: 0.,
             known: self.known.clone(),
             pieces: pieces.into(),
+            chains,
             places: self.places.clone(),
             line,
             blasts,
