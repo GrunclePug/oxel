@@ -122,6 +122,26 @@ fn arriving(gap: f64, lead: f64, decel: f64) -> f64 {
     ((paid * paid + 2. * decel * gap.abs()).sqrt() - paid).copysign(gap)
 }
 
+/// The yaw rate a turn of the fork can add before the hands
+/// bring it back in line. A spinning rear cannot quickly undo it.
+#[derive(Default)]
+struct Sweep {
+    change: f64,
+    yaw: f64,
+    room: f64,
+    share: f64,
+}
+
+impl Sweep {
+    fn limit(&self, side: f64, angle: f64) -> f64 {
+        if self.change <= 0. {
+            return angle;
+        }
+        let room = (self.room - side * self.yaw).max(0.) / self.change;
+        angle - side * self.share * (side * angle - room).max(0.)
+    }
+}
+
 impl Ride {
     /// What fraction of the steering correction the front can carry.
     /// In steady pitch Nf (a+b) = b N − h X with total normal load N
@@ -149,7 +169,33 @@ impl Ride {
         steers * ease((1. - lift) / needs)
     }
 
-    pub(super) fn hands(&self, v: &Vehicle, r: &Rider) -> [f64; 2] {
+    fn sweep(&self, v: &Vehicle, r: &Rider, gap: f64, d: f64, yaw: f64) -> Sweep {
+        // In yielding ground the front force turns with slip.
+        // For a small angle α it changes by (k v + X) α. Rubber
+        // on firm ground takes up the angle in the tread first.
+        if !self.front.shear {
+            return Sweep::default();
+        }
+        let bar = r.ways.bars;
+        let torque = self.a * (self.front.stiff(self.v) * self.speed + self.front.pull).max(0.);
+        let interval = bar.feels.max(gap.abs() / bar.swings);
+        // Returning φ + T p to zero takes an impulse I d/(h T).
+        // Allow the yaw that goes with it even on a straight run.
+        let catch = self.a * self.roll * d / (self.time() * self.height().max(0.1) * self.yaw);
+        // A jolt can spin a wheel for less than a sweep. Count
+        // sustained slip, and release the limit as soon as it grips.
+        let slip = v.wheels[1].patch_speed.slip.abs().min(self.rear.slip);
+        let across = self.v * bar.hangs.tan();
+        let spin = slip / slip.hypot(across).max(f64::EPSILON);
+        Sweep {
+            change: torque * interval / self.yaw,
+            yaw,
+            room: bar.turns + catch.abs(),
+            share: spin * spin,
+        }
+    }
+
+    pub(super) fn hands(&self, v: &Vehicle, r: &Rider, d: f64, yaw: f64) -> [f64; 2] {
         let bar = r.ways.bars;
         let steer = v.build.steering;
         let course = self.fork.course;
@@ -178,8 +224,10 @@ impl Ride {
             1. - self.leg
         };
         let share = ease(rolls / self.v) * moving;
+        let sweep = self.sweep(v, r, way - course, d, yaw);
         let [low, high] = [0, 1].map(|i| {
-            let force = if i == 0 { -enough } else { enough };
+            let side = if i == 0 { -1. } else { 1. };
+            let force = side * enough;
             let slip = tyre.angle(wheel, force, roll, speed, r);
             // Rubber returns slip speed divided by speed. Soil
             // already returns an angle. With a sticking tread the
@@ -191,6 +239,7 @@ impl Ride {
             } else {
                 slip + bar.drifts.atan2(speed).copysign(force)
             };
+            let slip = sweep.limit(side, slip);
             let gap = way + slip - course;
             let moment = (bar.torque - self.fork.load * gap.signum()).max(0.);
             let safe = arriving(gap, lead, moment / inertia).clamp(stops[0], stops[1]);
@@ -267,4 +316,22 @@ fn a_heavy_landing_can_leave_load_for_steering() {
     ride.drive = 0.;
     v.wheels[0].normal_load = 0.;
     assert_eq!(ride.purchase(&v, &r, true), 0.);
+}
+
+#[test]
+fn leave_room_to_undo_the_yaw_of_the_front_impulse() {
+    let mut sweep = Sweep {
+        change: 2.,
+        yaw: 0.5,
+        room: 0.75,
+        share: 1.,
+    };
+    assert_eq!(sweep.limit(1., 0.25), 0.125);
+    assert_eq!(sweep.limit(-1., -0.25), -0.25);
+    sweep.yaw = -1.;
+    assert_eq!(sweep.limit(-1., -0.25), 0.);
+    assert_eq!(sweep.limit(1., 0.25), 0.25);
+    sweep.share = 0.5;
+    assert_eq!(sweep.limit(-1., -0.25), -0.125);
+    assert_eq!(Sweep::default().limit(1., 0.25), 0.25);
 }

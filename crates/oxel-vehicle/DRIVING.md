@@ -181,6 +181,14 @@ take the impact, compare their current loads and the drive at the same
 instant. A jolt that triples all three still leaves the same fraction
 of the steering available.
 
+On yielding ground, turning the front tyre through a small angle α
+changes the side force by (k v + X) α. Until the hands can unwind it,
+that force turns the bike. Limit its impulse to the yaw error still
+available times J/a plus I |d|/(h T) for catching the roll. Use this
+limit in proportion to the square of the share of rear slip along
+the wheel at the largest drift the rider allows. Count only the spin
+still present out of that felt over the last swing.
+
 For a wheelie let z and u be the distances ahead of and above the rear
 hub to the mass centre and W the weight normal to the ground. With
 shaft torque t and rear pull X the rising moment is D = t + uX − Wz.
