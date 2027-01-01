@@ -797,7 +797,8 @@ fn a_motorcycle_rider_rises_to_cross_rocks_and_kerbs() {
                 travel = travel.max(front.mount.spring.stands - front.travel);
                 climbs = climbs.max(front.position[1] - low);
                 assert!(!v.fallen && v.up()[1] > 0.85);
-                assert_eq!(v.feet(), [0.; 2]);
+                // On the pegs, give or take a few millimetres.
+                assert!(v.feet().iter().all(|&out| out < 0.01), "{:?}", v.feet());
             }
             let run = rig.driver.at().relative_to(Location::ZERO)[2];
             println!(

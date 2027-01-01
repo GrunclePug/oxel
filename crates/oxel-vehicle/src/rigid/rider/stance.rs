@@ -347,6 +347,15 @@ impl Stance {
             } else {
                 1.
             };
+        } else if self.loaded == [0.; 2]
+            && self.side * ahead < -r.tips
+            && self.side * self.slope > -how.level
+            && far(self, -self.side) <= far(self, self.side) + how.level
+        {
+            // Before a boot bears they go with the machine to the side to which it falls, unless
+            // the ground is lower there. The other boot would have to catch it first and then
+            // push it all the way back.
+            self.side = -self.side;
         } else if self.side * ahead < -over
             // On the boot that came down to catch it they stay, if that one cannot push them over.
             || (self.side * ahead < 0.
@@ -444,10 +453,14 @@ impl Stance {
                 // Move across from the first call for a catch to the
                 // point at which the other foot takes over completely.
                 // At a stand the hips stay over the boot that pushes
-                // them off, or its leg would be too short for that.
+                // them off, or go back there, or its leg would be too
+                // short for that and both boots would stay down.
                 let stands = ease(2. * (1. - speed / r.stands));
                 let fades = ((how.over - 1.) * (1. - stands)).max(0.1);
                 let across = (-self.side * tips / r.tips - 1.) / fades;
+                let meant = usize::from(self.side < 0.);
+                let kicks = bore[1 - meant] > 0. && bore[meant] == 0.;
+                let across = if kicks { across.max(stands) } else { across };
                 self.side * (1. - 2. * ease(across))
             };
             to * if to > 0. { left } else { right }

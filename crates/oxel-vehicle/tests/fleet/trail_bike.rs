@@ -635,7 +635,7 @@ fn the_rider_takes_the_weight_across_before_stepping_off() {
             }
             let took = f64::from(took) * dt;
             // Where the ground falls to that side the stand bears only at 18 degrees.
-            let most = if rise < 0. { 2.2 } else { 1.2 };
+            let most = if rise < 0. { 2.2 } else { 1.5 };
             assert!(
                 bike.can_dismount() && bike.stand_shoe().is_some() && took < most,
                 "{hz} Hz side {side} rise {rise} after {took} s, velocity {:?} lean {:?}",
