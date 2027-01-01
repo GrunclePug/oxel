@@ -44,6 +44,9 @@ pub struct Drawn {
     pub ends: [Edge; 2],
     /// What a saw has taken out of it so far.
     pub cuts: super::Cuts,
+    /// What the saw left on the lower and upper ends. A log can have a notch
+    /// at the butt even while somebody makes another cut farther along it.
+    pub end_cuts: [super::Cuts; 2],
     /// Radius and depth of the plate and the share of its soil that it has kept,
     /// once some of it has come out of the ground.
     pub plate: Option<[f64; 3]>,
@@ -251,6 +254,7 @@ impl Piece {
             fronds,
             ends: self.ends,
             cuts: Default::default(),
+            end_cuts: Default::default(),
             plate,
             home: self.body.plate.as_ref().map(|p| p.home),
             clod: self.clod,
