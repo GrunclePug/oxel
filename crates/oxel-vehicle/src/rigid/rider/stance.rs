@@ -740,11 +740,15 @@ impl Vehicle {
         let keeps =
             ease((how.until * r.dabs - speed) / ((how.until - 1.) * r.dabs).max(0.1)).max(skids);
         let stands = falls.weight * tips.sin() + stiff * beyond + slows * falling;
-        // That is only for what tips over. To go to another lean is up to the bars.
-        let over = tips - tips.clamp(-r.tips, r.tips);
+        // That is only for what tips over. To go to another lean is up to the bars, and what is
+        // left to the one they asked for is no fall: a leg that pushed against that kept the
+        // bike from turning at all.
+        let ahead = (-beyond * tips.signum()).max(0.);
+        let tipped = tips - tips.clamp(-ahead, ahead);
+        let over = tipped - tipped.clamp(-r.tips, r.tips);
         let plan = if swings * falling > 0. { swings } else { 0. };
         let catches =
-            falls.weight * tips.sin() + how.eases * (stiff * over + slows * (falling - plan));
+            falls.weight * tipped.sin() + how.eases * (stiff * over + slows * (falling - plan));
         let catches = if over * catches > 0. { catches } else { 0. };
         let couple = keeps * (stands + (catches - stands) * moves);
         // The bearing line is under the tyres, not below the leaning
@@ -784,15 +788,13 @@ impl Vehicle {
         let pushes = effort * if heaves { 2. * r.paddles } else { r.paddles };
         let mut both = lifted.max(difference.abs());
         let mut one = [0.; 2];
-        if walks && !heaves {
-            if steps.stand() != [true; 2] {
-                // On one boot it goes over to the other side, where the next one comes down.
-                for (one, side) in one.iter_mut().zip(SIDES) {
-                    let over = side * (tips + how.feels * falling) / r.tips;
-                    *one = lifted * (1. + over).clamp(0., 1.);
-                }
-                both = difference.abs();
+        if walks && !heaves && steps.stand() != [true; 2] {
+            // On one boot it goes over to the other side, where the next one comes down.
+            for (one, side) in one.iter_mut().zip(SIDES) {
+                let over = side * (tips + how.feels * falling) / r.tips;
+                *one = lifted * (1. + over).clamp(0., 1.);
             }
+            both = difference.abs();
         }
         for (foot, side) in SIDES.into_iter().enumerate() {
             let out = self.feet()[foot];

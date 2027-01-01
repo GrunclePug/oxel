@@ -359,13 +359,23 @@ fn the_host_hands_an_ejected_seat_to_the_falling_person_once() -> Result<()> {
     };
     rig.body.velocity = [0., 0., 16.];
     rig.body.sync_wheels();
-    guests.sample_riders();
+    // They ride along with it before it hits something.
+    guests.apply(&mut world, 0, ride)?;
+    guests.step(&mut world);
     let Actor::Rig(rig) = &mut guests.entries[machine].actor else {
         unreachable!()
     };
-    rig.body
-        .apply_impulse_at_point([0., 0., -2100.], rig.body.center_of_mass());
-    guests.release_riders(&mut world);
+    let stops = -rig.body.velocity[2] * rig.body.mass();
+    let middle = rig.body.center_of_mass();
+    rig.body.apply_impulse_at_point([0., 0., stops], middle);
+    // The bars stop, and their arms give way within a few steps.
+    for _ in 0..(0.3 / DT) as u32 {
+        if guests.person(0).is_some() {
+            break;
+        }
+        guests.apply(&mut world, 0, ride)?;
+        guests.step(&mut world);
+    }
     let person = guests.person(0).context("rider vanished")?;
     assert_eq!(guests.current(0), Some(person));
     assert!(guests.entries[machine].driver.is_none());
@@ -378,7 +388,11 @@ fn the_host_hands_an_ejected_seat_to_the_falling_person_once() -> Result<()> {
     let Actor::Feet(who) = &guests.entries[person].actor else {
         unreachable!()
     };
-    assert!(who.lies() && who.velocity()[2] > 15.);
+    assert!(
+        who.lies() && who.velocity()[2] > 0.5 * 16.,
+        "{:?}",
+        who.velocity()
+    );
     let at = who.hips();
     let n = guests.entries.len();
     // A command sent before the crash can arrive after the host has

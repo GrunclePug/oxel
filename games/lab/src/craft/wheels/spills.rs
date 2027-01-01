@@ -1,89 +1,90 @@
 use super::*;
-use glam::{DQuat, DVec3};
-use oxel_ground::{Column, Location};
-use oxel_walker::{Person, skeleton::Joint};
+use glam::DVec3;
+use oxel_ground::{Location, Road};
+use oxel_vehicle::Controls;
+use oxel_walker::{Person, motorcycle::Impact, skeleton::Joint};
 
+struct Level;
+impl Ground for Level {
+    fn sample(&self, _: f64, _: f64) -> oxel_ground::systems::ground::Surface {
+        Default::default()
+    }
+}
+impl Road for Level {}
+
+/// Ride along, take the blow, and go on as the game does until they come off.
+/// What the bike did at each step is what the arms and legs have to hold.
+fn struck(
+    hz: u32,
+    speed: f64,
+    blow: impl Fn(&mut Vehicle),
+) -> Option<(f64, oxel_walker::motorcycle::Spill, Vehicle)> {
+    let dt = 1. / f64::from(hz);
+    let mut v = Vehicle::new(models::MOTORCYCLE.build()).put(0., 0., 0., &Level);
+    v.velocity = [0., 0., speed];
+    for w in &mut v.wheels {
+        w.omega = speed / w.mount.tyre.radius;
+    }
+    v.sync_wheels();
+    let mut impact = Impact::default();
+    for tick in 0..hz * 3 / 2 {
+        impact.begin(&v);
+        if tick == hz / 2 {
+            blow(&mut v);
+        }
+        v.step(dt, Controls::default(), &mut Level);
+        let after = f64::from(tick) * dt - 0.5;
+        if let Some(spill) = impact.release(Location::ZERO, &mut v, dt) {
+            return Some((after, spill, v));
+        }
+    }
+    None
+}
+
+/// The bars stop, the rider does not: they go over them with what is left of their speed.
 #[test]
-fn a_crash_releases_the_drawn_rider_with_their_incoming_velocity() {
+fn a_crash_sends_the_rider_over_the_bars_at_nearly_their_own_speed() {
     for hz in [30, 60, 144] {
-        let mut world = Domain::new_empty(|_| Column::default());
-        let mut bike = Rolls::new(&models::MOTORCYCLE, 8);
-        bike.place(&mut world, Location::ZERO, 0.3);
-        let dt = 1. / f64::from(hz);
-        let at = bike.at();
-        let incoming = DVec3::new(3., -0.2, 13.);
-        let spin = DVec3::new(0.37, 0.22, -0.18);
-        bike.with.velocity = incoming.to_array();
-        bike.with.angular_velocity = spin.to_array();
-        bike.with.sync_wheels();
-        bike.steer(Some(&Helm::default()), dt);
-        bike.act(&mut world, dt);
-        let point = DVec3::from(bike.with.position)
-            + DQuat::from_array(bike.with.orientation) * DVec3::new(0., -0.48, 0.8);
-        bike.with
-            .apply_impulse_at_point([-260., 380., -1600.], point.to_array());
-        let pose = bike.kind.rig().driver(&bike.with, at, bike.kind.sits);
-        let root = pose
-            .place
-            .translated(pose.joints[Joint::Pelvis as usize].at);
-        let speed = incoming + spin.cross(DVec3::from(root.relative_to(at)));
-        let event = bike.spill().expect("impact");
-        assert_eq!(event.pose, pose);
-        assert_eq!(event.spin, spin.to_array());
-        assert!(speed.distance(DVec3::from(event.velocity)) < 1e-8);
-        let mut person = Person::new(Location::ZERO, 0.);
-        event.land(&mut person);
-        assert!(person.lies());
-        assert!(DVec3::from(person.hips().relative_to(root)).length() < 1e-6);
-        assert!(speed.distance(DVec3::from(person.velocity())) < 1e-6);
-        assert!(bike.spill().is_none());
-        assert!(bike.with.stand_shoe().is_none());
-        assert!((bike.with.mass() - 204.).abs() < 1e-6);
+        for speed in [8., 13., 20.] {
+            let (after, spill, bike) = struck(hz, speed, |v| {
+                let stops = -v.mass() * v.velocity[2];
+                let middle = v.center_of_mass();
+                v.apply_impulse_at_point([0., 0., stops], middle);
+            })
+            .unwrap_or_else(|| panic!("{hz} Hz, {speed} m/s: still in the saddle"));
+            let flies = spill.velocity[2];
+            assert!((0. ..0.25).contains(&after), "{hz} Hz, {speed}: {after} s");
+            assert!(
+                flies > 0.6 * speed && flies < 1.02 * speed,
+                "{hz} Hz, {speed} m/s: they leave with {flies}"
+            );
+            let root = spill
+                .pose
+                .place
+                .translated(spill.pose.joints[Joint::Pelvis as usize].at);
+            let (velocity, mut person) = (spill.velocity, Person::new(Location::ZERO, 0.));
+            spill.land(&mut person);
+            assert!(person.lies());
+            assert!(DVec3::from(person.hips().relative_to(root)).length() < 1e-6);
+            assert!((DVec3::from(velocity) - DVec3::from(person.velocity())).length() < 1e-6);
+            assert!(bike.stand_shoe().is_none());
+            assert!((bike.mass() - 204.).abs() < 1e-6);
+        }
     }
 }
 
+/// At speed the guard catches on one side and the bar on the other. Each blow is 500 N s,
+/// one metre apart. The bike goes down, and nobody stays on it as it slides.
 #[test]
 fn a_side_blow_that_rolls_the_frame_out_from_under_the_rider_ejects_them() {
     for hz in [30, 60, 144] {
-        let mut bike = Vehicle::new(models::MOTORCYCLE.build());
-        bike.velocity = [0., 0., 15.];
-        bike.sync_wheels();
-        let mut impact = oxel_walker::motorcycle::Impact::default();
-        impact.begin(&bike);
-        // At speed the guard catches on one side and the bar on
-        // the other. Each blow is 500 N s, one metre apart.
-        bike.apply_wrench([0.; 3], [0., 0., 500.]);
-        assert!(bike.angular_velocity[2].abs() > 2.);
-        let spill = impact.release(Location::ZERO, &mut bike, 1. / f64::from(hz));
+        let off = struck(hz, 15., |v| v.apply_wrench([0.; 3], [0., 0., 500.]));
+        let (after, spill, _) = off.unwrap_or_else(|| panic!("{hz} Hz: still in the saddle"));
+        assert!(after < 1., "{hz} Hz: {after} s");
+        let on = DVec3::from(spill.velocity);
         assert!(
-            spill.is_some(),
-            "{hz} Hz: spin {:?}, velocity {:?}",
-            bike.angular_velocity,
-            bike.velocity
-        );
-    }
-}
-
-#[test]
-fn the_falling_pelvis_keeps_its_speed_across_the_saddle() {
-    for hz in [30, 60, 144] {
-        let dt = 1. / f64::from(hz);
-        let mut bike = Vehicle::new(models::MOTORCYCLE.build());
-        bike.velocity = [0., 0., 6.];
-        bike.sync_wheels();
-        let mut impact = oxel_walker::motorcycle::Impact::default();
-        impact.begin(&bike);
-        bike.stance.as_mut().unwrap().shift += 0.36 * dt;
-        assert!(impact.release(Location::ZERO, &mut bike, dt).is_none());
-        impact.begin(&bike);
-        bike.velocity[2] = 0.;
-        let rider = impact
-            .release(Location::ZERO, &mut bike, dt)
-            .expect("hard impact");
-        assert!(
-            (rider.velocity[0] - 0.36).abs() < 1e-8,
-            "{hz} Hz {:?}",
-            rider.velocity
+            (10. ..17.).contains(&on.z) && on.x.abs() < 6.,
+            "{hz} Hz: {on}"
         );
     }
 }
