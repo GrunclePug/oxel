@@ -7,6 +7,7 @@
 //! falls with the speed there. Both sides of each force are added up while the
 //! tree steps, and whoever asked for the step hands them on.
 mod fronds;
+pub(crate) mod motion;
 use crate::{
     around::{Around, Bed, Flow, Form, Guest, Press},
     beam::{Chain, part},
@@ -115,7 +116,7 @@ pub struct Link {
     pub wet: DVec3,
 }
 /// A joint of a stem that has broken and folds until its last fibres part.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Tear {
     /// How far it is open now and was at most, and where it parts, rad.
     pub open: f64,
@@ -175,7 +176,7 @@ pub struct Touch {
     pub along: DVec3,
 }
 /// Soil and roots at the foot.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Plate {
     /// None once it has left its pit.
     pub roots: Option<Roots>,
@@ -188,6 +189,7 @@ pub struct Plate {
     pub wood: f64,
     /// Its roots as they were when it left the pit.
     grew: Vec<Strand>,
+    #[serde(skip)]
     rim: [Touch; RIM],
 }
 const RIM: usize = 9;

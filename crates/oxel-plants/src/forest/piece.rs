@@ -99,13 +99,13 @@ fn beyond([ground, water, x, z]: [f64; 4]) -> bool {
 }
 
 /// What a stand does to the wind between its trees.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default)]
 pub struct Canopy {
     /// Height of its tallest trees, m.
-    top: f64,
+    pub(super) top: f64,
     /// How fast the wind falls below that: by a factor of e over the height of
     /// the canopy at 1. A lone tree has 0.
-    thick: f64,
+    pub(super) thick: f64,
 }
 impl Canopy {
     /// All trees of an area in m².
@@ -163,16 +163,16 @@ pub struct Piece {
     /// What it took out of its pit, which began on this side and has come so far, m from the
     /// middle against that way, and the volume of all that came out.
     pub clod: Option<Clod>,
-    pit: (DVec3, f64),
+    pub(super) pit: (DVec3, f64),
     /// Time for which its plate has been up, s.
-    up: f64,
+    pub(super) up: f64,
     pub(super) dug: f64,
     /// What [`crate::Roots::gave`] said last, while it had roots in the ground.
     pub(super) gave: [f64; 2],
     /// What the stem had stored as it broke last, J.
     pub tears: f64,
     /// Share of the clod that is due to fall off.
-    loose: f64,
+    pub(super) loose: f64,
     /// The piece on whose end this one still stands.
     pub perch: Option<Slot>,
     /// Pieces of other trees that it touched when it moved last, and the largest push of others
@@ -184,7 +184,7 @@ pub struct Piece {
     /// Share of the wind that it feels, and of the sway of a stem that pictures
     /// add to what it does itself.
     pub gust: f64,
-    sways: f64,
+    pub(super) sways: f64,
     /// Seconds since anything but wind and water touched it, and since it was
     /// last seen moving.
     pub alone: f64,

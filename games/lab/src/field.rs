@@ -573,8 +573,13 @@ impl Field {
         if self.report.site.show.is_none() {
             let here = self.here().at;
             self.weigh();
-            self.world
-                .step_among(STEP, Default::default(), Some(here), &mut []);
+            if let Err(error) =
+                Self::step_with_cuts(&mut self.world, self.woods.as_ref(), |world| {
+                    world.step_among(STEP, Default::default(), Some(here), &mut []);
+                })
+            {
+                self.save_failed(error);
+            }
             self.look();
         }
     }
@@ -1883,10 +1888,14 @@ impl Simulation for Field {
         self.things.gather(&mut self.world);
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
-        self.world
-            .step_among_at(pickup, dt, drive, focus, &mut guests);
+        let result = Self::step_with_cuts(&mut self.world, self.woods.as_ref(), |world| {
+            world.step_among_at(pickup, dt, drive, focus, &mut guests);
+        });
         drop(guests);
         drop(met);
+        if let Err(error) = result {
+            self.save_failed(error);
+        }
         if self.link.is_none()
             && let Some(release) = self.crafts[self.helm].1.spill()
         {

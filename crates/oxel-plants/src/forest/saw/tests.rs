@@ -555,3 +555,93 @@ fn an_inclined_face_pays_for_the_taper_all_the_way_to_the_hinge() {
     );
     assert!((segment(2. * r, cut.depth) / area - 1.).abs() > 0.002);
 }
+
+#[test]
+fn only_worked_stems_return_with_their_kerfs_and_severed_ends() -> std::io::Result<()> {
+    let at = Location::new(4., 0., 4.);
+    let fresh = || {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            soil: [0.1, 0.4, 0.7, 0.],
+            moisture: 0.3,
+            ..Column::default()
+        });
+        let forest = Forest::join(&mut world);
+        let which = forest
+            .plant(&mut world, Tree::alone(&PINE, 0.14), at, 1.4)
+            .into();
+        for z in 1..=50 {
+            forest.plant(
+                &mut world,
+                Tree::alone(&BIRCH, 0.3),
+                at.translated([0., 0., -10. * f64::from(z)]),
+                0.,
+            );
+        }
+        (forest, world, which)
+    };
+    let (forest, mut world, which) = fresh();
+    let dt = 1. / 60.;
+    assert!(forest.cut_record(&mut world)?.is_none());
+    let stem = forest.standing(&world, [0; 2])[0];
+    let mut work = Survey::new(&stem, STUMP, DVec3::ZERO, STANDARD_GRAVITY).lay(&stem, DVec3::X);
+    for _ in 0..25 {
+        forest.work(&mut world, which, 8, &work, work.pass(), POWER);
+        world.step_empty(dt, at);
+        work = forest.sawing(&world, which).unwrap().work;
+    }
+    let record = forest.cut_record(&mut world)?.expect("the first cut");
+    assert!(
+        record.len() < 32_000,
+        "{} bytes for one sawn tree",
+        record.len()
+    );
+    assert!(forest.cut_record(&mut world)?.is_none());
+    let (forest, mut world, which) = fresh();
+    for wrong in [&record[..record.len() - 1], &[0, 1, 2]] {
+        assert!(
+            forest
+                .read_cuts(&world, Forest::CUT_VERSION, wrong)
+                .is_err()
+        );
+        assert!(forest.moved(&world).is_empty());
+    }
+    assert!(forest.read_cuts(&world, 0, &record).is_err());
+    let restored = forest.read_cuts(&world, Forest::CUT_VERSION, &record)?;
+    forest.restore_cuts(&mut world, restored);
+    world.step_empty(dt, at);
+    assert_eq!(forest.sawing(&world, which).unwrap().work, work);
+    assert_eq!(forest.lay(&world, which, -DVec3::Z).unwrap().work, work);
+    assert_eq!(forest.moved(&world).len(), 1);
+    for _ in 0..60 * 45 {
+        let Some(progress) = forest.sawing(&world, which) else {
+            break;
+        };
+        work = progress.work;
+        let lift = progress.pinched || work.needs_lift();
+        forest.work(
+            &mut world,
+            which,
+            19,
+            &work,
+            if lift { None } else { work.pass() },
+            if lift { 60. } else { POWER },
+        );
+        world.step_empty(dt, at);
+    }
+    let logs = forest.moved(&world);
+    assert_eq!(logs.len(), 2);
+    let before = logs[1].links[0].at;
+    let record = forest.cut_record(&mut world)?.expect("a split stem");
+    let (forest, mut world, which) = fresh();
+    let restored = forest.read_cuts(&world, Forest::CUT_VERSION, &record)?;
+    forest.restore_cuts(&mut world, restored);
+    world.step_empty(dt, at);
+    let after = forest.moved(&world);
+    assert_eq!(after.len(), 2);
+    assert!(forest.sawing(&world, which).is_none());
+    assert_eq!(after[0].end_cuts, logs[0].end_cuts);
+    assert_eq!(after[1].end_cuts, logs[1].end_cuts);
+    assert!((after[1].links[0].at - before).length() < 0.12);
+    assert!((after[0].span()[1] - STUMP).abs() < 1e-6);
+    Ok(())
+}

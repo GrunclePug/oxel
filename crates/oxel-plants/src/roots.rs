@@ -15,7 +15,7 @@ use crate::{
 use oxel_soil::Plate;
 
 /// The numbers fitted to the tests marked "fit" in `data/expected.json`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Law {
     /// Cross-section of all roots at the edge of the plate over that of the stem.
     pub section: f64,
@@ -70,13 +70,13 @@ const AROUND: usize = 16;
 /// Pads below a plate. Frozen ground has more, along the cut through its crust.
 const PADS: usize = 4 * AROUND;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Path {
     Side,
     Down,
     Tap,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Strand {
     pub at: DVec3,
     /// Where the root goes from there.
@@ -100,7 +100,7 @@ pub struct Strand {
     /// Its pull at that stretch, N.
     most: f64,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Pad {
     pub at: DVec3,
     pub area: f64,
@@ -112,7 +112,7 @@ pub struct Pad {
     /// Pressed in for good, m.
     pub sunk: f64,
 }
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Roots {
     pub strands: Vec<Strand>,
     pub pads: Vec<Pad>,

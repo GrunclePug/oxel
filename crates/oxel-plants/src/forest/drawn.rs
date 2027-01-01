@@ -16,7 +16,7 @@ use oxel_ground::{Clod, Location};
 use oxel_systems::Slot;
 
 /// How a stem ends.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Edge {
     #[default]
     Grown,
@@ -90,7 +90,7 @@ pub struct Root {
     pub slides: f64,
 }
 /// Where a stem broke.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct Break {
     /// Work that the bent stem had stored as it broke, J.
     pub energy: f64,

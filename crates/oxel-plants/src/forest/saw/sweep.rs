@@ -4,7 +4,7 @@
 use super::{Bow, Cut, Tree, segment};
 use crate::math::*;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Sweep {
     centre: f64,
     radius: f64,

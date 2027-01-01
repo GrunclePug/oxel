@@ -16,7 +16,9 @@ const PLACES: i128 = 32;
 
 pub type Tile = [i128; 2];
 /// Which tree it is: its tile, and its place in that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct Name {
     pub tile: Tile,
     pub place: u32,

@@ -73,7 +73,7 @@ mod woods;
 pub use cuts::{Cut, Cuts};
 pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
-pub use woods::{BlastWave, Exhaust, Hold, Meet};
+pub use woods::{BlastWave, Exhaust, Hold, Meet, saved::SavedCuts};
 use woods::{Order, Outside, Woods, build_blasts};
 
 use crate::{

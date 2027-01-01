@@ -274,7 +274,7 @@ fn leverage(diameter: f64, arm: f64) -> (f64, f64) {
 
 /// Forest-owned record. A cancelled operation has no driving force. The wood
 /// removed, the opening held by the wedge and the bearing stay where they are.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Sawing {
     source: (Name, u64),
     sweeps: [Sweep; 3],
@@ -636,5 +636,104 @@ impl Sawing {
             volume: KERF * work / self.area_cost,
             load: (work / (POWER * dt)).clamp(0., 1.),
         }
+    }
+}
+
+impl Cuts {
+    pub(super) fn valid(&self, tree: &Tree) -> bool {
+        if self.open && self.notch.iter().any(Option::is_none) {
+            return false;
+        }
+        self.notch
+            .into_iter()
+            .chain([self.back])
+            .flatten()
+            .all(|c| {
+                let [x, z] = c.way;
+                c.tip.is_none_or(|[side, t]| {
+                    side.abs() == 1. && t.abs() <= BAR && (c.other.is_none() || side * t >= 0.)
+                }) && (x.hypot(z) - 1.).abs() < 1e-6
+                    && (0.0..tree.height).contains(&c.height)
+                    && c.climbs.is_finite()
+                    && c.bank.is_finite()
+                    && c.kerf == KERF
+                    && [1., -1.].into_iter().all(|s| {
+                        let [a, b] = c.limits(s);
+                        (0.0..=b).contains(&a) && b <= 2. * tree.diameter(c.height)
+                    })
+            })
+    }
+}
+
+impl Sawing {
+    /// A lower face cannot precede the upper face. The piece between
+    /// them leaves only after the last half of both reaches the apex.
+    fn in_order(&self) -> bool {
+        let complete = |face| {
+            self.cuts.at(face).is_some_and(|c| {
+                [1., -1.]
+                    .into_iter()
+                    .all(|side| c.limits(side) == [0., self.plane(face).depth])
+            })
+        };
+        self.cuts.notch[Face::Upper as usize].is_some()
+            && (self.cuts.notch[Face::Lower as usize].is_none() || complete(Face::Upper))
+            && self.cuts.open == complete(Face::Lower)
+            && (self.cuts.back.is_none() || self.cuts.open)
+    }
+    pub(super) fn valid(&self, stem: &Stem) -> bool {
+        let t = &stem.tree;
+        self.fits(stem)
+            && (0.0..t.height).contains(&self.height)
+            && self.way.is_normalized()
+            && self.operator.is_some()
+            && self.offset.is_finite()
+            && (0.0..=KERF + self.leverage().0).contains(&self.lift)
+            && self.area_cost == specific_work(t)
+            && self.mass.is_finite()
+            && self.mass >= 0.
+            && self.thickness == (0.1 * t.dbh).min(0.03)
+            && (0.0..=0.08).contains(&self.strap)
+            && self.in_order()
+            && self.cuts.valid(t)
+            && (self.lift == 0. || self.cuts.back.is_some())
+            && (self.strap == 0.
+                || !self.support && self.strap == (0.15 * self.diameter).clamp(0.04, 0.08))
+            && [Face::Lower, Face::Upper, Face::Back].into_iter().all(|f| {
+                let plane = self.plane(f);
+                let d = t.diameter(plane.height);
+                (0.0..t.height).contains(&plane.height)
+                    && (0.0..=2. * d).contains(&plane.depth)
+                    && plane.depth > 0.
+                    && plane.climbs.is_finite()
+                    && plane.bank.is_finite()
+                    && self.cuts.at(f).is_none_or(|c| {
+                        let base = Cut {
+                            depth: plane.depth,
+                            strap: 0.,
+                            other: None,
+                            tip: None,
+                            ..c
+                        };
+                        c.tip.is_none_or(|[side, t]| {
+                            f == Face::Back
+                                && self.strap > 0.
+                                && c.limits(side) == [Pass::pocket(plane), plane.depth]
+                                && side * t
+                                    <= self.sweeps[f as usize].widest(
+                                        Pass::pocket(plane),
+                                        plane.depth,
+                                        side,
+                                    )
+                        }) && base == plane
+                            && c.other.is_some() == self.wide()
+                            && [1., -1.].into_iter().all(|s| {
+                                let [a, b] = c.limits(s);
+                                b <= plane.depth
+                                    && (a == 0.
+                                        || f == Face::Back && self.strap > 0. && b == plane.depth)
+                            })
+                    })
+            })
     }
 }

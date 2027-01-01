@@ -169,6 +169,20 @@ on the resulting skeleton and tool.
   preview and an independent exact sheet, then submits a record. The
   database head must stay identical until the changed preview arrives.
   After reopen, both edited beds and the matching record must be present.
+- `only_worked_stems_return_with_their_kerfs_and_severed_ends` round-trips
+  a paused cut, resumes with a new operator, and compares both separated
+  ends after another reload. Fifty untouched trees add no bytes.
+- [Wood records](../crates/oxel-plants/src/forest/woods/saved.rs)
+  `a_wood_record_keeps_the_original_tree_and_does_not_dig_its_pit_twice`
+  restores a worked, lifted plate twice after a change of stand. Its mass,
+  pit progress and wind exposure must survive. Impossible support pads,
+  out-of-order notches, excess soil and an inconsistent pit frontier are rejected.
+  `a_wood_record_checks_matching_ends_and_keeps_real_splinters` rejects
+  unmatched edges and perches and measures the same splinters at both ends.
+- [The field save test](../games/lab/src/field/store.rs)
+  `a_saw_cut_and_the_hole_beside_it_share_a_world_save` reopens a real lake
+  slot with an edited bed and an unfinished pine and rejects a newer wood
+  version without losing the terrain.
 
 # Ground mesh guards
 

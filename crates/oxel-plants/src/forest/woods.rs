@@ -1,4 +1,5 @@
 //! All trees of a world and their turn in its ticks.
+pub(super) mod saved;
 use super::{
     End, Found, Which,
     drawn::Edge,
@@ -609,6 +610,9 @@ pub struct Woods {
     pub borne: DVec3,
     pub orders: Vec<Order>,
     pub cutting: Vec<Cutting>,
+    /// The plan can regenerate every other stem without a record.
+    sawn: BTreeSet<Name>,
+    saw_dirty: bool,
     pub watched: Option<Location>,
     stands: BTreeMap<Tile, Stand>,
     /// Steady wind that fells the trees of a class, m/s.
@@ -1157,6 +1161,8 @@ impl Woods {
                     }
                     let section = work.section(&piece.body.tree, piece.body.tough);
                     if piece.body.saw(section) {
+                        self.sawn.insert(piece.name);
+                        self.saw_dirty = true;
                         self.cutting.extend(cutting);
                         work.operator = Some(operator);
                         **piece.sawing.get_or_insert_with(|| Box::new(work)) = work;
@@ -2295,6 +2301,11 @@ impl Woods {
             }
         }
         let piece = self.pieces.get_mut(slot).expect("it is up");
+        if !self.saw_dirty && self.sawn.contains(&piece.name) {
+            // A cancelled kerf keeps bending in the wind. Its opening,
+            // the crown velocity and a lifting plate all belong to the save.
+            self.saw_dirty = true;
+        }
         piece.due += dt;
         // The ground gets a blow at once, and the load of what lies there in
         // larger portions.

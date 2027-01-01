@@ -7,7 +7,7 @@
 /// plus half the diameter at `height` s, and that on `[-way[1], way[0]]` t. Then the
 /// centre plane of the bar is y = height + s * climbs + t * bank. A buttress can
 /// stand out beyond the nominal bark at s = 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cut {
     /// Where the bar meets the bark, m above the ground line.
     pub height: f64,
@@ -51,7 +51,7 @@ impl Cut {
 }
 
 /// All cuts in one stem that is still in one piece there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cuts {
     /// The lower and upper faces of a notch. On a log the first is the relief
     /// cut on the side in compression and the second is absent.
