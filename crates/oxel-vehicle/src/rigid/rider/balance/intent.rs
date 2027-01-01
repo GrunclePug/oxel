@@ -21,16 +21,18 @@ pub(super) struct Slide {
 // With the fork too light to build more bank, a last push can
 // preserve the part of the turn already reached. Count only a
 // sole far enough down to take weight on that side.
-fn held_bank(now: f64, want: f64, feet: [f64; 2], leaving: f64) -> f64 {
-    let held = now.clamp(want.min(0.), want.max(0.));
-    let out = feet[usize::from(held < 0.)];
-    stance::ready(out) * leaving * held
+fn held_bank(now: f64, want: f64, leaving: f64, bears: impl Fn(f64) -> f64) -> f64 {
+    let held = leaving * now.clamp(want.min(0.), want.max(0.));
+    if held == 0. {
+        return 0.;
+    }
+    bears(held.signum()) * held
 }
 
 impl Ride {
     /// Ask for a curvature that fits both steering lock and the side force
     /// left at each tyre. Across a grade some of the grip already goes uphill.
-    pub(super) fn bend(&self, v: &Vehicle, r: &Rider, request: f64) -> Bend {
+    pub(super) fn bend(&self, v: &Vehicle, r: &Rider, request: f64, ground: &impl Road) -> Bend {
         let lock = v.build.steering.lock;
         let bars = &r.ways.bars;
         let trail = if self.front.camber == 0. || self.rear.camber == 0. {
@@ -69,7 +71,12 @@ impl Ride {
         // would put a hard kick into the road as the fork lifts.
         let level = self.road.level;
         let leaving = self.leg - self.carrying;
-        let held = level + held_bank(self.bank - level, want - level, v.feet(), leaving);
+        // A leg stretched out over a hole holds nothing.
+        let bears = |side| match v.foothold(r, side, ground) {
+            Some(_) => stance::ready(v.feet()[usize::from(side < 0.)]),
+            None => 0.,
+        };
+        let held = level + held_bank(self.bank - level, want - level, leaving, bears);
         let want = (held + (want - held) * light).clamp(-r.leans, r.leans);
         let want = self.can_return(r, want, v.after_shift(r, self));
         let spin = self.rear.slip / self.rear.slip.hypot(self.v);
@@ -383,12 +390,40 @@ impl Ride {
 
 #[test]
 fn only_a_ready_inside_boot_can_keep_the_bend() {
-    let left = [1., 0.];
-    assert_eq!(held_bank(0.1, 0.2, left, 0.5), 0.05);
-    assert_eq!(held_bank(0.3, 0.2, left, 1.), 0.2);
-    assert_eq!(held_bank(0.1, -0.2, left, 1.), 0.);
-    assert_eq!(held_bank(-0.1, -0.2, left, 1.), 0.);
-    assert_eq!(held_bank(-0.1, -0.2, [0., 1.], 1.), -0.1);
-    assert_eq!(held_bank(0.1, 0.2, [0.5, 0.], 1.), 0.);
-    assert_eq!(held_bank(0.1, 0.2, left, 0.), 0.);
+    let left = |side: f64| side.max(0.);
+    assert_eq!(held_bank(0.1, 0.2, 0.5, left), 0.05);
+    assert_eq!(held_bank(0.3, 0.2, 1., left), 0.2);
+    assert_eq!(held_bank(0.1, -0.2, 1., left), 0.);
+    assert_eq!(held_bank(-0.1, -0.2, 1., left), 0.);
+    assert_eq!(held_bank(-0.1, -0.2, 1., |_| 1.), -0.1);
+    assert_eq!(held_bank(0.1, 0.2, 0., left), 0.);
+}
+
+/// With the fork light, the bank they plan to keep is what the inside boot can hold up. It can
+/// be stretched out over a hole.
+#[test]
+fn a_boot_over_a_hole_keeps_no_bend() {
+    use oxel_systems::ground::{Ground, Surface};
+    /// A flat ridge under the tyres, so many metres above the ground beside it.
+    struct Ridge(f64);
+    impl Ground for Ridge {
+        fn sample(&self, x: f64, _: f64) -> Surface {
+            Surface {
+                height: if x.abs() > 0.2 { -self.0 } else { 0. },
+                ..Surface::default()
+            }
+        }
+    }
+    impl Road for Ridge {}
+    let flat = Ridge(0.);
+    let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &flat);
+    let r = v.build.rider.expect("a rider");
+    v.feels.aims = 1.;
+    v.stance.as_mut().expect("a rider").feet[0].out = 1.;
+    let falls = v.topples(v.gravity);
+    let mut ride = Ride::feel(&mut v, &r, &flat, 1. / 240., &falls);
+    (ride.leg, ride.carrying, ride.lifts) = (1., 0., 1.);
+    (ride.speed, ride.v, ride.bank) = (2., 2., 0.1);
+    let [firm, hole] = [0., 1.].map(|deep| ride.bend(&v, &r, 1., &Ridge(deep)).bank);
+    assert!(firm > 0.02 && hole.abs() < 0.2 * firm, "{firm} {hole}");
 }

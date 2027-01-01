@@ -196,7 +196,7 @@ impl Vehicle {
         };
         let turn = steering.rate * dt;
         self.feels.aims += (steer - self.feels.aims).clamp(-turn, turn);
-        let bend = ride.bend(self, r, self.feels.aims);
+        let bend = ride.bend(self, r, self.feels.aims, ground);
         let s = self.stance.as_deref_mut().expect("a rider at the bars");
         let dab = r.tips * ride.leg * self.feels.aims;
         let rest = rest + ride.road.level;

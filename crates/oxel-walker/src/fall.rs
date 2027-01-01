@@ -849,6 +849,51 @@ mod impulse_tests {
             assert!(gap > 0.2 && force == 0., "{force} N from {gap} m away");
         }
     }
+
+    /// A palm that turns away from the thing is not on it, however near the wrist is.
+    #[test]
+    fn a_hand_that_points_away_pushes_nothing() {
+        let mut p = Person::new(Location::ZERO, 0.);
+        let lies = Rot::from_rotation_x(-1.5);
+        p.release(
+            Location::new(0., 0.2, 0.),
+            0.,
+            [0.; 3],
+            lies.to_array(),
+            [0.; 3],
+        );
+        let mut fall = p.fall.take().expect("they fall");
+        // Both elbows bent, each wrist over its shoulder, and the hands hanging down or held up.
+        let [upper, fore] = [-1.92, 1.92].map(Rot::from_rotation_x);
+        let mut push = |hangs: bool| {
+            let hand = Rot::from_rotation_x(if hangs { 0. } else { PI });
+            for side in 0..2 {
+                fall.body.turn[UpperArmL as usize + side] = upper.to_array();
+                fall.body.turn[ForearmL as usize + side] = fore.to_array();
+                fall.body.turn[HandL as usize + side] = hand.to_array();
+            }
+            let tree = fall.body.tree(&p);
+            let wrist = tree.link[HandL as usize].joint;
+            let middle = V::from(p.hip) + wrist + V::Y * 0.24;
+            p.decks = vec![crate::Deck {
+                at: p.origin.translated(middle.to_array()),
+                boxes: vec![[[-0.8, -0.1, -0.8], [0.8, 0.1, 0.8]]],
+                ..Default::default()
+            }];
+            let seen = free::look(&p, &fall.body, &tree, 0., None, (V::ZERO, false, 0.));
+            let pin = free::Pin {
+                since: 1.,
+                ..seen.expect("it is over them")
+            };
+            let all = free::presses(&p, &fall.body, &tree, &pin, 1., 0.);
+            let arms = all.iter().filter(|press| press.limb < 2);
+            arms.map(|press| press.force.length()).collect::<Vec<_>>()
+        };
+        let [away, on] = [true, false].map(&mut push);
+        assert!(away.len() == 2 && on.len() == 2, "{away:?} {on:?}");
+        assert!(away.iter().all(|&force| force == 0.), "{away:?}");
+        assert!(on.iter().all(|&force| force > 50.), "{on:?}");
+    }
     #[test]
     fn a_prediction_waits_for_the_host_to_finish_the_fall() {
         let mut p = Person::new(Location::ZERO, 0.);

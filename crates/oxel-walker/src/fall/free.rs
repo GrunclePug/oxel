@@ -64,10 +64,9 @@ params! {
     }
 }
 
-/// From the wrist to the palm of a bent hand, and from the ankle to the sole, m.
+/// From the wrist to the palm of a bent hand, m.
 const PALM: f64 = 0.09;
-const SOLE: f64 = 0.09;
-/// Half as thick as a forearm and a shin, m.
+/// Half as thick as a forearm and a shin are on their way to the wrist and the ankle, m.
 const THICK: [f64; 2] = [0.045, 0.055];
 
 /// What one limb gives to what lies on them.
@@ -171,28 +170,24 @@ fn hold(p: &Person, k: usize, [low, high]: [V; 2], socket: V, ahead: f64) -> (V,
 }
 
 /// Where the nearest part of a forearm and hand, or of a shin and boot, meets the box, and how far
-/// that part is from it. What lies close over a shoulder leaves no room for a hand, and an elbow
-/// or a knee pushes it.
+/// that part is from it, as they are turned now. What lies close over a shoulder leaves no room
+/// for a hand, and an elbow or a knee pushes it.
 fn meets(
     p: &Person,
     k: usize,
     [low, high]: [V; 2],
-    joints: [V; 3],
-    thick: f64,
+    parts: impl Iterator<Item = (V, f64)>,
     ahead: f64,
-) -> (V, f64) {
+) -> Option<(V, f64)> {
     let d = &p.decks[k];
     let base = V::from(p.hip);
-    let parts = joints
-        .windows(2)
-        .flat_map(|ends| [0., 0.25, 0.5, 0.75, 1.].map(|share| ends[0].lerp(ends[1], share)));
-    let met = parts.map(|part| {
+    let met = parts.map(|(part, thick)| {
         let from = V::from(d.local((base + part).to_array(), p.origin, ahead));
         let skin = from.clamp(low, high);
         let at = V::from(d.world(skin.to_array(), p.origin, ahead)) - base;
         (at, (from.distance(skin) - thick).max(0.))
     });
-    met.min_by(|a, b| a.1.total_cmp(&b.1)).expect("ten places")
+    met.min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// Joints whose parts the thing can hold down. Arms get out by themselves.
@@ -358,10 +353,14 @@ pub(super) fn presses(
         }
         // Only what is on it pushes it. The rest is on its way there.
         let [bend, tip] = [end - 2, end].map(|j| tree.link[j].joint);
-        let beyond = if leg { SOLE } else { PALM } * scale;
-        let pad = tip + (goal - tip).clamp_length_max(beyond);
-        let thick = THICK[usize::from(leg)] * scale;
-        let (at, off) = meets(p, deck, sides, [bend, tip, pad], thick, ahead);
+        let bone = [0.5, 0.75, 1.].map(|share| (bend.lerp(tip, share), THICK[usize::from(leg)]));
+        let parts = contact::parts(tree, body, scale)
+            .filter(|(.., joint)| [end - 2, end].contains(joint))
+            .map(|(at, r, _)| (at, r))
+            .chain(bone.map(|(at, r)| (at, r * scale)));
+        let Some((at, off)) = meets(p, deck, sides, parts, ahead) else {
+            continue;
+        };
         let on = (2. * (1. - off / how.touches)).clamp(0., 1.);
         // Along the limb, so that no joint has to hold it. Never down onto themselves, and
         // not the way that they go.

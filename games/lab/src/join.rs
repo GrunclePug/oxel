@@ -618,13 +618,25 @@ impl Game {
 }
 
 /// What they ask for after the host has answered. Who is told to lift the motorcycle stays what
-/// they are. Any other vehicle that they ask for meanwhile has nothing to do with that.
+/// they are, and so does a rider with no room to get off. Any other vehicle that they ask for
+/// meanwhile has nothing to do with that.
 fn still_wants(asked: Option<Kind>, says: Option<Why>, now: Kind) -> Option<Kind> {
-    if says == Some(Why::LiftIt) && asked == Some(Kind::Motorcycle) {
+    let refused = match says {
+        Some(Why::LiftIt) => Some(Kind::Motorcycle),
+        Some(Why::NoRoom) => Some(Kind::Person),
+        _ => None,
+    };
+    if refused.is_some() && asked == refused {
         Some(now)
     } else {
         asked
     }
+}
+#[test]
+fn a_rider_with_no_room_to_get_off_rides_on() {
+    let (says, now) = (Some(Why::NoRoom), Kind::Motorcycle);
+    assert_eq!(still_wants(Some(Kind::Person), says, now), Some(now));
+    assert_eq!(still_wants(Some(Kind::Buggy), says, now), Some(Kind::Buggy));
 }
 #[test]
 fn a_motorcycle_on_its_side_keeps_nobody_out_of_the_pickup() {

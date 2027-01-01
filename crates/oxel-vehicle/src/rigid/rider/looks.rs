@@ -14,6 +14,9 @@ pub(in crate::rigid) struct Ahead {
     /// The heading of the way that they looked over, rad. Whoever gets on looks again.
     #[serde(skip)]
     way: Option<f64>,
+    /// How far the wheel has gone to the side of that way, m.
+    #[serde(skip)]
+    aside: f64,
 }
 
 /// What they do about a rough place.
@@ -80,16 +83,20 @@ impl Vehicle {
             let forward = unit_or(cross(axle, Y), Z);
             let [nearest, farthest] = how.between;
             let far = (how.sees * speed).clamp(nearest, farthest);
-            // In a turn the wheel goes somewhere else. Once that is a tyre beside the way they
-            // looked over, they look again from the wheel on. What it is on stays.
+            // In a turn or a slide the wheel goes somewhere else. Once that is a tyre beside the
+            // way they looked over, they look again from the wheel on. What it is on stays.
             let heading = forward[0].atan2(forward[2]);
-            let turned = (heading - *look.way.get_or_insert(heading)).sin();
-            if (turned * look.seen).abs() > front.mount.tyre.width {
+            let way = *look.way.get_or_insert(heading);
+            let arm = sub(front.position, self.position);
+            let goes = add(self.velocity, cross(self.angular_velocity, arm));
+            look.aside += (goes[0] * way.cos() - goes[2] * way.sin()) * dt;
+            let there = look.aside + (heading - way).sin() * look.seen;
+            if look.aside.abs().max(there.abs()) > front.mount.tyre.width {
                 look.rough = look
                     .rough
                     .filter(|[first, _]| *first <= 0.)
                     .map(|[first, last]| [first, last.min(0.)]);
-                (look.seen, look.way) = (0., Some(heading));
+                (look.seen, look.way, look.aside) = (0., Some(heading), 0.);
             }
             // Once they see the next stretch they look all over it.
             while look.seen + how.steps <= far {
@@ -236,6 +243,48 @@ fn a_rock_on_a_new_way_is_seen_in_time() {
         v.step(dt, rolls, &mut road);
         let seen = ahead(&v).rough.expect("the rock");
         assert!((2. ..3.2).contains(&seen[0]), "{hz} Hz: {seen:?}");
+    }
+}
+
+/// Whoever slides sideways gets onto another way with the same heading.
+#[test]
+fn a_rock_beside_the_way_is_seen_in_a_slide() {
+    use oxel_systems::ground::{Ground, Surface};
+    struct Rock;
+    impl Ground for Rock {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            let far = (x - 0.6).hypot(z - 8.);
+            Surface {
+                height: 0.15 * f64::from(u8::from(far < 0.3)),
+                ..Default::default()
+            }
+        }
+    }
+    impl Road for Rock {}
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &Rock);
+        v.roll_at(10.);
+        let mut ahead = v.stance.as_deref().expect("a rider").ahead;
+        // Over the way straight ahead, and then half a metre aside without turning.
+        for tick in 0..hz / 2 {
+            let slides = f64::from(tick) * dt >= 0.1;
+            let side = if slides { 5. } else { 0. };
+            v.velocity = [side, 0., 10.];
+            v.looks(&Rock, dt);
+            v.position = add(v.position, scale(v.velocity, dt));
+            v.sync_wheels();
+            ahead = v.stance.as_deref().expect("a rider").ahead;
+            if !slides {
+                assert!(ahead.seen > 5. && ahead.rough.is_none(), "{ahead:?}");
+            }
+            if v.position[0] > 0.5 {
+                break;
+            }
+        }
+        let [x, _, z] = v.wheels[0].position;
+        assert!(x < 0.8 && z < 6., "past it at {x}, {z}");
+        assert!(ahead.rough.is_some(), "{hz} Hz: {ahead:?}");
     }
 }
 

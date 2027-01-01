@@ -12,6 +12,14 @@ pub(super) struct Lead {
     tap: bool,
 }
 
+/// Where somebody stands who got off a motorcycle.
+pub(super) struct Exit {
+    pub at: Location,
+    pub yaw: f64,
+    /// The side on which they have their hands on it, 1 for its left. None for its ends.
+    pub side: Option<f64>,
+}
+
 impl Roster {
     pub(super) fn grasp(&mut self, seat: u8, person: usize) -> bool {
         if self.entries[person].driver != Some(seat) {
@@ -55,25 +63,44 @@ impl Roster {
         stands.then(|| r.hold.off(&r.body))
     }
 
-    /// On which side of it that person has room to stand, and where.
-    pub(super) fn room_beside(
-        &self,
-        world: &Domain,
-        person: usize,
-        bike: Location,
-        heading: f64,
-        side: f64,
-    ) -> Option<(f64, Location)> {
-        let Actor::Feet(who) = &self.entries[person].actor else {
-            return None;
+    /// Where the rider of this seat gets off one that stands.
+    pub(super) fn exit(&self, world: &Domain, seat: u8, bike: usize) -> Option<Exit> {
+        let side = self.stands(bike)?;
+        let who = self.person(seat).map(|i| &self.entries[i].actor);
+        let wades = match who {
+            Some(Actor::Feet(who)) => who.leads.wades,
+            _ => oxel_walker::motorcycle::Leads::default().wades,
         };
-        oxel_walker::room::beside(world, bike, heading, side, who.leads.wades, |_| true)
+        let place = self.entries[bike].actor.pose(&self.bodies, world);
+        let way = glam::DQuat::from_array(place.turn) * glam::DVec3::Z;
+        let heading = libm::atan2(way.x, way.z);
+        let beside = oxel_walker::room::beside(world, place.at, heading, side, wades, |_| true);
+        if let Some((side, at)) = beside {
+            return Some(Exit {
+                at,
+                yaw: heading - side * std::f64::consts::FRAC_PI_2,
+                side: Some(side),
+            });
+        }
+        let at = oxel_walker::room::clear_of(world, place.at, heading, wades)?;
+        let [x, _, z] = place.at.relative_to(at);
+        Some(Exit {
+            at,
+            yaw: libm::atan2(x, z),
+            side: None,
+        })
+    }
+
+    /// Nobody gets off this one here, and they read why.
+    pub(super) fn keeps(&mut self, bike: usize) {
+        if let Actor::Rig(r) = &mut self.entries[bike].actor {
+            r.hold.keeps();
+        }
     }
 
     /// Whoever got off one on that side has both hands on it until it stands by itself.
-    pub(super) fn parts(&mut self, seat: u8, bike: usize, person: usize, off: Option<f64>) {
+    pub(super) fn parts(&mut self, seat: u8, bike: usize, person: usize, side: f64) {
         if let Actor::Rig(r) = &mut self.entries[bike].actor {
-            let side = off.unwrap_or_else(|| r.hold.off(&r.body));
             r.hold.steps_off(&r.body, side);
             self.guides[usize::from(seat)] = Some(Lead {
                 bike,
@@ -649,6 +676,66 @@ fn on_a_host_a_rider_gets_off_where_there_is_room() -> Result<()> {
             .relative_to(Location::ZERO);
         assert!(x < -0.3, "{what}: they stand {x} m to the left");
         assert!(!guests.lies_down(0, Kind::Motorcycle), "{what}: it lies");
+    }
+    Ok(())
+}
+
+/// In a narrow bay they get off over the tail, and in a closed one they stay in the saddle and read
+/// why. They were put into one of the crates.
+#[test]
+fn on_a_host_nobody_gets_off_into_a_crate() -> Result<()> {
+    use oxel_bodies::{Pose as Place, Shape, Solid};
+    for closed in [false, true] {
+        let mut world = Domain::new_empty(|_| oxel_ground::Column::default());
+        let mut guests = Roster::new(Map::Lake, &mut world);
+        guests.attach(&mut world);
+        guests.apply(&mut world, 0, wants(Kind::Motorcycle))?;
+        let bike = guests.current(0).context("no motorcycle")?;
+        let Actor::Rig(rig) = &mut guests.entries[bike].actor else {
+            unreachable!()
+        };
+        let [x, y, z] = rig.at().relative_to(Location::new(0., 0.86, 0.));
+        let p = &mut rig.body.position;
+        *p = [p[0] - x, p[1] - y, p[2] - z];
+        rig.body.orientation = [0., 0., 0., 1.];
+        rig.body.sync_wheels();
+        // The ones at the ends leave no gap at the corners.
+        let mut walls = vec![
+            ([1.35, 1., 0.], [0.75, 1., 1.5]),
+            ([-1.35, 1., 0.], [0.75, 1., 1.5]),
+        ];
+        if closed {
+            walls.extend([2.3, -2.3].map(|z| ([0., 1., z], [2.1, 1., 0.8])));
+        }
+        for (at, half) in &walls {
+            let solid = Solid::new(Shape::cuboid(*half), 5000.);
+            guests.bodies.add(
+                &mut world,
+                solid,
+                Place::at(Location::new(at[0], at[1], at[2])),
+            );
+        }
+        let mut said = None;
+        for tick in 0..(5. / DT) as u32 {
+            let kind = if f64::from(tick) * DT < 1. {
+                Kind::Motorcycle
+            } else {
+                Kind::Person
+            };
+            guests.apply(&mut world, 0, wants(kind))?;
+            guests.step(&mut world);
+            said = said.or(guests.says(0));
+        }
+        let rides = guests.current(0) == Some(bike);
+        assert_eq!(rides, closed, "closed: {closed}");
+        assert_eq!(said == Some(Why::NoRoom), closed, "they read {said:?}");
+        if closed {
+            continue;
+        }
+        let person = guests.person(0).context("nobody")?;
+        let at = guests.location(person, &world).at;
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        assert!(x.abs() < 0.3 && z.abs() > 1.3, "they stand at {x}, {z}");
     }
     Ok(())
 }

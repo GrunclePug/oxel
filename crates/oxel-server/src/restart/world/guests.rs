@@ -378,6 +378,15 @@ impl Roster {
             }
             return Ok(self.location(i, world).at);
         }
+        let leaves = previous.filter(|&i| kind == Kind::Person && self.stands(i).is_some());
+        let exit = leaves.and_then(|i| self.exit(world, seat, i));
+        if let Some(i) = leaves
+            && exit.is_none()
+        {
+            self.keeps(i);
+            self.direct(seat, input.drive);
+            return Ok(self.location(i, world).at);
+        }
         let new_id = self.entries.len();
         let id = match self
             .entries
@@ -388,7 +397,6 @@ impl Roster {
             None => self.spawn(world, seat, kind)?,
         };
         if previous != Some(id) {
-            let mut off = None;
             let from_skiff = previous.is_some_and(|i| self.entries[i].tag.kind == Kind::Skiff);
             if let Some(person) = self.person(seat)
                 && self.entries[person]
@@ -419,21 +427,11 @@ impl Roster {
                 && let Some(was) = previous
             {
                 let origin = self.entries[was].actor.pose(&self.bodies, world);
-                let stands = self.stands(was);
                 let mut yaw = 0.;
                 let turn = DQuat::from_array(origin.turn);
-                let step = if let Some(side) = stands {
-                    // They stand there with their hands on it, on the other side where there is
-                    // no room on this one.
-                    let way = turn * glam::DVec3::Z;
-                    let heading = libm::atan2(way.x, way.z);
-                    let room = self.room_beside(world, id, origin.at, heading, side);
-                    off = room.map(|(side, _)| side);
-                    let side = off.unwrap_or(side);
-                    yaw = heading - side * std::f64::consts::FRAC_PI_2;
-                    let left = glam::DVec3::Y.cross(way);
-                    let near = left.normalize_or(glam::DVec3::X) * (0.75 * side);
-                    room.map_or(near, |(_, at)| at.relative_to(origin.at).into())
+                let step = if let Some(exit) = &exit {
+                    yaw = exit.yaw;
+                    exit.at.relative_to(origin.at).into()
                 } else if self.entries[was].tag.kind == Kind::Motorcycle {
                     // A bar can be on the ground. Step out horizontally
                     // on that side to get the lower hand under it.
@@ -467,10 +465,10 @@ impl Roster {
             if let Some(was) = previous
                 && self.stands(was).is_some()
             {
-                if kind == Kind::Person {
-                    self.parts(seat, was, id, off);
-                } else {
-                    self.drops(was);
+                // They stand there with their hands on it, unless they got off over one end.
+                match exit.and_then(|exit| exit.side) {
+                    Some(side) => self.parts(seat, was, id, side),
+                    None => self.drops(was),
                 }
             }
         }

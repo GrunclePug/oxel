@@ -1,10 +1,17 @@
 //! Where somebody has room to stand who gets off something.
 use glam::{DQuat, DVec3};
 use oxel_ground::{Domain, Location};
+use std::f64::consts::PI;
 
 /// How far from its middle line somebody stands who gets off a motorcycle, m. Within reach of the
 /// bar first, and further out where something is in the way.
 const STEPS: [f64; 4] = [0.75, 0.94, 1.17, 1.42];
+
+/// How far from its middle they stand who get off over one of its ends, m.
+const ENDS: [f64; 3] = [1.5, 1.9, 2.4];
+
+/// The most that the ground there may be higher or lower, m. Further they would climb or jump.
+const CLIMBS: f64 = 1.;
 
 /// Half the breadth of somebody who stands, m.
 pub const WIDE: f64 = 0.35;
@@ -54,4 +61,23 @@ pub fn beside(
         .flat_map(|side| STEPS.map(|by| (side, by * side)))
         .map(|(side, by)| (side, bike.translated([by * c, 0., -by * s])))
         .find(|(_, at)| world.sample(*at).water < wades && is_free(world, *at, WIDE) && good(at))
+}
+
+/// Where they get off it with things on both sides that leave no room: over its tail, over the
+/// front wheel, or past one of the corners. Nothing may be in the way there.
+pub fn clear_of(world: &Domain, bike: Location, heading: f64, wades: f64) -> Option<Location> {
+    let level = world.sample(bike).height;
+    let ways = [1., 0., 0.8, -0.8, 0.2, -0.2].map(|turn| (heading + turn * PI).sin_cos());
+    ENDS.into_iter()
+        .flat_map(|far| ways.map(|way| (far, way)))
+        .find(|&(far, (s, c))| {
+            let at = |by: f64| bike.translated([by * s, 0., by * c]);
+            let bed = world.sample(at(far));
+            let steps = ((far - ENDS[0]) / 0.1).round() as usize;
+            bed.water < wades
+                && (bed.height - level).abs() < CLIMBS
+                && is_free(world, at(far), WIDE)
+                && (0..=steps + 2).all(|i| is_free(world, at(far - 0.1 * i as f64), 0.15))
+        })
+        .map(|(far, (s, c))| bike.translated([far * s, 0., far * c]))
 }
