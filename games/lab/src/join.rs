@@ -69,7 +69,7 @@ impl GroundView {
 pub mod menu;
 use crate::craft::{Card, Craft, Helm, Shown, poles};
 use oxel_server::{Action, GuestRow, Kind, Map, Pose as Pickup, SEATS};
-use oxel_walker::motorcycle::Why;
+use oxel_walker::motorcycle::{READS, Why};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
@@ -110,6 +110,8 @@ pub struct Game {
     pub lagging: bool,
     /// Why the host does not do what they want of their motorcycle.
     pub says: Option<Why>,
+    /// When that came last.
+    said: Instant,
     tick: u64,
     dug: [u32; SEATS],
     prints: Option<Arc<oxel_ground::Imprints>>,
@@ -175,6 +177,7 @@ impl Game {
             interval: std::time::Duration::from_millis(50).as_secs_f64(),
             lagging: false,
             says: view.says,
+            said: Instant::now(),
             tick: view.tick,
             dug: view.dug,
         })
@@ -427,8 +430,13 @@ impl Game {
                 self.input.craft = Some(Kind::Person);
             }
             // Nobody mounts it where it lies. Once they have picked it up they may not want to.
-            self.says = view.says;
-            self.input.craft = still_wants(self.input.craft, self.says, mine.kind);
+            self.input.craft = still_wants(self.input.craft, view.says, mine.kind);
+            // The host takes back that there is no room as soon as they ride on. They still get
+            // the time to read it.
+            let reads = self.says == Some(Why::NoRoom) && self.said.elapsed().as_secs_f64() < READS;
+            if view.says.is_some() || !reads {
+                (self.says, self.said) = (view.says, Instant::now());
+            }
             self.target = mine;
             self.previous = std::mem::replace(&mut self.latest, view.guests);
             self.interval = self.received.elapsed().as_secs_f64().clamp(0.01, 0.25);

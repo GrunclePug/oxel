@@ -378,6 +378,11 @@ impl Roster {
             }
             return Ok(self.location(i, world).at);
         }
+        if let Some(i) = previous
+            && kind == self.entries[i].tag.kind
+        {
+            self.rides_on(i);
+        }
         let leaves = previous.filter(|&i| kind == Kind::Person && self.stands(i).is_some());
         let exit = leaves.and_then(|i| self.exit(world, seat, i));
         if let Some(i) = leaves

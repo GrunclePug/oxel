@@ -262,7 +262,7 @@ const SINKS: f64 = 0.004;
 /// And that it has rolled this far, m.
 const CREEPS: f64 = 0.003;
 /// How long a line stays, s.
-const READS: f64 = 5.;
+pub const READS: f64 = 5.;
 /// A swimmer asks for one that lies on the bed from this much farther away, m.
 const DEEP: f64 = 6.;
 /// The middle of one that lies there is this high over the ground, m.
@@ -588,6 +588,11 @@ impl Hold {
     /// They stay in the saddle, with no place beside it or behind it to get off to.
     pub fn keeps(&mut self) {
         self.says = Some((Why::NoRoom, READS));
+    }
+
+    /// They ride on. Whoever asks again gets an answer of its own.
+    pub fn rides_on(&mut self) {
+        self.says = self.says.filter(|(why, _)| *why != Why::NoRoom);
     }
 
     /// Nobody is there to hold it for this long.
