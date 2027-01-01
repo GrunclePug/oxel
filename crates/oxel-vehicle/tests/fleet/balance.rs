@@ -79,6 +79,29 @@ fn a_rider_has_neither_a_wheel_governor_nor_a_brake_delay() {
     }
 }
 
+/// The clutch opens on the shift. A short press while the wheels
+/// no longer drive the crank still reaches the motor.
+#[test]
+fn a_shift_opens_the_clutch_and_leaves_the_throttle_alone() {
+    let mut road = Plain::default();
+    let mut v = stands(&fleet::motorcycle(), &road);
+    drive(&mut v, &mut road, TICK, 1., brake());
+    let speed = 17.;
+    v.velocity = scale(v.forward(), speed);
+    for wheel in &mut v.wheels {
+        wheel.omega = speed / (wheel.mount.tyre.radius - wheel.deflection);
+    }
+    v.power.drive.gear = 1;
+    v.power.drive.crank = v.wheels[1].omega * v.build.gears.ratio(1, false);
+    v.sync_wheels();
+    for asks in [0.7, 1., 0.2, 0.] {
+        v.step(1. / 240., go(asks, 0.), &mut road);
+        assert_eq!(v.power.drive.gear, 2);
+        assert_eq!(v.power.pulls(), 0.);
+        assert_eq!(v.telemetry().gas, asks);
+    }
+}
+
 /// Rolling backwards with the controls released is not a brake request.
 #[test]
 fn a_slope_cannot_press_the_brake_for_the_player() {

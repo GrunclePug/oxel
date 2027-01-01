@@ -170,9 +170,15 @@ pub struct Feel {
     /// N m on the wheels up to which they let the clutch bite. What the engine has beyond
     /// that slips.
     pub bears: f64,
+    /// Wheel torque allowed to turn a slower crank, N m. This bound
+    /// applies only to drag, even if the clutch changes direction
+    /// during the implicit engine step.
+    pub drags: f64,
     /// How fast the vehicle itself goes, in rad/s of its wheels. Somebody who feels their wheel
     /// spin stays in the gear.
     pub goes: f64,
+    /// The driver lifts off while the clutch is open for a shift.
+    pub lifts: bool,
     /// Their hands are busy holding on, and the gear stays where it is.
     pub keeps: bool,
 }
@@ -184,6 +190,8 @@ impl From<f64> for Feel {
             asks: gas,
             bears: f64::INFINITY,
             goes: f64::INFINITY,
+            drags: f64::INFINITY,
+            lifts: true,
             keeps: false,
         }
     }
@@ -341,7 +349,7 @@ impl Drive {
             }
         }
         let cut = self.cut(gears);
-        let gas = if cut { 0. } else { feel.gas };
+        let gas = if cut && feel.lifts { 0. } else { feel.gas };
         let ratio = if cut { 0. } else { self.ratio(gears, low) };
         let coupling = &gears.coupling;
         // It takes hold of an engine that is out, and turns it until that goes on by itself,
@@ -359,7 +367,11 @@ impl Drive {
         let kept = |torque: f64, share: f64| if torque > 0. { share } else { 1. / share };
         // What the crank gives and what comes out behind the gears.
         let lock = self.lock;
-        let bears = feel.bears / ratio.abs().max(1e-3);
+        let reduction = ratio.abs().max(1e-3);
+        let bears = feel.bears / reduction;
+        // The axle loses power even on overrun. To bound the torque at
+        // the wheel, the slower crank can take only the part that reaches it.
+        let drags = (feel.drags * AXLE).min(feel.bears) / reduction;
         let through = |crank: f64, out: f64| {
             let held = if lock > 0. {
                 lock * (coupling.grip[0] * (crank - out)).clamp(-coupling.grip[1], coupling.grip[1])
@@ -368,7 +380,8 @@ impl Drive {
             };
             let [takes, gives] = coupling.slips(crank, out);
             let all = [takes + held, gives + held * kept(held, coupling.keeps)];
-            let share = (bears / all[1].abs().max(1e-9)).min(1.);
+            let limit = if all[1] < 0. { drags } else { bears };
+            let share = (limit / all[1].abs().max(1e-9)).min(1.);
             all.map(|torque| torque * share)
         };
         let load = |crank: f64| {
@@ -477,6 +490,38 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clutch_can_limit_engine_drag_without_cutting_drive() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let mut gears = Gears::six(make.limit);
+        gears.coupling = Coupling::clutch(100., rpm(2400.));
+        gears.cuts = true;
+        let air = Air::default();
+        let step = |shaft: f64, drags: f64| {
+            let mut drive = Drive::running(&make, air);
+            drive.gear = 1;
+            drive.crank = rpm(2500.);
+            let feel = Feel {
+                drags,
+                keeps: true,
+                lifts: false,
+                ..Feel::from(1.)
+            };
+            let wheels = shaft / gears.ratio(1, false);
+            let pull = drive.step(
+                &make, &gears, Lever::Drive, feel, true, false, air, wheels, 1. / 240.,
+            );
+            (pull, drive.crank)
+        };
+        let driven = step(rpm(1600.), f64::INFINITY);
+        assert!(driven.0.torque > 0.);
+        assert_eq!(step(rpm(1600.), 0.), driven);
+        let overrun = rpm(3200.);
+        assert!(step(overrun, f64::INFINITY).0.torque < -100.);
+        assert!((step(overrun, 40.).0.torque + 40.).abs() < 1e-9);
+        assert_eq!(step(overrun, 0.).0.torque, 0.);
+    }
 
     #[test]
     fn a_converter_makes_no_work() {
@@ -684,6 +729,8 @@ mod tests {
                 asks: 0.55,
                 bears: f64::INFINITY,
                 goes: f64::INFINITY,
+                drags: f64::INFINITY,
+                lifts: true,
                 keeps: false,
             };
             for _ in 0..hz {

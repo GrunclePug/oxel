@@ -37,7 +37,10 @@ The player's throttle and brake reach the machine on the same step,
 even during a wheelie or a slide. A request to walk back stops a
 forward roll first. With a boot planted and the throttle closed, the
 rider holds the lever at a standstill and releases it at the first
-request for gas. B controls the rear brake. The bike has ABS as on the
+request for gas. In a shift the clutch opens and the throttle stays
+where the player holds it. The clutch can limit what a slower crank
+takes from the rear wheel without limiting its pull.
+B controls the rear brake. The bike has ABS as on the
 [2024 Ténéré 700](https://cdn2.yamaha-motor.eu/prod/product-assets/2024/XTZ700/Factsheets/2024-XTZ700_en.pdf).
 Its 204 kg wet mass, 689 cm³ twin, 54 kW at 9,000 rpm and suspension travel
 follow the [manufacturer's data](https://cdn2.yamaha-motor.eu/prod/product-assets/2021/XTZ700/Factsheets/2021-XTZ700_en-GB.pdf).

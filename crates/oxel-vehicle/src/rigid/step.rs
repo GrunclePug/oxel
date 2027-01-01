@@ -222,6 +222,8 @@ pub struct FullStep<'a> {
 }
 
 struct Kick<const W: usize> {
+    /// Most wheel torque the clutch can take on overrun, N m.
+    drag: f64,
     motion: Motion<W>,
     brakes: [f64; W],
     free_guides: [bool; W],
@@ -619,6 +621,7 @@ impl Vehicle {
             self.stands_by(rider, &mut motion, gas.clamp(-1., 1.), ground, h);
         }
         Kick {
+            drag: if build.rider.is_some() { hands.bears } else { f64::INFINITY },
             motion,
             brakes,
             free_guides,
@@ -629,6 +632,7 @@ impl Vehicle {
 
     fn solve<const W: usize>(&mut self, kick: Kick<W>, ground: &impl Road) -> Loads<W> {
         let Kick {
+            drag,
             mut motion,
             mut brakes,
             free_guides,
@@ -723,7 +727,7 @@ impl Vehicle {
                 }
             }
             if let Some(carrier) = &mut carrier {
-                self.power.solve(carrier, &mut motion, h);
+                self.power.solve(carrier, &mut motion, h, drag);
             }
             for axle in traction.iter_mut().flatten() {
                 axle.solve(&mut motion);

@@ -359,10 +359,6 @@ impl Vehicle {
     /// goes through whole.
     fn lets_in(&self, rider: &Rider) -> f64 {
         let rear = &self.wheels[1];
-        let drive = &self.power.drive;
-        if drive.crank >= rear.omega * drive.ratio(&self.build.gears, false) {
-            return f64::INFINITY;
-        }
         rider.ways.hand.drags * self.holds_behind() * rear.normal_load * rear.mount.tyre.radius
     }
 

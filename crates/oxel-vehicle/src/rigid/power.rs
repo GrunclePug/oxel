@@ -199,7 +199,9 @@ impl Power {
             Feel {
                 gas: asks * around.eases,
                 asks: asks * around.unhurried,
-                bears: around.bears,
+                bears: if around.rider_roll.is_some() { f64::INFINITY } else { around.bears },
+                drags: if around.rider_roll.is_some() { around.bears } else { f64::INFINITY },
+                lifts: around.rider_roll.is_none(),
                 goes: around.rider_roll.unwrap_or(f64::INFINITY),
                 keeps: around.keeps,
             },
@@ -220,12 +222,12 @@ impl Power {
         }
     }
     /// The impulse on the shaft at the speed that it leaves the step with.
-    pub(super) fn solve<const W: usize>(&self, c: &mut Constraint<W>, m: &mut Motion<W>, h: f64) {
+    pub(super) fn solve<const W: usize>(&self, c: &mut Constraint<W>, m: &mut Motion<W>, h: f64, drag: f64) {
         let free = c.speed(m) - c.impulse * c.k;
-        c.set(
-            m,
-            h * self.pull.torque(free) / (1. - h * self.pull.slope * c.k),
-        );
+        // A linear clutch response can run through the drag limit
+        // when the road spins the rear wheel up within this step.
+        let torque = self.pull.torque(free) / (1. - h * self.pull.slope * c.k);
+        c.set(m, h * torque.max(-drag));
     }
 }
 /// Speeds of the driven wheels on their squeezed tyres, rad/s: where the engine gets no
