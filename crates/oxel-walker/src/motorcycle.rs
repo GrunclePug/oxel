@@ -432,7 +432,9 @@ impl Lies {
                 .into_iter()
                 .min_by(|p, q| long(*p).total_cmp(&long(*q)));
             let edge = edge.expect("it has four edges");
-            return (at(edge), far(from, edge) + far(edge, goal), round);
+            // All the way, or they take the long way round for no way at all and turn back.
+            let (_, rest, end) = self.way(at(edge), at(goal), round, wide);
+            return (at(edge), far(from, edge) + rest, end);
         }
         let by = |end: f64| {
             let z = if end > 0. {
