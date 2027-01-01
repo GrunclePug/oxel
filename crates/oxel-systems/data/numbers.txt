@@ -248,7 +248,7 @@
    2 crates/oxel-planet/src/store.rs
   18 crates/oxel-planet/src/tile.rs
    3 crates/oxel-plants-render/src/bits.rs
-  35 crates/oxel-plants-render/src/class.rs
+  34 crates/oxel-plants-render/src/class.rs
   13 crates/oxel-plants-render/src/class/canopy.rs
   18 crates/oxel-plants-render/src/class/canopy/snow.rs
   15 crates/oxel-plants-render/src/class/canopy/spread.rs
@@ -259,20 +259,25 @@
   52 crates/oxel-plants-render/src/torn.rs
    5 crates/oxel-plants/src/around.rs
   11 crates/oxel-plants/src/beam.rs
-  65 crates/oxel-plants/src/bits.rs
+  69 crates/oxel-plants/src/bits.rs
  168 crates/oxel-plants/src/floor.rs
   61 crates/oxel-plants/src/floor/lay.rs
   31 crates/oxel-plants/src/floor/meadow.rs
   22 crates/oxel-plants/src/floor/noise.rs
    9 crates/oxel-plants/src/forest/drawn.rs
   25 crates/oxel-plants/src/forest/piece.rs
+  53 crates/oxel-plants/src/forest/saw.rs
+  10 crates/oxel-plants/src/forest/saw/lay.rs
+  13 crates/oxel-plants/src/forest/saw/section.rs
    4 crates/oxel-plants/src/forest/site.rs
   33 crates/oxel-plants/src/forest/woods.rs
+   1 crates/oxel-plants/src/forest/woods/saved.rs
   31 crates/oxel-plants/src/grove.rs
   10 crates/oxel-plants/src/limbs.rs
    1 crates/oxel-plants/src/math.rs
-  64 crates/oxel-plants/src/moving.rs
+  65 crates/oxel-plants/src/moving.rs
   27 crates/oxel-plants/src/moving/fronds.rs
+   4 crates/oxel-plants/src/moving/motion.rs
   55 crates/oxel-plants/src/roots.rs
    2 crates/oxel-plants/src/shape.rs
   42 crates/oxel-plants/src/shape/above.rs
@@ -464,6 +469,7 @@
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
  253 crates/oxel-walker/src/swim.rs
+  38 crates/oxel-walker/src/tool.rs
   17 crates/oxel-walker/src/water.rs
   21 crates/oxel-whitewater/src/air.rs
   11 crates/oxel-whitewater/src/block.rs
@@ -492,6 +498,7 @@
   55 games/lab/src/craft/hands.rs
    3 games/lab/src/craft/mod.rs
    9 games/lab/src/craft/person.rs
+  46 games/lab/src/craft/person/felling.rs
   11 games/lab/src/craft/pickup.rs
   17 games/lab/src/craft/poles.rs
    7 games/lab/src/craft/ship/aloft.rs

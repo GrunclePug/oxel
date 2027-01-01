@@ -1110,7 +1110,10 @@ fn a_falling_tree_meets_its_neighbour() {
         // pieces have stopped. At 30 s only that rooted stem may move.
         if expect == Down {
             assert!(
-                forest.moved(&world).iter().all(|p| p.asleep || (p.name == second && p.rooted)),
+                forest
+                    .moved(&world)
+                    .iter()
+                    .all(|p| p.asleep || (p.name == second && p.rooted)),
                 "loose timber still moving at 30 s"
             );
             for _ in 0..60 * 5 {
