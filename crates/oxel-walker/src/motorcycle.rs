@@ -236,6 +236,7 @@ pub enum Why {
     Slipped,
     TurnsIt,
     RollsOn,
+    NoRoom,
 }
 impl Why {
     pub fn line(self) -> &'static str {
@@ -251,6 +252,7 @@ impl Why {
             Self::Slipped => "It slipped out of their hands. F tries it again.",
             Self::TurnsIt => "The stand holds badly this way round. They turn the bike first.",
             Self::RollsOn => "The stand sinks in here. They roll the bike on a bit.",
+            Self::NoRoom => "No room to get off here. Roll on a little.",
         }
     }
 }
@@ -581,6 +583,11 @@ impl Hold {
     /// Somebody wants it upright without picking it up.
     pub fn refuse(&mut self) {
         self.says = Some((Why::LiftIt, READS));
+    }
+
+    /// They stay in the saddle, with no place beside it or behind it to get off to.
+    pub fn keeps(&mut self) {
+        self.says = Some((Why::NoRoom, READS));
     }
 
     /// Nobody is there to hold it for this long.
