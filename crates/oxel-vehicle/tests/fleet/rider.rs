@@ -1,7 +1,6 @@
 //! What the player asks for and what somebody who can ride does with it, from many starts.
+use super::balance::{RATES, rolling};
 use super::*;
-
-const RATES: [i32; 3] = [30, 60, 144];
 
 /// Numbers from 0 to 1 that look random and are the same in every run.
 struct Dice(u64);
@@ -50,16 +49,6 @@ impl Ground for Bank {
     }
 }
 impl Road for Bank {}
-
-fn rolling(road: &impl Road, speed: f64) -> Vehicle {
-    let mut bike = stands(&fleet::motorcycle(), road);
-    bike.velocity = scale(bike.forward(), speed);
-    for w in &mut bike.wheels {
-        w.omega = speed / (w.mount.tyre.radius - w.deflection);
-    }
-    bike.sync_wheels();
-    bike
-}
 
 /// Whatever the machine does, the engine gets as much throttle as the player asks for, a turn
 /// of the wrist later. Only a change of gears closes it for a moment.
@@ -112,18 +101,31 @@ fn the_throttle_is_the_players_alone() {
 /// wheel spins and slides and on any slope, and nothing goes down.
 #[test]
 fn the_inside_foot_is_out_in_slow_bends_and_catches_slides() {
-    for hz in RATES {
+    slow_bends(&RATES, 0..36, 5);
+}
+
+#[test]
+#[ignore = "frame touches at 5.05 s, see GrunclePug/oxel#165"]
+fn a_bend_on_pulsed_gas_holds_through_the_next_release() {
+    slow_bends(&[60], 27..28, 7);
+}
+
+fn slow_bends(rates: &[i32], rides: std::ops::Range<i32>, seconds: i32) {
+    for &hz in rates {
         let dt = 1. / f64::from(hz);
         let mut dice = Dice(2);
-        for k in 0..36 {
+        for k in 0..rides.end {
             let mut road = Bank::any(&mut dice, 0.18);
             let hold = dice.within(1.2, 4.);
-            let mut bike = rolling(&road, hold);
             let side = dice.side();
             let steer = side * dice.within(0.6, 1.);
+            if k < rides.start {
+                continue;
+            }
+            let mut bike = rolling(&road, hold);
             let foot = usize::from(side < 0.);
             let (mut bends, mut out) = (0, 0);
-            for i in 0..5 * hz {
+            for i in 0..seconds * hz {
                 let t = f64::from(i) * dt;
                 // Every other one is ridden with all of the gas or none, as keys do.
                 let gas = if k % 2 == 0 {

@@ -224,7 +224,7 @@ impl Ride {
 
     /// Balance W l sin φ + trail against Y h plus the gyroscopic
     /// moment H cos φ r. A steady turn has r = Y/(M v).
-    fn side_pull(&self, bank: f64) -> f64 {
+    pub(super) fn side_pull(&self, bank: f64) -> f64 {
         let slope = self.road.slope;
         let (side, up) = (bank - slope).sin_cos();
         let trail = self.fork.couple * self.fork.course.sin() / (self.mass * self.g);
@@ -233,7 +233,7 @@ impl Ride {
         self.mass * self.g * (slope + tilt).tan()
     }
 
-    fn front_pull(&self, bank: f64, total: f64) -> f64 {
+    pub(super) fn front_pull(&self, bank: f64, total: f64) -> f64 {
         (self.b * total - self.yaw_moment(bank)) / (self.a + self.b)
     }
 

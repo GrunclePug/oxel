@@ -184,10 +184,16 @@ errors and the two efforts, then ask the hands for the first rate.
 
 A dip between crests takes away the front force for an instant.
 For weight W, steady rear drive satisfies X ≤ μ(W − Nf) and
-(a + b) Nf = bW − hX. Write u = max(0, b − μh). The front must
-regain at least Wu/(a + u) in steady pitch. Keep aiming the bars
-for that much of the load just felt, allowing for lift and for
-the share of grip the brake could take.
+(a + b) Nf = bW − hX. Estimate drive D as the greater of the expected pull
+in this gear and the force at the current axle torque, plus
+Iᵣ max(0, ω − v/R)/(R τ). The extra term is the angular momentum
+stored above rolling speed released in one bar movement τ.
+With u = max(0, b − μh), even maximum traction at the rear
+leaves Wu/(a + u) in steady pitch. Count as extra
+support only the part of (bW − hD)/(a + b) left after
+reserving |Yf|/μf for the steady side force in the bend.
+Aim for the larger of the two estimates, never more than the
+load just felt. Allow for lift and any grip taken by braking.
 
 On landing, both tyre loads can rise faster than the rider feels them.
 In steady pitch the front load would be (bN − hX)/(a + b), with drive X

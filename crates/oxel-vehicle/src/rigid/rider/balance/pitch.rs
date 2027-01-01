@@ -198,6 +198,7 @@ impl Ride {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{brake, on_the_level};
     use super::*;
     use oxel_systems::ground::{Ground, Surface};
 
@@ -249,19 +250,12 @@ mod tests {
 
     #[test]
     fn a_right_boot_carrying_the_bend_stays_down_until_lift() {
-        let ground = Witness {
-            material: 0,
-            pedal: 0.,
-        };
-        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &ground);
-        let r = v.build.rider.unwrap();
+        let (mut v, r, mut ride) = on_the_level(0.);
         v.feels.aims = -1.;
         for w in &mut v.wheels[..2] {
             w.grounded = true;
             w.normal = Y;
         }
-        let falls = v.topples(v.gravity);
-        let mut ride = Ride::feel(&mut v, &r, &ground, 1. / 240., &falls);
         ride.rear.grip = 1.2;
         ride.bank = -2. * r.tips;
         ride.speed = 0.75 * r.dabs;
@@ -282,19 +276,12 @@ mod tests {
 
     #[test]
     fn an_open_clutch_or_a_boot_off_the_peg_precludes_the_pedal() {
-        let ground = Witness {
-            material: 0,
-            pedal: 0.,
-        };
-        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &ground);
-        let rider = v.build.rider.unwrap();
+        let (mut v, rider, mut ride) = on_the_level(0.);
         v.feels.gas = 1.;
         v.wheels[0].grounded = false;
         v.wheels[1].grounded = true;
         v.wheels[1].normal = Y;
         v.angular_velocity = scale(X, -2.);
-        let falls = v.topples(v.gravity);
-        let mut ride = Ride::feel(&mut v, &rider, &ground, 1. / 240., &falls);
         ride.rear.grip = 1.2;
         v.power.pull = Default::default();
         let mut target = [0., 0.2, -0.2];
@@ -335,21 +322,10 @@ mod tests {
                 let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &road);
                 let dt = 1. / f64::from(hz);
                 if speed > 0. {
-                    v.velocity = scale(Z, speed);
-                    for w in &mut v.wheels {
-                        w.omega = speed / (w.mount.tyre.radius - w.deflection);
-                    }
-                    v.sync_wheels();
+                    v.roll_at(speed);
                 } else {
                     for _ in 0..hz {
-                        v.step(
-                            dt,
-                            Controls {
-                                brake: true,
-                                ..Controls::default()
-                            },
-                            &mut road,
-                        );
+                        v.step(dt, brake(), &mut road);
                     }
                 }
                 let input = Controls {

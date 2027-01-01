@@ -1,7 +1,13 @@
 //! Rider inputs and balance on two wheels.
 use super::*;
 
-const RATES: [i32; 3] = [30, 60, 144];
+pub(super) const RATES: [i32; 3] = [30, 60, 144];
+
+pub(super) fn rolling(road: &impl Road, speed: f64) -> Vehicle {
+    let mut bike = stands(&fleet::motorcycle(), road);
+    bike.roll_at(speed);
+    bike
+}
 
 /// Exercise single substeps as well as whole pictures. A delayed response to a
 /// brief press disappears from a measurement made after the gearbox settles.
@@ -13,12 +19,7 @@ fn the_rider_passes_each_press_and_release_to_the_motor() {
                 material,
                 ..Plain::default()
             };
-            let mut v = stands(&fleet::motorcycle(), &road);
-            v.velocity = scale(v.forward(), 2.);
-            for w in &mut v.wheels {
-                w.omega = 2. / (w.mount.tyre.radius - w.deflection);
-            }
-            v.sync_wheels();
+            let mut v = rolling(&road, 2.);
             for (gas, brake) in [
                 (1., false),
                 (0.2, true),
@@ -124,12 +125,7 @@ fn a_full_turn_goes_to_the_requested_side_and_stays_on_its_tyres() {
                         material,
                         ..Plain::default()
                     };
-                    let mut v = stands(&fleet::motorcycle(), &road);
-                    v.velocity = scale(v.forward(), kmh / 3.6);
-                    for w in &mut v.wheels {
-                        w.omega = kmh / 3.6 / (w.mount.tyre.radius - w.deflection);
-                    }
-                    v.sync_wheels();
+                    let mut v = rolling(&road, kmh / 3.6);
                     let (mut turned, mut wrong) = (0., 0_f64);
                     for i in 0..3 * hz {
                         let gas = (0.12 + 0.4 * (kmh / 3.6 - ahead(&v))).clamp(0., 1.);

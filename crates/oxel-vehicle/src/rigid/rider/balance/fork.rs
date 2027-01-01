@@ -165,6 +165,22 @@ impl Ride {
             // of the load just felt. A landing uses the actual loads.
             let arm = (self.b - self.rear.grip * self.height()).max(0.);
             let floor = weight * arm / (self.a + arm);
+            // The road can hold more than the engine delivers. Over
+            // one bar movement the spinning wheel can also give back
+            // its angular momentum in excess of rolling, R ∫X = ∫τ − ΔH.
+            let rear = &v.wheels[1];
+            let radius = (rear.mount.tyre.radius - rear.deflection).max(0.01);
+            let extra = (rear.omega - self.speed / radius).max(0.);
+            let stored = rear.inertia() * extra / (radius * r.ways.bars.feels);
+            let axle = v.power.pulls().max(0.) / radius;
+            let pull = (Self::pull(v, r) * self.mass).max(axle) + stored;
+            let drive = (weight * self.b - self.height() * pull) / (self.a + self.b);
+            // The first part of this load is already needed in
+            // the bend. Reserve that much of the extra steering.
+            let normal = weight * self.b / (self.a + self.b);
+            let front = self.front_pull(self.bank, self.side_pull(self.bank));
+            let bend = (front - normal * self.road.slope.tan()).abs();
+            let floor = floor.max(drive - bend / self.front.grip.max(0.01));
             let mean = self.front.load;
             let falling = mean.min(now + lift * (now - mean));
             let returning = mean + lift * (now - mean).min(0.);

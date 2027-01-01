@@ -9,7 +9,14 @@ impl Ground for Flat {
 }
 impl Road for Flat {}
 
-fn on_the_level(speed: f64) -> (Vehicle, Rider, Ride) {
+pub(super) fn brake() -> Controls {
+    Controls {
+        brake: true,
+        ..Controls::default()
+    }
+}
+
+pub(super) fn on_the_level(speed: f64) -> (Vehicle, Rider, Ride) {
     let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &Flat);
     v.roll_at(speed);
     let r = v.build.rider.unwrap();
@@ -28,6 +35,7 @@ fn aim_between_crests_for_the_load_that_even_full_drive_cannot_take_away() {
     // greatest drive leaves a known normal reaction at the front.
     v.wheels[0].normal_load = 0.;
     ride.front.load = nose;
+    v.feels.gas = 1.;
     for share in [0., 0.5, 1.] {
         let load = share * r.ways.bars.needs * nose;
         let thrust = (ride.b * weight - base * load) / ride.height();
@@ -35,6 +43,29 @@ fn aim_between_crests_for_the_load_that_even_full_drive_cannot_take_away() {
         assert!((ride.purchase(&v, &r, false) - share).abs() < 1e-12);
         assert_eq!(ride.purchase(&v, &r, true), 0.);
     }
+}
+
+#[test]
+fn grip_alone_cannot_lift_the_front_between_crests() {
+    let (mut v, r, mut ride) = on_the_level(12.);
+    v.wheels[0].normal_load = 0.;
+    let nose = ride.mass * ride.g * ride.b;
+    ride.front.load = nose / (ride.a + ride.b);
+    ride.rear.grip = 2. * ride.b / ride.height();
+    assert_eq!(ride.purchase(&v, &r, false), 1.);
+    // If the turn already uses the returning grip, none is spare.
+    ride.bank = 0.5;
+    ride.front.grip = 0.1;
+    assert_eq!(ride.purchase(&v, &r, false), 0.);
+    ride.bank = 0.;
+    // Let the axle and excess spin each supply half the
+    // impulse to unload the fork over one bar movement.
+    let rear = &mut v.wheels[1];
+    let radius = rear.mount.tyre.radius - rear.deflection;
+    let torque = 0.5 * radius * nose / ride.height();
+    v.power.pull.torque = torque;
+    rear.omega += torque * r.ways.bars.feels / rear.inertia();
+    assert!(ride.purchase(&v, &r, false) < 1e-12);
 }
 
 #[test]
