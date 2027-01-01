@@ -1,6 +1,6 @@
 //! Two coated things, as pictures.
 //!
-//! `cargo run --release -p oxel-coat-render --example look -- target/captures/coat drum`
+//! `cargo run --release -p oxel-scene-render --example look -- target/captures/coat drum`
 //!
 //! `drum` has mud all over, spins up, and throws it. `rain` is a dusty plate on which it
 //! starts to rain. `road` is a drum that rolls out of a muddy field onto a road, and `field`
@@ -8,11 +8,11 @@
 //! carries a [`Coat`]. A third argument is the number of pictures.
 use anyhow::{Result, bail};
 use oxel_coat::{shapes::Mesh as Form, *};
-use oxel_scene_render::coat::*;
 use oxel_ground::{Column, Domain, Location, Material, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen,
 };
+use oxel_scene_render::coat::*;
 use oxel_systems::math::{X, Y, Z, compose, increment, norm, turn};
 use std::{path::PathBuf, sync::Arc};
 

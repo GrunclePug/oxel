@@ -1,9 +1,9 @@
 //! The contact sheet of an effect: neighbouring frames side by side, what the
 //! effect adds to each, and what is left over once the movement is taken out.
+use crate::NEAR;
 use crate::capture::{Judge, KEPT, Layer};
 use glam::{DVec3, DVec4};
 use image::{Rgba, RgbaImage};
-use crate::NEAR;
 use oxel_systems::Location;
 use std::collections::VecDeque;
 

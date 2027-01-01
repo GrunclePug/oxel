@@ -223,7 +223,7 @@ external sources such as rain and excavation against its own diagnostics.
 
 ## Dependencies and data
 
-Depends on optional `oxel-chunks` (world commits and tile layout), `postcard` and `serde` (checkpoint records), `oxel-soil` (soil/snow laws), `oxel-hydro` (shallow water, seepage, sediment, heat, spray drag), `oxel-vehicle` (pickup and what tyres need of a ground), `oxel-systems` (system graph, clock and `Ground`/`Contact` contract), `oxel-sky` (wind and weather), `oxel-sea` (waves and foam), `oxel-burn` (gas jets), `glam`, and `rayon`; tests and examples use `oxel-divide`. No external data files are bundled in this crate; empirical constants cite their published sources in comments.
+Depends on optional `oxel-chunks` (world commits and tile layout), `postcard` and `serde` (checkpoint records), `oxel-soil` (soil/snow laws), `oxel-hydro` (shallow water, seepage, sediment, heat, spray drag), `oxel-vehicle` (pickup and what tyres need of a ground), `oxel-systems` (system graph, clock and `Ground`/`Contact` contract), `oxel-sky` (wind and weather), `oxel_hydro::sea` (waves and foam), `oxel_vehicle::burn` (gas jets), `glam`, and `rayon`; tests and examples use `oxel_ground::divide`. No external data files are bundled in this crate; empirical constants cite their published sources in comments.
 
 ## Tests and examples
 

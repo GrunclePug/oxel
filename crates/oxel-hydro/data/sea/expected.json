@@ -1,5 +1,5 @@
 {
- "_about": "Validation targets for oxel-sea. 'use' says whether a number was used to set a coefficient ('fit'), kept aside ('held out'), or follows from the design ('requirement'). A result must lie within value +- tolerance, in the unit of the value. 'max' and 'min' are bounds.",
+ "_about": "Validation targets for oxel-hydro. 'use' says whether a number was used to set a coefficient ('fit'), kept aside ('held out'), or follows from the design ('requirement'). A result must lie within value +- tolerance, in the unit of the value. 'max' and 'min' are bounds.",
  "targets": [
   {
    "id": "tile.speed.kh1",

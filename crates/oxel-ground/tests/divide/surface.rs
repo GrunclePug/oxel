@@ -1,5 +1,5 @@
-use oxel_ground::divide::Surface;
 use oxel_ground::CELL;
+use oxel_ground::divide::Surface;
 
 #[test]
 fn every_profile_preserves_mixture_and_nonnegative_layer_depths() {
@@ -130,7 +130,8 @@ fn divide_route_traverses_dry_and_wetted_sand_on_both_banks() {
         let row: Vec<_> = (86..185).map(|z| s.at(x, z)).collect();
         let wet = row.iter().position(|a| a.water > 0.01).expect("river");
         let far = row.iter().rposition(|a| a.water > 0.01).unwrap();
-        let sand = |a: &&oxel_ground::divide::Sample| a.sand > 0.5 && a.moisture < 0.75 && a.water == 0.0;
+        let sand =
+            |a: &&oxel_ground::divide::Sample| a.sand > 0.5 && a.moisture < 0.75 && a.water == 0.0;
         assert!(
             row[..wet].iter().filter(sand).count() >= 6,
             "upstream deposit at {x}"

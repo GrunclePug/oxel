@@ -1,4 +1,4 @@
-# oxel-sea
+# oxel-hydro
 
 Ocean and coastal wave modelling from deep-water spectra to breaking surf, boat-wake swell, and surface foam.
 
@@ -28,8 +28,8 @@ let spot = window.spot(6000., 5000., 0.);
 let _ = spot.at(3.);
 ```
 
-- Run unit tests (`airy`, `foam`, `swell`, `wind`): `cargo test -p oxel-sea` (add `-- --ignored` for the `cost` timing tests).
-- Run the single-core cost benchmark: `cargo run --release -p oxel-sea --example cost`.
+- Run unit tests (`airy`, `foam`, `swell`, `wind`): `cargo test -p oxel-hydro` (add `-- --ignored` for the `cost` timing tests).
+- Run the single-core cost benchmark: `cargo run --release -p oxel-hydro --example cost`.
 
 ## Dependencies and limits
 

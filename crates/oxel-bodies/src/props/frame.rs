@@ -6,8 +6,8 @@ use super::{
     kinds::{Hold, Kind},
     model::{Level, Mesh},
 };
-use glam::{DQuat, DVec3, dvec3};
 use crate::{Bodies, Foot, Joint, Pose, Rod, Section, Stuff};
+use glam::{DQuat, DVec3, dvec3};
 use oxel_ground::{Domain, Location, systems::Slot};
 use std::collections::BTreeMap;
 

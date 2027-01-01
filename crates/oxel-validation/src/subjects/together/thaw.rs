@@ -1,9 +1,9 @@
 //! Mild air and some sun take the snow off a field, the water goes into the soil,
 //! and a wheel that had rolled over the snow gets stuck in the mud. Heat, water
 //! and strength each have to arrive in the next part.
+use crate::scenes::thaw::*;
 use crate::{Bench, scaled};
 use oxel_ground::Column;
-use crate::scenes::thaw::*;
 use rayon::prelude::*;
 
 /// Melting ice, J/kg, and warming it, J/kg K.

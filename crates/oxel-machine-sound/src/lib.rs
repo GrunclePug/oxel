@@ -23,9 +23,9 @@ use oxel_audio::{
     live::{Path, Scene, Voice, calls, impacts::Events},
     weather::{Air, Weather},
 };
-use oxel_vehicle::burn::piston::{Make, Motor as Piston};
 use oxel_systems::{params, params::unit};
 use oxel_vehicle::Vehicle;
+use oxel_vehicle::burn::piston::{Make, Motor as Piston};
 
 pub use bank::Engine;
 pub use motor::{Cycle, Drive};
@@ -156,7 +156,8 @@ impl Drive {
                     0.
                 },
                 // Fuel equivalent in kg/s. Exclude governor cuts from overrun.
-                surplus: ((fuel - made.air * (1. - cut)).max(0.) / oxel_vehicle::burn::piston::FULL) as f32,
+                surplus: ((fuel - made.air * (1. - cut)).max(0.) / oxel_vehicle::burn::piston::FULL)
+                    as f32,
                 oxygen: if motor.pedal.gas <= 0. && motor.pedal.on {
                     ((made.air - fuel).max(0.) / oxel_vehicle::burn::piston::FULL) as f32
                 } else {

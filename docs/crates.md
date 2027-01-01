@@ -32,39 +32,32 @@ These crates simulate ground, water, air and the things that move on them, using
 
 | Crate | What you get |
 | --- | --- |
-| `oxel-ground` | Soil, snow and water that give way, keep tracks and flow, without a renderer |
-| `oxel-soil` | Laws of soil, sand, mud and snow under load |
-| `oxel-hydro` | Shallow water, tyres in water, spray and immersion |
-| `oxel-sea` | Waves from deep water to the beach |
-| `oxel-whitewater` | Water stirred in three dimensions: propeller wash, bubbles and foam |
-| `oxel-drift` | Snow and dry sand carried by the wind |
+| `oxel-ground` | Soil, snow and water that give way, keep tracks and flow, without a renderer. `divide` is a surveyed mountain valley, `drift` the snow and sand that the wind carries, `loft` triangles for rigid models |
+| `oxel-soil` | Laws of soil, sand, mud and snow under load. `matter` holds measured rubber, cork and wood |
+| `oxel-hydro` | Shallow water, tyres in water, spray and immersion. `sea` has the waves from deep water to the beach |
 | `oxel-sky` | Air, light, weather and ground heat on any planet |
 | `oxel-plants` | Trees that bend, break, tip over and float |
-| `oxel-matter` | Measured properties of rubber, cork and wood, and of what sticks to a surface |
 | `oxel-coat` | Mud, snow, ice and water on any object, and what its motion does to them |
-| `oxel-coat-render` | Draws those coats in the picture of `oxel-ground-render` |
 | `oxel-systems` | Systems that own their state, share it through ports and run at their own steps |
-| `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other |
-| `oxel-vehicle` | A pickup with tyres, suspension, engine and gearbox |
-| [`oxel-vehicle-render`](../crates/oxel-scene-render) | Fleet models, suspension, lamps, glass, coats and driver poses |
-| `oxel-boat` | A boat driven by its propellers |
+| `oxel-bodies` | Rigid bodies on Rapier that share the ground, the water and each other. `bolts`, `cloth` and `props` are the nuts and tools, tarpaulins and sails, and things to knock over |
+| `oxel-vehicle` | A pickup and its fleet with tyres, suspension, engine and gearbox. `burn` holds rocket and piston engines and their exhaust |
+| `oxel-boat` | A boat driven by its propellers. `whitewater` is the water they stir in three dimensions |
 | `oxel-walker` | A person who walks, climbs, wades, swims and digs. `draw` adds the model |
-| `oxel-cloth` | Tarpaulins, flags and sails that drape, tear and hang from eyelets |
-| `oxel-bolts` | Nuts, bolts and tools that work by contact alone |
-| `oxel-burn` | Rocket and piston engines, their exhaust and its effect on the ground |
-| `oxel-planet` | Full-size planets from a seed, with mountains, rivers, coasts and seas |
-| `oxel-space` | A solar system at full size and a ship that travels through it |
-| `oxel-divide` | A surveyed mountain valley as a map |
+| `oxel-space` | A solar system at full size and a ship that travels through it. `terrain` makes full-size planets from a seed |
+| `oxel-machine-sound` | Engines, exhausts, tyres and contacts. The program `engine-bake` makes the engine banks |
+| `oxel-server` | The host of a shared session. `net` is its transport |
+| `oxel-camera` | The camera, `capture` for pictures and `replay` for recorded runs |
+| `oxel-path` | Traced light. `upscale` brings a smaller picture to the size of the window |
 | `oxel-ground-render` | A wgpu renderer for all of the above, with replaceable styles |
-| `oxel-validation-scenes` | Small worlds that rebuild published experiments |
-| `oxel-validation` | Those experiments measured and compared with the published numbers |
+| `oxel-scene-render` | Draws coats, plants, props, roads, ships and vehicles in that picture |
+| `oxel-validation` | Published experiments measured and compared with their own numbers. `scenes` holds the small worlds that rebuild them |
 
 They don't use the engine crates yet, and the engine doesn't use them. A few names sound alike:
 
 | For | Engine | Simulation |
 | --- | --- | --- |
-| Ground | `oxel-landscape` generates an island that keeps its shape | `oxel-ground` changes under load. `oxel-planet` generates whole planets for it |
-| Water | `oxel-water` answers queries about pools and rivers | `oxel-hydro` and `oxel-sea` move the water |
+| Ground | `oxel-landscape` generates an island that keeps its shape | `oxel-ground` changes under load. `oxel_space::terrain` generates whole planets for it |
+| Water | `oxel-water` answers queries about pools and rivers | `oxel-hydro` move the water |
 | Weather | `oxel-weather` picks weather from a seed | `oxel-sky` computes it from air, sun and ground |
 | People | `oxel-character` moves a capsule by rules | `oxel-walker` moves by forces at the feet |
 | Drawing | `oxel-render` draws pixel art | `oxel-ground-render` draws the simulation at full resolution |

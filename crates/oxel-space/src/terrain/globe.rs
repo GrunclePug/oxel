@@ -751,7 +751,10 @@ impl Tectonics {
         let closing = dot(v, across);
         // Which side is continental a little away from the border?
         let land = |sign: f64| {
-            crust[index(s.cell(crate::terrain::sphere::unit(add(at, across, sign * 0.018)), level))]
+            crust[index(s.cell(
+                crate::terrain::sphere::unit(add(at, across, sign * 0.018)),
+                level,
+            ))]
         };
         let (la, lb) = (land(-1.), land(1.));
         let first = if la != lb {

@@ -1,9 +1,9 @@
 //! Independent wheel numbers keep thrown soil and tread cargo with their car.
+use crate::net::{Drive, Mover, Snapshot};
 use crate::strip;
 use glam::DVec3;
 use oxel_coat::{Base, Coat, Surface, shapes::Mesh};
 use oxel_ground::{Domain, Ground, Guest, Location, Worn};
-use crate::net::{Drive, Mover, Snapshot};
 use oxel_vehicle::{CoatLoad, Controls, Road, Vehicle, rigid::Lent};
 use std::{
     collections::BTreeMap,

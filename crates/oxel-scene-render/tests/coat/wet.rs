@@ -1,11 +1,11 @@
 //! Exercise the transparent film on a real material as well as opaque dirt.
 //! Set OXEL_WET_PANELS to a directory for the matching readbacks.
 use oxel_coat::{Air, Coat, Finish, Motion, Stuff, Surface, shapes::Mesh};
-use oxel_scene_render::coat::{Coats, Paint, Snapshot};
 use oxel_ground::{Column, Domain, Location};
 use oxel_ground_render::{
     Actors, Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen,
 };
+use oxel_scene_render::coat::{Coats, Paint, Snapshot};
 use std::sync::Arc;
 
 /// Draws a coat on the panel: the luma of the pixels, and how much it varies.

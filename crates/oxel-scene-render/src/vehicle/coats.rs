@@ -1,9 +1,9 @@
 //! Surfaces for the fleet and other models that wear mud, dust, water or snow.
 //! The game supplies the current coat for each part and a stable layer identity.
+use crate::coat::{Bend, Coats, Sample, Snapshot};
 use crate::vehicle::{Shape, truck};
 use glam::Vec3;
 use oxel_coat::{Base, Coat, Finish, Load, Spot, Surface, shapes::Mesh};
-use crate::coat::{Bend, Coats, Sample, Snapshot};
 use oxel_ground::Location;
 use oxel_ground_render::{Gpu, WheelPress, skin::Anchor};
 use std::{

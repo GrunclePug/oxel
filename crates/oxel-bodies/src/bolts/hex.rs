@@ -79,7 +79,11 @@ impl Hex {
         let piece = 0.5 * flats / 3f64.sqrt() / ALONG as f64 * height / TALL as f64;
         Self {
             jaws,
-            pile: Pile::new(outline, crate::bolts::joint::STEEL * piece / (2. * DEEP), 0.15),
+            pile: Pile::new(
+                outline,
+                crate::bolts::joint::STEEL * piece / (2. * DEEP),
+                0.15,
+            ),
             crush: HELD * strong * piece,
             worn: 0.,
         }

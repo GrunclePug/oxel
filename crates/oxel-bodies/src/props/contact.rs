@@ -1,11 +1,11 @@
 //! What of a thing others run into: its hulls, cut off where the ground begins. What is
 //! below is weight that touches nothing.
 use super::kinds::{Hold, Kind};
-use glam::{DMat3, DQuat, DVec3, dvec3};
 use crate::{
     Part, Shape, Solid,
     rapier::{parry::transformation::try_convex_hull, prelude as engine},
 };
+use glam::{DMat3, DQuat, DVec3, dvec3};
 
 /// The ground in the axes of a thing.
 #[derive(Clone, Copy, Debug, PartialEq)]

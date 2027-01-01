@@ -1,10 +1,10 @@
 //! Splattered mud edges on a painted door must follow organic outlines, not the 0°/90° texel grid.
 use oxel_coat::{Air, Base, Coat, Lump, Motion, STUFFS, Stuff, Surface, shapes::Mesh, splash};
-use oxel_scene_render::coat::{Coats, Paint};
 use oxel_ground::{Column, Domain, Location};
 use oxel_ground_render::{
     Actors, Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, offscreen,
 };
+use oxel_scene_render::coat::{Coats, Paint};
 use std::{f64::consts::PI, sync::Arc};
 
 /// Compute an 18-bin (10° per bin, mod 180°) edge-direction histogram weighted by isotropic

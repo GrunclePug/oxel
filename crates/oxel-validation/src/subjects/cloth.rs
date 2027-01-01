@@ -14,13 +14,16 @@ mod wind;
 
 type Rows = Vec<(String, f64)>;
 
-static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-bodies/data/cloth/expected.json")));
+static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
+    Targets::read(include_str!(
+        "../../../oxel-bodies/data/cloth/expected.json"
+    ))
+});
 
 /// Numbers that the model misses, by the reason.
 const GAPS: &[(&str, &[&str])] = &[
     (
-        "oxel-cloth/weave.rs clamps bias twist stiffness to zero on these fabrics",
+        "oxel-bodies/weave.rs clamps bias twist stiffness to zero on these fabrics",
         &["nodes.W2", "nodes.W4", "nodes.K1"],
     ),
     (
@@ -28,11 +31,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["drape.K2"],
     ),
     (
-        "buckling stiffness in oxel-cloth/weave.rs scales as 1/rest^2 per unit width",
+        "buckling stiffness in oxel-bodies/weave.rs scales as 1/rest^2 per unit width",
         &["drape.elastane", "drape.cotton", "drape.heavy"],
     ),
     (
-        "buckling stiffness in oxel-cloth/weave.rs quadruples per unit width when halving cell size",
+        "buckling stiffness in oxel-bodies/weave.rs quadruples per unit width when halving cell size",
         &["drape.mesh"],
     ),
     (
@@ -40,11 +43,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["twist.wide", "twist.touch", "twist.long"],
     ),
     (
-        "added-mass scaling in oxel-cloth/air.rs lowers silicone flutter onset",
+        "added-mass scaling in oxel-bodies/air.rs lowers silicone flutter onset",
         &["wind.flutter.thin", "wind.flutter.thick"],
     ),
     (
-        "added-mass scaling in oxel-cloth/air.rs lowers flutter onset and shifts pitch and drag on an 8-cell flag",
+        "added-mass scaling in oxel-bodies/air.rs lowers flutter onset and shifts pitch and drag on an 8-cell flag",
         &["flag.onset", "flag.pitch", "flag.drag"],
     ),
 ];

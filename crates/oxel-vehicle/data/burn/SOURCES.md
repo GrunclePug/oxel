@@ -1,4 +1,4 @@
-# Sources of `oxel-burn`
+# Sources of `oxel_vehicle::burn`
 
 Read by: **full**, **part**, **abstract**, **search text** (only what a search page showed), or **memory** (textbook knowledge, not looked up). Numbers marked ✓ were verified directly in the primary source. The tag is the one in `expected.json`. Data file provenance and third-party licences are in [NOTICE.md](NOTICE.md).
 

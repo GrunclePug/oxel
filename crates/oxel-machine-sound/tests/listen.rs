@@ -431,8 +431,8 @@ fn a_wheel_entering_range_cannot_restart_an_audible_motor() {
 
 #[test]
 fn starter_overrun_and_limiter_follow_fuel_without_losing_speed() {
-    use oxel_vehicle::burn::piston::rpm;
     use oxel_machine_sound::Engine;
+    use oxel_vehicle::burn::piston::rpm;
     let v = Vehicle::new(fleet::pickup());
     let make = &v.power.make;
     let mut motor = v.power.drive.motor;

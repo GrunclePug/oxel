@@ -2,6 +2,7 @@
 pub mod pickup;
 mod tyre;
 
+use crate::coat::Bend;
 use crate::vehicle::{
     Shape,
     seat::{Seat, sit},
@@ -9,7 +10,6 @@ use crate::vehicle::{
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DQuat, DVec3, Mat4, Quat, Vec3};
-use crate::coat::Bend;
 use oxel_ground::{Location, TruckPose};
 use oxel_ground_render::{
     Actors, Ball, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS,

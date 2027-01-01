@@ -8,8 +8,8 @@ use crate::scenes::{
     skin, tick, ticks,
 };
 use glam::{DQuat, DVec3 as V};
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::systems::math::*;
 use oxel_ground::{
     Column, Controls, Domain, Location,

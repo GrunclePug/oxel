@@ -134,9 +134,7 @@ fn main() -> io::Result<()> {
     let folder = std::env::args_os()
         .nth(1)
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("engines")
-        });
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("engines"));
     let mut total = 0;
     for engine in FLEET {
         let bank = bake(&engine);

@@ -1,4 +1,5 @@
 //! The boat together with the water behind its propellers in three dimensions.
+use crate::whitewater::{Bottom, Push, Screw, Section, Solid, Spinner, Stirred, Work, world::RHO};
 use crate::{
     Blades, Boat,
     foil::friction,
@@ -7,7 +8,6 @@ use crate::{
 };
 use glam::{DVec2, DVec3};
 use oxel_ground::{Ground, Guest, Location};
-use crate::whitewater::{Bottom, Push, Screw, Section, Solid, Spinner, Stirred, Work, world::RHO};
 use std::{f64::consts::PI, sync::Arc};
 
 /// A boat that stirs the water.

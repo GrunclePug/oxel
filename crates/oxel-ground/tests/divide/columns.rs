@@ -1,6 +1,6 @@
 //! Time the same columns as the ground images, around the ford and across the valley.
-use oxel_ground::divide::{Divide, Scenario};
 use oxel_ground::Geology;
+use oxel_ground::divide::{Divide, Scenario};
 use std::{hint::black_box, time::Instant};
 
 #[test]

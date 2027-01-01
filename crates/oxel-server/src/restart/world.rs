@@ -9,6 +9,7 @@ use super::{
     cadence::{Cadence, millis},
     store::*,
 };
+use crate::net::transport::local::{Call, Event, Listener};
 use crate::{
     Frame, Input, Map, SEATS, certificate,
     grounds::{Grounds, strips},
@@ -19,7 +20,6 @@ use guests::Roster;
 use near::{Pictures, Receipt};
 use oxel_ground::systems::state;
 use oxel_ground::{Brush, Domain, Guest, Location, Tool};
-use crate::net::transport::local::{Call, Event, Listener};
 
 use std::{
     net::SocketAddrV4,

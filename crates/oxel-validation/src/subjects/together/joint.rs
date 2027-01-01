@@ -2,6 +2,7 @@
 //! something between the plates. It is built, pushed, pulled, shaken and taken
 //! apart, and each reading names the part that it is about.
 use super::Lines;
+use crate::scenes::joint::*;
 use crate::{Bench, subjects::matter};
 use glam::DVec3 as V;
 use oxel_bodies::bolts::{
@@ -10,7 +11,6 @@ use oxel_bodies::bolts::{
     part::{first, six},
 };
 use oxel_soil::matter::{Memory, Room, Soft};
-use crate::scenes::joint::*;
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
 

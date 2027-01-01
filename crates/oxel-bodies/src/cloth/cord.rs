@@ -3,8 +3,8 @@
 //! rope like any other, a chain of bodies on what it was tied to.
 use crate::cloth::Clothes;
 use crate::cloth::params::CordSpec;
-use glam::{DQuat, DVec3};
 use crate::{Bodies, Joint, Part, Pose, Shape, Solid};
+use glam::{DQuat, DVec3};
 use oxel_ground::{Domain, Location};
 use oxel_systems::{STANDARD_GRAVITY, Slot, Vec3};
 use std::f64::consts::PI;

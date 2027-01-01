@@ -2,10 +2,10 @@
 //! tyres, the springs, the friction on the bed and the webbing all have to be
 //! right before it stays where it is.
 
+use crate::scenes::cargo::*;
 use crate::{Bench, tick, ticks};
 use oxel_ground::Domain;
 use oxel_systems::math::*;
-use crate::scenes::cargo::*;
 use rayon::prelude::*;
 
 /// From 12 m/s to rest with all brakes on.

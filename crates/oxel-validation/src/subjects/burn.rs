@@ -2,13 +2,13 @@
 //! measurements. `crates/oxel-vehicle/data/burn` holds the targets (`expected.json`),
 //! measured data and sources (`SOURCES.md`).
 use crate::{Bench, Rig, Targets, tick, ticks};
+use oxel_ground::{Blown, CELL, Column, Domain, Geology, Inventory};
+use oxel_systems::ground::{Ground, Surface};
+use oxel_systems::{Air, Body, Location, Look, Port, Slot};
 use oxel_vehicle::burn::{
     blast::*, cool::*, engine::*, flame::CELLS, gas::*, gears::*, makes::*, nozzle::*, piston::*,
     plume::*, scour::*, system::*, table::*, tank::*,
 };
-use oxel_ground::{Blown, CELL, Column, Domain, Geology, Inventory};
-use oxel_systems::ground::{Ground, Surface};
-use oxel_systems::{Air, Body, Location, Look, Port, Slot};
 use oxel_vehicle::{
     Controls, Road, TyreKind, Vehicle,
     rigid::{RADIUS, SPIN_INERTIA},
@@ -136,8 +136,11 @@ pub const RIGS: &[Rig] = &[
     ),
 ];
 
-static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-vehicle/data/burn/expected.json")));
+static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
+    Targets::read(include_str!(
+        "../../../oxel-vehicle/data/burn/expected.json"
+    ))
+});
 static GAS: LazyLock<Gas> = LazyLock::new(Gas::nasa);
 static METHALOX: LazyLock<Arc<Table>> =
     LazyLock::new(|| Arc::new(Table::pair(&GAS, METHANE, OXYGEN)));
@@ -584,7 +587,9 @@ fn jet_on_plate(b: &mut Bench) {
         let off = mean_error((0..4).map(|i| [got[i], measured[i]]));
         let r = b.within(&what, "%", off, 0.0..=20.).fitted();
         if away > 20. {
-            r.gap("oxel-burn/plume.rs keeps mixed = 0 at stagnation, omitting free-jet turbulence");
+            r.gap(
+                "oxel-vehicle/plume.rs keeps mixed = 0 at stagnation, omitting free-jet turbulence",
+            );
         }
     }
 
@@ -1348,7 +1353,7 @@ fn moon_landing(b: &mut Bench) {
     };
     let f = strong.below(5., &SPACE, MOON.grain);
     b.target(&TARGETS, "p-speed", fling(&f, 30e-6, 3000., 1.6, 10.))
-        .gap("vacuum wall-jet density in oxel-burn/plume.rs implies a 2.5 m sheet, cutting grain speed to a third");
+        .gap("vacuum wall-jet density in oxel-vehicle/plume.rs implies a 2.5 m sheet, cutting grain speed to a third");
 }
 
 fn water_hollow(b: &mut Bench) {
@@ -1411,7 +1416,9 @@ fn four() -> Make {
 fn petrol_stand(b: &mut Bench) {
     let (big, small) = (Make::v6(&GAS), four());
     let lv3 = Test::read(include_str!("../../../oxel-vehicle/data/burn/epa-lv3.tsv"));
-    let mazda = Test::read(include_str!("../../../oxel-vehicle/data/burn/epa-mazda.tsv"));
+    let mazda = Test::read(include_str!(
+        "../../../oxel-vehicle/data/burn/epa-mazda.tsv"
+    ));
     for (id, make, tests) in [
         ("c-v6-torque", &big, &lv3),
         ("c-4cyl-torque", &small, &mazda),

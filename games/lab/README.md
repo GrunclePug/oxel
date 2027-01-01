@@ -35,7 +35,7 @@ Select a world with `--map`, a starting site with `--site` (alias `--scenario`),
 - `grounds`: soil strips — `dirt` (default), `gravel`, `sand`, `wet-sand`, `mud`, `flooded`
 - `snow`: snow strips, slope, and bank — `start` (default), `powder`, `settled`, `old`, `slab`, `wet`, `deep`, `slope`, `bank`
 - `planet`: `bay` (first visit generates and caches the planet, which takes several minutes)
-- `hall`: [23 live experiments](../../docs/fixture-hall.md) from `oxel-validation-scenes` (`floating-sphere`, `drop-into-sand`, `pipe-flange`, `tarpaulin-in-a-storm`, `puff-in-wind`, `motorcycle-lean-and-balance`, `ridges-under-snowfall`, `rut-in-loose-sand`, `column-collapse`, `waves-on-a-beach`, `ruts-of-trucks`, `plate-on-tilled-loam`, `bolted-joint`, `strapped-crate`, `breached-dam`, `run-ashore`, `into-shallow-water`, `winched-into-a-pond`, `raft-under-sail`, `days-of-thaw`, `pull-and-tow-on-clay`, `dam-break-profile`, `dam-break-box`) plus interactive benches (`wheel`, `flange`)
+- `hall`: [23 live experiments](../../docs/fixture-hall.md) from `oxel_validation::scenes` (`floating-sphere`, `drop-into-sand`, `pipe-flange`, `tarpaulin-in-a-storm`, `puff-in-wind`, `motorcycle-lean-and-balance`, `ridges-under-snowfall`, `rut-in-loose-sand`, `column-collapse`, `waves-on-a-beach`, `ruts-of-trucks`, `plate-on-tilled-loam`, `bolted-joint`, `strapped-crate`, `breached-dam`, `run-ashore`, `into-shallow-water`, `winched-into-a-pond`, `raft-under-sail`, `days-of-thaw`, `pull-and-tow-on-clay`, `dam-break-profile`, `dam-break-box`) plus interactive benches (`wheel`, `flange`)
 
 Crafts (`--craft`): `pickup` (default), `person`, `crate`, `boat`, `wheel`, `flange`, and on `lake` only: `lander`, `rocket`, `orbiter`. Any craft without a berth on the map spawns beside the current craft.
 
@@ -153,7 +153,7 @@ See [REPLAY.md](REPLAY.md) for the full JSON script format and `--film` flicker 
 
 ## Dependencies and assets
 
-Builds on `oxel-ground` (core solver), `oxel-ground-render` (wgpu renderer), `oxel-divide`, `oxel-planet`, `oxel-validation-scenes`, `oxel-bodies`, `oxel-boat`, `oxel-whitewater`, `oxel-bolts`, `oxel-drift`, `oxel-plants`, `oxel-space`, and `oxel-walker` (`draw` feature). Simulation holds from 15 to 240 ticks/s; ships are only available on `lake`.
+Builds on `oxel-ground` (core solver), `oxel-ground-render` (wgpu renderer), `oxel_ground::divide`, `oxel_space::terrain`, `oxel_validation::scenes`, `oxel-bodies`, `oxel-boat`, `oxel_boat::whitewater`, `oxel_bodies::bolts`, `oxel_ground::drift`, `oxel-plants`, `oxel-space`, and `oxel-walker` (`draw` feature). Simulation holds from 15 to 240 ticks/s; ships are only available on `lake`.
 
 Third-party assets and licences:
 

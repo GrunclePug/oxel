@@ -22,7 +22,7 @@ per second and the last picture. Use `--frames 120` for two seconds.
 - Edit `pass` in `src/main.rs` to change the ground. Each column gives the
   elevation, soil, water level and snow depth in metres. The pickup and sedan
   use the builds from `oxel-vehicle` and the matching models from
-  `oxel-vehicle-render`. Both the window and recorder use `src/picture.rs`.
+  `oxel_scene_render::vehicle`. Both the window and recorder use `src/picture.rs`.
 - To leave out the sky, remove the spell and the call to `world.set_sky`.
   The renderer keeps its fixed sun and skips the cloud pass.
 - To add a boat, add `oxel-boat.workspace = true` under dependencies. Widen

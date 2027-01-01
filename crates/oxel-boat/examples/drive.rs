@@ -7,12 +7,12 @@
 //!
 //! Anything that can be tuned goes by its path, in SI: `"engine/total power=1e6" engine/number=4`.
 //! `wet=1` tells how deep the hull is, what the water bears of it and what it throws aside.
+use oxel_boat::whitewater::{AROUND, PARTS, churn::ACROSS};
 use oxel_boat::{Boat, Controls, race::Racing};
 use oxel_ground::{
     Column, Controls as Pedals, Domain, Location,
     systems::params::{Order, Value},
 };
-use oxel_boat::whitewater::{AROUND, PARTS, churn::ACROSS};
 use std::time::Instant;
 
 const TICK: f64 = 1. / 60.;

@@ -3,12 +3,12 @@ use anyhow::Result;
 use oxel_audio::{device::Device, live::Sender};
 use oxel_ground::Controls;
 use oxel_ground_render::Gpu;
+use oxel_input::window::{Play, Screen};
 use oxel_input::{
     Controller,
     pad::{Button::South, Throttle::Triggers},
 };
 use oxel_machine_sound::{Tick, Traffic};
-use oxel_input::window::{Play, Screen};
 use winit::{
     dpi::PhysicalSize, event::WindowEvent, event_loop::ActiveEventLoop, keyboard::KeyCode::*,
     window::Window,

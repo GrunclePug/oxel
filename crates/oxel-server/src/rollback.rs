@@ -2,6 +2,7 @@
 //! predictor shares immutable pages in memory to avoid encoding each frame.
 pub(crate) mod road;
 
+use crate::net::{Drive, Request, loopback::Conditions};
 use crate::{
     contacts::{Case, couple},
     host::Wire,
@@ -10,7 +11,6 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use oxel_ground::Location;
-use crate::net::{Drive, Request, loopback::Conditions};
 use road::Track;
 use std::{collections::VecDeque, io::Write, num::NonZeroU32, path::Path, time::Instant};
 

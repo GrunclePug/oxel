@@ -8,8 +8,8 @@ use crate::scenes::{
     soil_bin::{Bed, PITCH, Slip, SoilBin, drive_bin},
 };
 use glam::DVec3;
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{
     Brush, CELL, Column, Contact, Controls, Domain, Location, Material, Tool, TyreKind, Wind,
 };

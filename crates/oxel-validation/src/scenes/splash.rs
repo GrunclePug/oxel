@@ -7,8 +7,8 @@ use crate::scenes::{
     tick, ticks,
 };
 use glam::DVec3 as V;
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{CELL, Column, Domain, Location, systems::Slot};
 use std::f64::consts::PI;
 

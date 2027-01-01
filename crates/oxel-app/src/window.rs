@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use oxel_core::{Game, Snapshot};
-use oxel_render::{AdapterChoice, Gpu, RenderConfig, RenderState, Renderer, UiDrawList};
 use oxel_input::window::Screen;
+use oxel_render::{AdapterChoice, Gpu, RenderConfig, RenderState, Renderer, UiDrawList};
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};

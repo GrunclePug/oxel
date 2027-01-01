@@ -6,8 +6,8 @@ use crate::scenes::{
     skin,
 };
 use glam::{DQuat, DVec3};
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{Brush, CELL, Column, Domain, Geology, Location, Tool, systems::Slot};
 use std::f64::consts::FRAC_PI_2;
 

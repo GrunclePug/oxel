@@ -675,8 +675,8 @@ impl crate::craft::bumps::OnDeck for Walk {
 mod tests {
     use super::*;
     use crate::craft::{Helm, Keys, bumps::Bumps};
-    use oxel_bodies::{Bodies, Pose, Shape, Solid};
     use oxel_bodies::bolts::Exhibit;
+    use oxel_bodies::{Bodies, Pose, Shape, Solid};
     use oxel_ground::{Column, Controls};
     use std::f64::consts::{FRAC_PI_4, TAU};
 

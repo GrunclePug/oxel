@@ -808,7 +808,8 @@ fn retinting_the_inner_bark_keeps_one_coat() {
         let tint = [n as f32 / 300., 0.58, 0.37];
         rim.material.low = tint;
         rim.material.high = tint;
-        let (corners, _) = crate::plants::class::corners(std::slice::from_ref(&rim), &mut coats, None);
+        let (corners, _) =
+            crate::plants::class::corners(std::slice::from_ref(&rim), &mut coats, None);
         assert_eq!(coats.len(), 1);
         assert_eq!(corners[0].uv, [tint[0], tint[1]]);
         assert_eq!(corners[0].tone, tint[2]);

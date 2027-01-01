@@ -1,4 +1,4 @@
-# oxel-burn
+# oxel-vehicle
 
 Combustion, rocket and piston engines, exhaust plumes, and ground impingement.
 
@@ -22,7 +22,7 @@ Every law accepts an arbitrary time step. The `burn/any-step` validation rig com
 ## Running tests
 
 ```sh
-cargo test -p oxel-burn
+cargo test -p oxel-vehicle
 cargo run --release -p oxel-validation -- burn
 ```
 

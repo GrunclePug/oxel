@@ -8,9 +8,11 @@ use crate::scenes::{
     tarp::{faces, hem, rope},
 };
 use glam::{DQuat, DVec3 as V, Vec3A};
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
-use oxel_bodies::cloth::{Cloth, Fabric, Form as Touched, Pin, Sheet, Solid as Holder, Weave, mesh::Net};
+use oxel_bodies::cloth::{
+    Cloth, Fabric, Form as Touched, Pin, Sheet, Solid as Holder, Weave, mesh::Net,
+};
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::systems::math::*;
 use oxel_ground::{CELL, Column, Domain, Location, Wind, systems::Slot};
 use std::f64::consts::FRAC_PI_2;

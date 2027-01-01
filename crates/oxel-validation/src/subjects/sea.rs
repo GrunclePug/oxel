@@ -161,7 +161,7 @@ mod tests {
     const LATER: [(&str, &str); 2] = [
         (
             "cost.",
-            "times are for `cargo run --release --example cost -p oxel-sea`",
+            "times are for `cargo run --release --example cost -p oxel-hydro`",
         ),
         (
             "book.push",

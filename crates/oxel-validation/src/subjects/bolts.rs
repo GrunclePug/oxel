@@ -1,5 +1,6 @@
 //! Nuts on bolts. Sources and targets live in `crates/oxel-bodies/data/bolts/SOURCES.md`
 //! and `crates/oxel-bodies/data/bolts/expected.json`.
+use crate::scenes::scene::Scene;
 use crate::{Bench, Rig, Targets};
 use glam::{DQuat as Q, DVec3 as V};
 use oxel_bodies::bolts::{
@@ -14,7 +15,6 @@ use oxel_bodies::bolts::{
     thread::{FLANK, limits},
     tool::HAND,
 };
-use crate::scenes::scene::Scene;
 use std::{f64::consts::TAU, sync::LazyLock};
 
 pub const RIGS: &[Rig] = &[
@@ -84,8 +84,11 @@ pub const RIGS: &[Rig] = &[
 ];
 
 /// Pre-set benchmark targets from `crates/oxel-bodies/data/bolts/expected.json`.
-static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-bodies/data/bolts/expected.json")));
+static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
+    Targets::read(include_str!(
+        "../../../oxel-bodies/data/bolts/expected.json"
+    ))
+});
 
 fn sizes(bench: &mut Bench) {
     // d max, min, d2 max, min of 6g, D2 max, min of 6H. ISO 965-2.

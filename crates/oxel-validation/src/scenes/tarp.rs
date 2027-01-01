@@ -6,9 +6,9 @@ use crate::scenes::{
     skin, tick, ticks,
 };
 use glam::{DQuat, DVec3, Vec3A};
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
 use oxel_bodies::cloth::{Cloth, Clothes, Fabric, Form, Net, Sheet, To, Weave, cord};
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{Column, Domain, Location, Wind, systems::Slot};
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -257,7 +257,8 @@ impl Tarp {
         };
         // Where each cord begins and ends, and how long it is.
         let pins = self.see(world, |c| {
-            let pin = |p: &oxel_bodies::cloth::Pin| (p.arm.as_dvec3(), c.x[p.point], f64::from(p.cord));
+            let pin =
+                |p: &oxel_bodies::cloth::Pin| (p.arm.as_dvec3(), c.x[p.point], f64::from(p.cord));
             c.pins.iter().map(pin).collect::<Vec<_>>()
         });
         let (bodies, kept) = (&self.bodies, &mut self.kept);

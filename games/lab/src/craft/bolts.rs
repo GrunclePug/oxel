@@ -1,4 +1,4 @@
-//! The benches of `oxel-bolts`: a wheel of the pickup with five nuts, and two
+//! The benches of `oxel_bodies::bolts`: a wheel of the pickup with five nuts, and two
 //! flanges with a gasket. The bolts, the tools and the hands are all there. Here
 //! they get keys, a place and gauges.
 use super::{Camera, Card, Craft, Dot, Helm, Shape, Shown, bumps::Moves};

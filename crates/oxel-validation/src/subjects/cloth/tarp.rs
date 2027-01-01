@@ -1,9 +1,9 @@
 //! A tarpaulin over a load, tied down by its eyelets, in a rising wind.
 use super::{Rows, all, crossings};
+use crate::scenes::tarp::*;
 use crate::{tick, ticks};
 use glam::DVec3;
 use oxel_ground::{Domain, Location};
-use crate::scenes::tarp::*;
 
 const SIDES: u32 = 4;
 /// Eyelets torn, most crossings at any look, how far the crates went, and at which part

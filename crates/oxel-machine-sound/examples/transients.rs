@@ -6,11 +6,11 @@ use oxel_audio::{
     Listener, SAMPLE_RATE,
     live::{Path, Scene},
 };
+use oxel_machine_sound::{Drive, Engine, Tick, Traffic};
 use oxel_vehicle::burn::{
     gas::Gas,
     piston::{Make, Motor, Pedal, rpm},
 };
-use oxel_machine_sound::{Drive, Engine, Tick, Traffic};
 use std::{env, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

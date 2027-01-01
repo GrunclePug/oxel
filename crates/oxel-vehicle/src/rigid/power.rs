@@ -1,4 +1,4 @@
-//! The engine and the gearbox of a build, from `oxel-burn`, as they run.
+//! The engine and the gearbox of a build, from `oxel_vehicle::burn`, as they run.
 use super::Controls;
 use super::dynamics::Constraint;
 use super::dynamics::Motion;

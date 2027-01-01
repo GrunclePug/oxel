@@ -34,8 +34,8 @@ use oxel_ground::{
         pieces::Pieces,
     },
 };
-use oxel_space::terrain::{places, tuning::Covering};
 use oxel_plants::woods::{self, Woods};
+use oxel_space::terrain::{places, tuning::Covering};
 use oxel_vehicle::{
     Detail,
     traffic::{Candidate, Traffic},

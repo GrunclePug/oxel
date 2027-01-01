@@ -1,9 +1,9 @@
 //! A dam of sand in a flume that the water behind it runs over, and a raft that
 //! goes with the water. The dams of Schmocker 2011 were 20 cm high and lost half
 //! of that within 20 s.
+use crate::scenes::dam::*;
 use crate::{Bench, tick, ticks};
 use oxel_ground::{CELL, Domain, Location};
-use crate::scenes::dam::*;
 
 /// Of a pool behind it, m from the dam.
 const POOL: f64 = -5.;

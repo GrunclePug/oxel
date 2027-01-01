@@ -2,8 +2,8 @@
 //! bodies.
 use crate::cloth::params::{Physics, Tuning, WorldParams};
 use crate::cloth::{Cloth, Form, Net, Pin, Relief, Solid};
-use glam::{DMat3, DQuat, DVec3, Vec3A};
 use crate::{Bodies, Shape, rapier};
+use glam::{DMat3, DQuat, DVec3, Vec3A};
 use oxel_ground::{CELL, Domain, FLOOR, Land, Location};
 use oxel_systems::{
     Air, Body, Field, Io, Keep, Look, Next, Port, Ports, Push, Slot, Span, Step, Store, Tape, Time,

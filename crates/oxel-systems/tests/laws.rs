@@ -123,12 +123,12 @@ const FINE: &[(&str, &str, &str)] = &[
         "steps of the feet",
     ),
     (
-        "oxel-whitewater/src/block.rs",
+        "oxel-boat/src/whitewater/block.rs",
         "self.steps += 1",
         "a count for the instruments",
     ),
     (
-        "oxel-bolts/src/cluster.rs",
+        "oxel-bodies/src/bolts/cluster.rs",
         "self.work.steps += 1",
         "a count for the instruments",
     ),
@@ -162,26 +162,7 @@ const FINE: &[(&str, &str, &str)] = &[
 /// The crates that hold laws of the world. The others compare, draw, own the clock, or
 /// belong to the engine, which steps at a fixed 60 Hz.
 const LAWS: &[&str] = &[
-    "ground",
-    "soil",
-    "hydro",
-    "sea",
-    "whitewater",
-    "drift",
-    "sky",
-    "plants",
-    "matter",
-    "bodies",
-    "vehicle",
-    "boat",
-    "walker",
-    "cloth",
-    "bolts",
-    "burn",
-    "planet",
-    "space",
-    "divide",
-    "validation-scenes",
+    "ground", "soil", "hydro", "boat", "sky", "plants", "bodies", "vehicle", "walker", "space",
 ];
 /// What of the lab stands between the player and the world.
 const LAB: &[&str] = &["field.rs", "craft", "craft.rs"];
@@ -322,6 +303,7 @@ fn no_law_counts_ticks() {
         assert!(src.is_dir(), "{} is gone", src.display());
         sources(&src, &mut all);
     }
+    sources(&root.join("crates/oxel-validation/src/scenes"), &mut all);
     LAB.iter()
         .for_each(|part| sources(&root.join("games/lab/src").join(part), &mut all));
     all.sort();

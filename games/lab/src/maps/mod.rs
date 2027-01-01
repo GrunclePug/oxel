@@ -17,13 +17,13 @@ use crate::craft::Card;
 pub use crate::craft::poles::Pole;
 use anyhow::{Result, bail};
 use egui::Color32;
+pub use oxel_bodies::props as things;
 use oxel_ground::divide::{Scenario, open, season};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
 use oxel_ground_render::{Mark, Sun, WaterKind};
-use oxel_space::terrain::places::{PLACES, Place, planet};
 use oxel_plants::woods::Plan;
-pub use oxel_bodies::props as things;
 pub use oxel_scene_render::roads as road;
+use oxel_space::terrain::places::{PLACES, Place, planet};
 use oxel_validation::scenes::{Show, scene::Stand};
 use std::{f64::consts::FRAC_PI_2, sync::LazyLock};
 

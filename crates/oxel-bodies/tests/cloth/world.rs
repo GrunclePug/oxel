@@ -1,7 +1,9 @@
 //! Cloths in a world: on ground and bodies, in its wind, on hooks and pegs.
 use glam::{DQuat, DVec3, Vec3A};
+use oxel_bodies::cloth::{
+    Cloth, Clothes, Fabric, Form, Net, Sheet, To, Weave, cord, near::crossed,
+};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
-use oxel_bodies::cloth::{Cloth, Clothes, Fabric, Form, Net, Sheet, To, Weave, cord, near::crossed};
 use oxel_ground::{Column, Domain, Location, Wind, systems::Slot};
 
 const TICK: f64 = 1. / 60.;

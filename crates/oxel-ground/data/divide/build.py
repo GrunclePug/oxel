@@ -1,4 +1,4 @@
-"""Build the bounded 3DEP product read by oxel-divide. No runtime downloads."""
+"""Build the bounded 3DEP product read by oxel-ground. No runtime downloads."""
 import argparse
 import hashlib
 import heapq

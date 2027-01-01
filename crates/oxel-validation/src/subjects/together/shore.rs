@@ -1,9 +1,9 @@
 //! A landing craft runs onto a beach with its engines on. The water lets go of
 //! it while the sand takes over, and a cable pulls it down again.
 use super::Lines;
+use crate::scenes::shore::*;
 use crate::{Bench, tick, ticks};
 use glam::DVec3 as V;
-use crate::scenes::shore::*;
 
 /// Friction of a stranded ship on sand by the salvage manual of the US Navy.
 const SALVORS: [f64; 2] = [0.3, 0.4];

@@ -86,8 +86,8 @@ fn rough_cut_geology_cannot_hold_a_deep_bench_beyond_repose() {
 /// on road shoulders and verges (`6fe48bd4d^1` / `c09c1535e`).
 #[test]
 fn route_verge_preserves_legacy_ground() {
-    use oxel_ground::divide::Divide;
     use oxel_ground::Geology;
+    use oxel_ground::divide::Divide;
 
     let hash = |acc: &mut u64, v: f64| {
         *acc ^= v.to_bits();
@@ -122,8 +122,8 @@ fn route_verge_preserves_legacy_ground() {
 /// on ramp verges (`6fe48bd4d^1` / `c09c1535e`).
 #[test]
 fn rollover_verge_preserves_legacy_ground() {
-    use oxel_ground::divide::Divide;
     use oxel_ground::Geology;
+    use oxel_ground::divide::Divide;
 
     let hash = |acc: &mut u64, v: f64| {
         *acc ^= v.to_bits();

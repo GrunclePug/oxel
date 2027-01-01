@@ -5,8 +5,8 @@
 //! come in that way, and whatever runs out fades without being thrown back. The
 //! band is as wide as the longest waves are long. What it takes from the cells or
 //! gives them is booked, so nothing is lost between the two.
-use crate::sea::airy;
 use crate::flow::{Flow, Place};
+use crate::sea::airy;
 use std::f64::consts::TAU;
 
 /// Water below this depth has no speed of its own, m.

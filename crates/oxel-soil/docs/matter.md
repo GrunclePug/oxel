@@ -1,4 +1,4 @@
-# oxel-matter
+# oxel-soil
 
 Empirical compression, tension, shear, friction, and stress-relaxation models for soft solid materials (rubber, cork, spruce across the grain, and compressed fibre sheet), and the laws of what sticks to a surface (soil, snow, ice and water), with no geometry, world, or solver.
 
@@ -40,7 +40,7 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 ## Tests
 
 ```sh
-cargo test -p oxel-matter
+cargo test -p oxel-soil
 ```
 
 Runs the unit tests in `src/coating.rs`, `src/soft.rs` (`pressing_further_takes_more`, `slopes_belong_to_their_curves`) and `src/relax.rs` (`steps_do_not_matter`).

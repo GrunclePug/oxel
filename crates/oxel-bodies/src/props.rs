@@ -23,20 +23,20 @@ mod strewn;
 #[cfg(test)]
 mod tests;
 
+pub use crate::{Rod, Section, Stuff};
 pub use contact::{Side, sides};
 pub use frame::marked;
 pub use kinds::Kind;
-pub use crate::{Rod, Section, Stuff};
 pub use oxel_ground::{Location, systems::Slot};
 pub use strewn::{Strewn, strewn};
 
 /// Credits for the models embedded in `assets/things/`.
 pub const CREDIT: &str = include_str!("../assets/props/things/ATTRIBUTION.md");
 
+use crate::{Bodies, Pose, Solid};
 use contact::Cut;
 use glam::{DQuat, DVec3, dvec3};
 use kinds::Hold;
-use crate::{Bodies, Pose, Solid};
 use oxel_ground::{
     Domain,
     systems::{params, params::*},

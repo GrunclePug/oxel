@@ -67,7 +67,7 @@ different parts of the game.
   and [landing craft](../crates/oxel-validation/src/scenes/shore.rs) use
   the playable vehicles and the ground under them.
 - The [beach](../crates/oxel-validation/src/scenes/beach.rs) drives waves
-  at the boundary. The sail and tarp use `oxel-cloth` coupled to the
+  at the boundary. The sail and tarp use `oxel_bodies::cloth` coupled to the
   world. The [winch](../crates/oxel-validation/src/scenes/winched.rs) pulls
   a tree in `oxel-plants`.
 

@@ -1,9 +1,9 @@
 //! A winch pulls a tree over and drags it into a pond. Roots, soil, cable, stem
 //! and water each have their part in it.
 use super::Lines;
+use crate::scenes::winched::*;
 use crate::{Bench, tick, ticks};
 use oxel_ground::Location;
-use crate::scenes::winched::*;
 use rayon::prelude::*;
 
 /// What the roots in the plate weigh over stem and crown, as `oxel-plants` has it.

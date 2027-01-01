@@ -1,4 +1,4 @@
-# oxel-drift
+# oxel-ground
 
 Wind-driven snow and dry-sand saltation, topographic wind sheltering, and visual drifting haze on 16x16-cell tiled ground.
 
@@ -35,7 +35,7 @@ Wind-driven snow and dry-sand saltation, topographic wind sheltering, and visual
 ## Tests
 
 ```sh
-cargo test -p oxel-drift
+cargo test -p oxel-ground
 ```
 
 Runs doctests, unit tests (`src/system.rs`, `src/things.rs`), and integration suites `drift`, `seen`, and `world` (run individually with `--test drift`, `--test seen`, or `--test world`).

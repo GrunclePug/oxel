@@ -423,8 +423,7 @@ fn dam_break_sill(bench: &mut Bench) {
         };
         [bed, level]
     });
-    let rows =
-        crate::scenes::table(include_str!("../../data/water/soares-frazao-2007.csv"));
+    let rows = crate::scenes::table(include_str!("../../data/water/soares-frazao-2007.csv"));
     let gauges = [4., 10., 13., 20.];
     let mut ours = vec![];
     for _ in 0..ticks(40.) {

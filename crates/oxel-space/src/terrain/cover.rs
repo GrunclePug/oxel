@@ -528,7 +528,9 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
     let spread = [(-1f32, -0.6f32), (-1., 0.6), (1., -0.6), (1., 0.6)];
     for (((along, n), bar), sand) in spread.into_iter().zip(bars).zip(sand) {
         let slope = (slope + along * rough).hypot(rough);
-        let sand = crate::terrain::fine::dunes(f64::from(sand * crate::terrain::fine::retained(slope))) as f32;
+        let sand =
+            crate::terrain::fine::dunes(f64::from(sand * crate::terrain::fine::retained(slope)))
+                as f32;
         // The sand was deposited before the player changed the relief.
         let slope = slope * rule.steeper(z);
         let z = z + bar;
@@ -617,7 +619,10 @@ mod tests {
     /// Where trees end and where snow lasts, m over the sea.
     #[test]
     fn trees_and_snow_end_where_they_do_on_earth() {
-        let sky = crate::terrain::climate::Belts::new(oxel_ground::sky::planet::EARTH, Default::default());
+        let sky = crate::terrain::climate::Belts::new(
+            oxel_ground::sky::planet::EARTH,
+            Default::default(),
+        );
         let at = |latitude, inland, height| {
             let [mean, swing] = sky.at(latitude, inland);
             Year::at(mean, swing, height)
@@ -679,7 +684,8 @@ mod tests {
                 sun: EARTH.sun / distance.powi(2),
                 ..EARTH
             };
-            let [mean, swing] = crate::terrain::climate::Belts::new(orbit, Default::default()).at(46., 400.);
+            let [mean, swing] =
+                crate::terrain::climate::Belts::new(orbit, Default::default()).at(46., 400.);
             (0..8000)
                 .step_by(25)
                 .find(|&z| {

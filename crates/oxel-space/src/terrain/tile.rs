@@ -231,7 +231,9 @@ impl World {
                 };
                 key[k] = noise::of(g.seed ^ 3, id);
                 let (a, b) = ((id.i - lo[0]) as usize, (id.j - lo[1]) as usize);
-                let p = sphere.turned(crate::terrain::sphere::from_tangents(f, t[0].t[a], t[1].t[b]));
+                let p = sphere.turned(crate::terrain::sphere::from_tangents(
+                    f, t[0].t[a], t[1].t[b],
+                ));
                 ground[k] = law::ground(
                     g.seed,
                     p,

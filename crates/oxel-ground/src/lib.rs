@@ -1,7 +1,4 @@
 //! Body-fixed terrain generation and camera-independent page addressing.
-pub mod divide;
-pub mod drift;
-pub mod loft;
 mod afar;
 mod api;
 mod archive;
@@ -10,6 +7,9 @@ mod cargo;
 #[cfg(test)]
 mod census;
 mod checkpoint;
+pub mod divide;
+pub mod drift;
+pub mod loft;
 /// Shared revision of the serialized ground row. Advance it on incompatible
 /// changes so hosts and local slots select a new identity before decoding.
 pub const GROUND_ROW_VERSION: u16 = 5;
@@ -97,10 +97,10 @@ mod heaven;
 pub use falling::{Falling, Roof};
 mod jets;
 pub use jets::Blown;
-/// Engines and their exhaust. [`Domain::blow`] lets it work on the ground.
-pub use oxel_vehicle::burn as burn;
 /// Air, light and weather. [`Domain::set_sky`] puts them over a world.
 pub use oxel_sky as sky;
+/// Engines and their exhaust. [`Domain::blow`] lets it work on the ground.
+pub use oxel_vehicle::burn;
 mod geology;
 mod imprint;
 #[cfg(feature = "store")]

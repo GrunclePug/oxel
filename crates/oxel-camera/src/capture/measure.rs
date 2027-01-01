@@ -4,8 +4,8 @@
 //! What stands still in the world must look the same from a camera that has
 //! moved a little. So each pixel of a frame is followed to where the next frame
 //! shows the same place, and the two are compared there.
-use glam::{DVec3, DVec4};
 use crate::{Lens, NEAR};
+use glam::{DVec3, DVec4};
 use std::{collections::VecDeque, thread};
 
 /// What one effect adds to one frame.

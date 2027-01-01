@@ -12,7 +12,7 @@ controls and get back the resulting state. A solo game runs the same host
 in process, borrowing snapshots directly. Networking off costs no sockets,
 buffers or extra passes. Resolve settings game, world, then scene.
 
-`oxel-server` runs without a window. Games supply rules. `oxel-net` owns
+`oxel-server` runs without a window. Games supply rules. `oxel_server::net` owns
 [the messages](../crates/oxel-server/src/net.rs) and transport. Datagrams carry
 replaceable motion, at most 1,200 B or the negotiated limit. Keep reliable
 action, checkpoint and bulk streams independent. Announce each origin

@@ -9,14 +9,14 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DQuat, DVec3, Mat4, Quat, Vec3, Vec4};
 use image::RgbaImage;
+use oxel_bodies::props::{
+    Bed, Kind, Location, Moved, Piece, Seen, Settings, Slot, Stood,
+    model::{self, Corner, Level, Mesh},
+};
 use oxel_ground_render::{
     Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     camera::{FAR, Lens},
     checked,
-};
-use oxel_bodies::props::{
-    Bed, Kind, Location, Moved, Piece, Seen, Settings, Slot, Stood,
-    model::{self, Corner, Level, Mesh},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},

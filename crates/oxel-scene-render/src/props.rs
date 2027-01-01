@@ -1,4 +1,4 @@
-//! Draws all things of `oxel-props` on the graphics card for `oxel-ground-render`.
+//! Draws all things of `oxel_bodies::props` on the graphics card for `oxel-ground-render`.
 mod cut;
 pub mod finish;
 mod show;

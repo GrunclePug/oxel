@@ -3,9 +3,9 @@
 //! [`super::tank`]. Their beach was smooth. On sand, where the bed takes more from
 //! them, waves stand highest 1.4 m of theirs further up.
 use super::TARGETS;
+use crate::scenes::beach::*;
 use crate::{Bench, tick, ticks};
 use oxel_ground::{Domain, Location};
-use crate::scenes::beach::*;
 
 pub fn waves(bench: &mut Bench) {
     let run = |world: &mut Domain, periods: f64, see: &mut dyn FnMut(&Domain)| {

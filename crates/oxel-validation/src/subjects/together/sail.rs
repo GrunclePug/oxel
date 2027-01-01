@@ -2,10 +2,10 @@
 //! mast the raft, and the raft the water. What the wind gave has to arrive in
 //! the water, and the raft goes as fast as both let it.
 
+use crate::scenes::sail::*;
 use crate::{Bench, tick, ticks};
 use glam::DVec3 as V;
 use oxel_ground::{CELL, Domain, Location, Wind};
-use crate::scenes::sail::*;
 
 /// N s along the wind in all water.
 fn current(world: &Domain) -> f64 {

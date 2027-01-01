@@ -45,7 +45,7 @@ impl Turning {
     }
 }
 
-/// Waves of the land that every planet knows by heart, m. `oxel-planet` lays
+/// Waves of the land that every planet knows by heart, m. `oxel_space::terrain` lays
 /// out its plates in cells of 9.8 km.
 const BROAD: f64 = 10e3;
 

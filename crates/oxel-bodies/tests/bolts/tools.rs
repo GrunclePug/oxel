@@ -1,7 +1,9 @@
 //! Tools as bodies: they push on the nut and nowhere else, leave their marks,
 //! and let go of what has come off.
 use glam::DVec3 as V;
-use oxel_bodies::bolts::{Assembly, Driver, Exhibit, Hub, Joint, Spanner, Tool, hex::Hex, m, stand::H};
+use oxel_bodies::bolts::{
+    Assembly, Driver, Exhibit, Hub, Joint, Spanner, Tool, hex::Hex, m, stand::H,
+};
 
 /// One M12 bolt through a plate on a base.
 fn one(rub: f64) -> Assembly {

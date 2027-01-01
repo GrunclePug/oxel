@@ -1,4 +1,4 @@
-# oxel-divide
+# oxel-ground
 
 Divide, a surveyed mountain valley in the Oregon Cascades with a hand-measured creek ford and five authored test scenarios, supplying initial ground (`oxel_ground::Geology`) for `oxel_ground::Domain`.
 
@@ -32,8 +32,8 @@ world.step(1. / 60., Controls::default());
 Depends on `oxel-ground` (`CELL`, `Column`, `Domain`, `Geology`, `GroundCell`, `Inlet`, `Location`) and `oxel-soil` (`Layer`, `grading`).
 
 ```sh
-cargo test -p oxel-divide
-cargo test -p oxel-divide --test landform --test sites --test surface
+cargo test -p oxel-ground
+cargo test -p oxel-ground --test landform --test sites --test surface
 ```
 
 ## Data sources and limits

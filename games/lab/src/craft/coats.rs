@@ -3,12 +3,12 @@
 use super::{Card, FLEET, Shown};
 use glam::{DQuat, DVec3};
 use oxel_coat::{Base, Coat, Motion, Patch, Settings, Surface, shapes::Mesh, touch};
-use oxel_scene_render::coat::{Sample, Snapshot};
 use oxel_ground::{Discharge, Domain, Location, Worn, systems::Slot};
 use oxel_plants::{
     forest::{Drawn, Held},
     woods,
 };
+use oxel_scene_render::coat::{Sample, Snapshot};
 pub use oxel_scene_render::vehicle::coats::{Coated, Parts};
 use oxel_scene_render::vehicle::{
     Shape,

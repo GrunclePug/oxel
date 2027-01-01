@@ -1,6 +1,6 @@
-# oxel-planet
+# oxel-space
 
-`oxel-planet` generates real-size Earth-like planets deterministically from a 64-bit seed using tectonics, climate, and drainage-network erosion down to 0.14 m soil columns, with an on-disk cache for the coarse globe.
+`oxel_space::terrain` generates real-size Earth-like planets deterministically from a 64-bit seed using tectonics, climate, and drainage-network erosion down to 0.14 m soil columns, with an on-disk cache for the coarse globe.
 
 ## What it computes
 
@@ -26,10 +26,10 @@
 ## Running tests and examples
 
 ```sh
-cargo test -p oxel-planet
-cargo run --release -p oxel-planet --example pictures -- globe
-cargo run --release -p oxel-planet --example play -- bay 20
-cargo run --release -p oxel-planet --example bits
+cargo test -p oxel-space
+cargo run --release -p oxel-space --example pictures -- globe
+cargo run --release -p oxel-space --example play -- bay 20
+cargo run --release -p oxel-space --example bits
 ```
 
 Unit tests live beside the code. `tests/faults.rs` holds faults of the ground that were repaired. `tests/cover.rs` compares the colour of far land with that of the ground there. `pictures` writes PNGs to `target/captures/world` (`globe`, `sites`, `above`, `from`, `moon`).

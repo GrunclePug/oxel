@@ -1,6 +1,7 @@
 //! Eight real drivers. The host owns the solvers, immutable views and clock.
 //! A stalled receiver can replace one pending view but cannot hold the tick.
 mod peers;
+use crate::net::Pace;
 use crate::{
     measure::{clock, percent},
     rig::{Car, DT, Patch, controls},
@@ -11,7 +12,6 @@ use oxel_ground::{
     CELL, LONGEST_TICK, Location,
     systems::{Ladder, Time},
 };
-use crate::net::Pace;
 use peers::{Frame, Peer};
 use std::{collections::BTreeMap, sync::Arc, thread, time::Duration};
 const N: usize = 8;

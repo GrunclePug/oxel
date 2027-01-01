@@ -1,9 +1,10 @@
 //! The water behind turning blades against lasers in tanks, and the bookkeeping
-//! of `oxel-whitewater`. The blades are those of `oxel-boat`, whose loads have
+//! of `oxel_boat::whitewater`. The blades are those of `oxel-boat`, whose loads have
 //! rigs of their own. What the three-dimensional water does not know yet:
 //! hulls as solid bodies in it, and vortices thinner than a cell.
 use super::boat::vp1304;
 use crate::{Bench, Rig};
+use oxel_boat::whitewater::{Block, Race, Spinner, leap::Thrown};
 use oxel_boat::{
     prop::{Inflow, Load, Propeller, wageningen},
     race::settled,
@@ -12,7 +13,6 @@ use oxel_hydro::{
     Column as WaterColumn, Entry, Immersion, Sheet, SplashDomain, Spray, WATER_DENSITY,
     WaterDomain, WheelMemory, immerse, part_water,
 };
-use oxel_boat::whitewater::{Block, Race, Spinner, leap::Thrown};
 use std::{collections::HashMap, f64::consts::TAU};
 
 pub const RIGS: &[Rig] = &[
@@ -614,7 +614,7 @@ fn falling_crate_energy(cell: f64, rate: u32) -> (f64, f64, f64, f64) {
 fn thrown_water_energy(bench: &mut Bench) {
     use rayon::prelude::*;
 
-    // 1. Boat propeller aground in shallow water (oxel-whitewater/leap.rs).
+    // 1. Boat propeller aground in shallow water (oxel-boat/leap.rs).
     let boat_cases = [(0.07, 30_u32), (0.07, 120), (0.10, 30), (0.10, 120)];
     let boat_out: Vec<_> = boat_cases
         .into_par_iter()
@@ -654,7 +654,7 @@ fn thrown_water_energy(bench: &mut Bench) {
             .must();
     }
 
-    // 3. Falling crate plunging into shallow water (oxel-whitewater Race + oxel-hydro Entry).
+    // 3. Falling crate plunging into shallow water (oxel-boat Race + oxel-hydro Entry).
     let crate_cases = [(0.07, 30_u32), (0.07, 120), (0.10, 30), (0.10, 120)];
     let crate_out: Vec<_> = crate_cases
         .into_par_iter()

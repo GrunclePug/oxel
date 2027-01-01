@@ -38,8 +38,11 @@ pub const RIGS: &[Rig] = &[
     Rig::new("world/places", STUDY, starts).slow(),
 ];
 
-static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-space/data/terrain/expected.json")));
+static TARGETS: LazyLock<Targets> = LazyLock::new(|| {
+    Targets::read(include_str!(
+        "../../../oxel-space/data/terrain/expected.json"
+    ))
+});
 static WORLD: LazyLock<World> = LazyLock::new(|| {
     World::new(Arc::new(
         store::Globe::open(7, GLOBE, &store::folder()).expect("a globe"),
@@ -66,11 +69,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["globe/shelf_width_p25", "globe/shelf_width_p50"],
     ),
     (
-        "stacked positive continental height offsets in oxel-planet/globe.rs raise inland plains",
+        "stacked positive continental height offsets in oxel-space/globe.rs raise inland plains",
         &["globe/coast_400_800km"],
     ),
     (
-        "bedrock stream-power slope law in oxel-planet/law.rs is applied to plains",
+        "bedrock stream-power slope law in oxel-space/law.rs is applied to plains",
         &["globe/slope_10km_p50"],
     ),
     (
@@ -92,7 +95,7 @@ const GAPS: &[(&str, &[&str])] = &[
         &["mountain/ksn_045_basin", "mountain/ksn_045_basin'"],
     ),
     (
-        "calm.sqrt() in oxel-planet/law.rs shrinks valley half-widths below a 38.2 m cell",
+        "calm.sqrt() in oxel-space/law.rs shrinks valley half-widths below a 38.2 m cell",
         &["mountain/flat_share_2deg_90m'"],
     ),
     (

@@ -2,7 +2,6 @@
 //! says for its warmth and its rain, see `oxel_space::terrain::cover`.
 use super::noise::{bumps, hills, smooth};
 use oxel_ground::{CELL, Column, Geology, Location};
-use oxel_space::terrain::places::{PLACES, planet};
 use oxel_plants::woods::{Plan, between_cells, feeds};
 use oxel_plants::{
     Species,
@@ -10,6 +9,7 @@ use oxel_plants::{
     grove::{Cover, Layer, light},
     species::*,
 };
+use oxel_space::terrain::places::{PLACES, planet};
 use oxel_space::{ChartGround, Relief};
 use std::{cell::RefCell, sync::LazyLock};
 

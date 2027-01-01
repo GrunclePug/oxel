@@ -1,4 +1,4 @@
-# oxel-validation-scenes
+# oxel-validation
 
 Small, self-contained worlds for interactive experiments and validation rigs.
 The [fixture audit](../../../docs/fixture-hall.md) lists the input, reference, reading
@@ -30,12 +30,12 @@ let oxel_validation::scenes::Scene { mut world, mut play } = (show.begin)();
 while play.step(&mut world, 1. / 60.) {}
 ```
 
-- Run all unit tests and the 23-scene `libtest-mimic` suite (`tests/scenes.rs`): `cargo test -p oxel-validation-scenes`
-- Run one scene by rig name: `cargo test -p oxel-validation-scenes --test scenes -- scene/water/dam-break-box`
+- Run all unit tests and the 23-scene `libtest-mimic` suite (`tests/scenes.rs`): `cargo test -p oxel-validation`
+- Run one scene by rig name: `cargo test -p oxel-validation --test scenes -- scene/water/dam-break-box`
 
 ## Dependencies and limits
 
-Depends on `oxel-ground`, `oxel-boat`, `oxel-bodies`, `oxel-bolts`, `oxel-cloth`, `oxel-hydro`, `oxel-matter`, `oxel-plants`, `oxel-sea`, `oxel-soil`, `oxel-vehicle`, `glam`, and `rayon` (`libtest-mimic` in dev-dependencies).
+Depends on `oxel-ground`, `oxel-boat`, `oxel-bodies`, `oxel_bodies::bolts`, `oxel_bodies::cloth`, `oxel-hydro`, `oxel_soil::matter`, `oxel-plants`, `oxel_hydro::sea`, `oxel-soil`, `oxel-vehicle`, `glam`, and `rayon` (`libtest-mimic` in dev-dependencies).
 
 `pace::set_tick` may be called once before a rig reads `tick()`.
 The storm regression rig uses a chosen 120 N worn-eyelet threshold. The

@@ -1,8 +1,8 @@
-# Data Sources for `oxel-bolts`
+# Data Sources for `oxel_bodies::bolts`
 
 ## Files in `data/`
 
-- `expected.json`: validation targets compiled for `oxel-bolts` from the published standards, papers, theses, and product leaflets below (JSON file under the workspace MIT licence; cited published figures and tables remain under their publishers' rights).
+- `expected.json`: validation targets compiled for `oxel_bodies::bolts` from the published standards, papers, theses, and product leaflets below (JSON file under the workspace MIT licence; cited published figures and tables remain under their publishers' rights).
 
 ## Published Sources Cited in `expected.json` and `src/`
 

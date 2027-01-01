@@ -19,9 +19,9 @@
 //! }
 //! ```
 use glam::{DQuat, DVec3, Vec3, dvec3};
-use oxel_vehicle::burn::flame::glow;
 pub use oxel_ground::loft::{Corner, Paint, Shape};
 use oxel_space::{Design, Form, Kind, Motor, Set, Ship};
+use oxel_vehicle::burn::flame::glow;
 use std::f64::consts::{PI, TAU};
 
 const WHITE: Paint = Paint([0.70, 0.70, 0.68], 0.55, 0.);

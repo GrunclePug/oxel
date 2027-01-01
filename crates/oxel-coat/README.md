@@ -22,7 +22,7 @@ No object has code of its own for any of this. A wheel throws mud because it tur
 - In a world of `oxel-ground` one call does all of it: `Domain::wear` once a tick with where the thing is now, or `Domain::act_on` with its motion for what turns fast. Everything below is for worlds of another kind.
 - `dip` before each `step`, with a `Bed` for the ground.
 - `Coat::tune` with `Base` and `Habits`, the parameters of the surface and of everything that sticks. Both can be turned while the game runs.
-- `oxel-coat-render` draws any coated thing in the picture of `oxel-ground-render`, or only the coat over things that somebody else draws.
+- `oxel_scene_render::coat` draws any coated thing in the picture of `oxel-ground-render`, or only the coat over things that somebody else draws.
 
 ## Water on a mixed surface
 
@@ -40,7 +40,7 @@ The contact angle describes a cap's shape. The amount left after draining also d
 
 A pass through water tops up the film at the actual immersed spots. Vertical withdrawal can entrain more. Repeated passes draw only the shortfall. On a large mesh, workers can read the cached heights to find contacts together. They apply the transfers in surface order so they always agree on who drew the last water from a shallow cell. A local bed can supply its grid spacing to share lookups within the same column. Without a grid, the waterline is sampled directly at contact.
 
-The retained water is the pinned layer. Only excess water can run down a slope. The test for motion uses the tangential pull including air shear, independent of how many neighbours the texel has. Where there is loose water on soil, a meniscus up to 0.1 mm deep can also lodge between protruding grains. The pores are accounted for separately. Narrow tracks conduct the excess faster than a uniform sheet of the same mean depth. The model uses an estimated 0.48 mm track depth and the film speed from `oxel-matter`. At a lower edge, the excess must fill a pendant drop before detaching.
+The retained water is the pinned layer. Only excess water can run down a slope. The test for motion uses the tangential pull including air shear, independent of how many neighbours the texel has. Where there is loose water on soil, a meniscus up to 0.1 mm deep can also lodge between protruding grains. The pores are accounted for separately. Narrow tracks conduct the excess faster than a uniform sheet of the same mean depth. The model uses an estimated 0.48 mm track depth and the film speed from `oxel_soil::matter`. At a lower edge, the excess must fill a pendant drop before detaching.
 
 Temperature is stored per tile. Air movement speeds vapour exchange. Sun heats exposed surfaces in proportion to their upward projected area. The game supplies an estimated local heat flux above the running engine. The model also increases evaporation at a thin wet edge, where vapour can diffuse sideways. [Measurements of drying drops](https://pubs.acs.org/doi/10.1021/acsomega.9b04310) support the direction of the effect on wettable surfaces. The estimated enhancement of up to 65% tapers on rounder drops. Immersed spots do not evaporate, run or emit drops.
 

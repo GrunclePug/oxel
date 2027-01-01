@@ -4,6 +4,7 @@ mod cruise;
 #[path = "state.rs"]
 pub mod state;
 
+use crate::whitewater::HullContact;
 use crate::{
     body::{Body, Six, Water, wrench},
     contact::Contact,
@@ -22,7 +23,6 @@ use oxel_ground::{
         skin::Skin,
     },
 };
-use crate::whitewater::HullContact;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering::Relaxed},

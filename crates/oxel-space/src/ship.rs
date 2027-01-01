@@ -8,13 +8,13 @@ use crate::{
     touch::{Answers, Footing, Sole, Touch, solve},
 };
 use glam::{DMat3, DQuat, DVec3};
+use oxel_systems::{Air, STANDARD_GRAVITY, tumble};
 use oxel_vehicle::burn::{
     engine::{Design as Plan, Engine, Pump},
     gas::{Gas, METHANE, OXYGEN},
     table::Table,
     tank::{Fluid, Tank},
 };
-use oxel_systems::{Air, STANDARD_GRAVITY, tumble};
 use std::sync::{Arc, LazyLock};
 
 /// What methane and oxygen give when they burn. Made once, in some 50 ms.

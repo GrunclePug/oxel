@@ -553,7 +553,8 @@ impl Net<'_> {
     /// Small rivers wind in bends eleven widths long.
     fn sway(&self, at: [f32; 2], w: f32, flat: f32, h: f32) -> [f32; 2] {
         // Of bends shorter than two nodes nothing is left.
-        if w > 30. || w * flat < 0.3 || 11. * w < 2. * h && self.level < crate::terrain::fine::LAST {
+        if w > 30. || w * flat < 0.3 || 11. * w < 2. * h && self.level < crate::terrain::fine::LAST
+        {
             return at;
         }
         // The place in its true face, so that both sides of an edge of the cube see the

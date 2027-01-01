@@ -6,8 +6,8 @@ use crate::scenes::{
     skin,
 };
 use glam::DVec3;
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bodies::bolts::mesh;
+use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{CELL, Column, Domain, Location, systems::Slot};
 use oxel_hydro::flow::Place;
 use oxel_hydro::sea::{

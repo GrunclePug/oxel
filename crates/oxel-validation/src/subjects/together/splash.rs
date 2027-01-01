@@ -2,9 +2,9 @@
 //! What they weigh, the water and the bed must bear together, and the ring that
 //! they throw up runs away as fast as shallow water lets it.
 use super::Lines;
+use crate::scenes::splash::*;
 use crate::{Bench, tick, ticks};
 use oxel_ground::CELL;
-use crate::scenes::splash::*;
 use rayon::prelude::*;
 use std::f64::consts::PI;
 

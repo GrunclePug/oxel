@@ -1,8 +1,8 @@
 //! What a cell costs, and the water behind a propeller, for a quick look.
 //!
-//! `cargo run --release -p oxel-whitewater --example water_bench -- speed`
-use oxel_boat::{prop::*, race::settled};
+//! `cargo run --release -p oxel-boat --example water_bench -- speed`
 use oxel_boat::whitewater::*;
+use oxel_boat::{prop::*, race::settled};
 use std::{f64::consts::TAU, time::Instant};
 
 /// A propeller in steady water whose shaft lies along x.

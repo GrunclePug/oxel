@@ -1,9 +1,9 @@
 //! Prints and what comes over them. A pad with a relief of its own is pressed
 //! into a box of ground, and the relief is read where it shows.
+use crate::scenes::prints::*;
 use crate::{Bench, Rig, tick, ticks};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{Column, Domain, Location, Material};
-use crate::scenes::prints::*;
 use oxel_walker::{Intent, Person, Sole};
 
 pub const RIGS: &[Rig] = &[

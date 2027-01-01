@@ -1,4 +1,4 @@
-# oxel-whitewater
+# oxel-boat
 
 Sparse 3D stirred-water solver for propeller wakes, jets, bubbles, and surface foam.
 
@@ -31,9 +31,9 @@ free-surface height over arbitrary bathymetry, and updates bubbles and surface f
 ## Running tests and examples
 
 ```sh
-cargo test -p oxel-whitewater
-cargo run --release -p oxel-whitewater --example look -- speed=14 time=0.6 out=target/captures/race
-cargo run --release -p oxel-whitewater --example water_bench -- speed
+cargo test -p oxel-boat
+cargo run --release -p oxel-boat --example look -- speed=14 time=0.6 out=target/captures/race
+cargo run --release -p oxel-boat --example water_bench -- speed
 ```
 
 `water_bench` accepts `speed`, `open`, or `calm`.

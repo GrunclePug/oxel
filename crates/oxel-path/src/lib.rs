@@ -1,8 +1,8 @@
 //! A diffuse reference for a renderer with a ray scene and a G-buffer.
 //! The caller owns the meshes and builds the TLAS once for all lighting.
 //! Submit one draw per view before changing its inputs.
-pub mod upscale;
 mod sources;
+pub mod upscale;
 pub use sources::{Emitter, Sources};
 mod filter;
 pub use filter::Filter;

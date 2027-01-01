@@ -1,5 +1,6 @@
 //! A planet from a seed as ground to stand on. It makes what somebody comes
 //! close to, on threads of its own, and forgets what lies far behind.
+use crate::Relief;
 use crate::terrain::cover;
 use crate::terrain::fine::{self, LAST, Patch, Sheet, smooth};
 use crate::terrain::globe::*;
@@ -11,7 +12,6 @@ use crate::terrain::tile::{self, SIDE, World};
 use crate::terrain::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Column;
-use crate::Relief;
 use rayon::prelude::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -511,8 +511,8 @@ fn inside(c: &Cause, slope: f32, detail: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_ground::Geology;
     use crate::{ChartGround, Globe as Charts, Shape};
+    use oxel_ground::Geology;
 
     /// A planet with cells four times as long. Made in seconds, and once.
     fn small() -> Land {

@@ -132,7 +132,7 @@ world.step_among(1. / 60., oxel_ground::Controls::default(), Some(at), &mut [&mu
 
 ## Dependencies and limits
 
-Uses `oxel-ground` (world, `Ground`/`Guest`, `burn` piston engines, `swell`, `foam`, `systems::skin`), `oxel-whitewater` (3D propeller wash), `glam`, and `rustfft` (`oxel-divide` in dev-dependencies for `tests/work.rs`).
+Uses `oxel-ground` (world, `Ground`/`Guest`, `burn` piston engines, `swell`, `foam`, `systems::skin`), `oxel_boat::whitewater` (3D propeller wash), `glam`, and `rustfft` (`oxel_ground::divide` in dev-dependencies for `tests/work.rs`).
 
 Gearcase oil drag, gear efficiency (0.97) and hub exhaust temperature (80 °C) have adjustable, estimated defaults. The 1–2.5 m depth range for sharing propeller impulse with the shallow-water current has no direct measurement behind it. `designs::warrior` and `designs::predator` assume unpublished chine and deadrise geometry. `waves::Patch` solves linear dispersive waves only.
 

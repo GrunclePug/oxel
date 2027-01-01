@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::Result;
 use glam::{DQuat, DVec3, Mat4};
+use oxel_boat::whitewater::churn::ACROSS;
 use oxel_ground::{
     Location, TruckPose,
     sky::{Lately, wind::Flow},
@@ -27,7 +28,6 @@ use oxel_scene_render::plants::{Ahead, Carpet, Grown, Moment, Nursery};
 use oxel_scene_render::props::Props;
 use oxel_scene_render::vehicle::coats::Layers;
 use oxel_walker::draw::{Figure, Look};
-use oxel_boat::whitewater::churn::ACROSS;
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::resume_unwind,

@@ -1,10 +1,10 @@
 //! Regression tests for cloth physics, mesh generation, world integration,
 //! torn cords, and live parameter sweeps.
 use glam::{DVec3, Vec3A};
-use oxel_bodies::{Bodies, Pose, Shape, Solid as BodySolid};
 use oxel_bodies::cloth::{
     Cloth, ClothParams, Clothes, Fabric, Form, Net, Pin, Sheet, Solid, To, Weave, cord, place::MOST,
 };
+use oxel_bodies::{Bodies, Pose, Shape, Solid as BodySolid};
 use oxel_ground::{Brush, Column, Domain, Location, Tool};
 use oxel_systems::params::{Board, Kind, Order, Params, Tuned, Value, Walk};
 

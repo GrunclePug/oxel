@@ -64,10 +64,8 @@ lab: sweep
 
 # The simulation and the lab on it need optimization and minutes, so they are
 # tested by themselves with `make test-sim`.
-SIM_CRATES = oxel-ground oxel-soil oxel-hydro oxel-sea oxel-whitewater oxel-drift oxel-sky \
-	oxel-plants oxel-matter oxel-systems oxel-bodies oxel-vehicle oxel-boat oxel-walker oxel-cloth \
-	oxel-bolts oxel-burn oxel-planet oxel-space oxel-divide oxel-ground-render oxel-validation \
-	oxel-validation-scenes oxel-lab
+SIM_CRATES = oxel-ground oxel-soil oxel-hydro oxel-sky oxel-plants oxel-systems oxel-bodies \
+	oxel-vehicle oxel-boat oxel-walker oxel-space oxel-ground-render oxel-validation oxel-lab
 WITHOUT_SIM = $(SIM_CRATES:%=--exclude %)
 
 # The demo enables every engine feature in the full suite. Match that here

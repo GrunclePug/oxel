@@ -5,8 +5,8 @@
 //! and a front that rises too fast breaks. This window adds a band along its rim
 //! in which the water is led to the sea outside. What that takes or gives is
 //! booked in [`Surf::outside`], so nothing is lost between the two.
-use crate::sea::rim::{self, Account, FILM, Rim};
 use crate::flow::{CELLS, Crew, Flow, Place, SIDE, Water};
+use crate::sea::rim::{self, Account, FILM, Rim};
 use oxel_systems::Time;
 
 pub use oxel_systems::GRAVITY as G;

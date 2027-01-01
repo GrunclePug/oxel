@@ -2,8 +2,8 @@ use super::*;
 use crate::craft::{Card, Helm, bumps::Bumps};
 use egui::Key;
 use oxel_bodies::Bodies;
-use oxel_ground::{Controls, Guest};
 use oxel_bodies::props::Things;
+use oxel_ground::{Controls, Guest};
 use oxel_walker::{Person, skeleton::Joint};
 
 fn station(name: &str) -> Thing {
@@ -85,7 +85,9 @@ fn the_solids_agree_with_the_signs() {
         let hulls = &station(name).kind.body().hulls;
         let angle = hulls
             .iter()
-            .flat_map(|h| oxel_bodies::props::sides(&h.iter().map(|p| p.to_array()).collect::<Vec<_>>()))
+            .flat_map(|h| {
+                oxel_bodies::props::sides(&h.iter().map(|p| p.to_array()).collect::<Vec<_>>())
+            })
             .map(|s| {
                 (s.turn * glam::DVec3::Y)
                     .y

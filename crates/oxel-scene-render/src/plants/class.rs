@@ -183,7 +183,11 @@ impl Class {
                         .iter()
                         .enumerate()
                         .map(|(i, t)| {
-                            crate::plants::shoots::place(t, shoot_rank(t, number, i), limb_rank(t.limb))
+                            crate::plants::shoots::place(
+                                t,
+                                shoot_rank(t, number, i),
+                                limb_rank(t.limb),
+                            )
                         })
                         .collect();
                 }

@@ -245,7 +245,10 @@ impl Clamp {
         let still = base.twist();
         for i in [bolt.nut, bolt.tip] {
             let p = &mut all.parts[i];
-            let (v, w) = (crate::bolts::part::first(&still), crate::bolts::part::last(&still));
+            let (v, w) = (
+                crate::bolts::part::first(&still),
+                crate::bolts::part::last(&still),
+            );
             p.set(v + w.cross(p.at), w);
         }
     }

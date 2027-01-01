@@ -1,14 +1,14 @@
 //! Two seats in one patch. Only the first can drive. The proof preassigns
 //! the strip's address handles on both sides, and starts fresh links on join.
 use crate::join::publication;
+use crate::net::loopback::{Conditions, Link};
+use crate::net::transport::{Direction, LocalIssuer, Quinn};
+use crate::net::{Drive, Mover, Request, Snapshot};
 use crate::save::Saves;
 use crate::strip::{self, Strip};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::WorldStore;
 use oxel_ground::{Controls, Domain, Location, TruckPose, TyreKind};
-use crate::net::loopback::{Conditions, Link};
-use crate::net::transport::{Direction, LocalIssuer, Quinn};
-use crate::net::{Drive, Mover, Request, Snapshot};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;

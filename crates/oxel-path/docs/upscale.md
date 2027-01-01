@@ -1,4 +1,4 @@
-# oxel-upscale
+# oxel-path
 
 A portable temporal antialiasing and upscaling pass for wgpu 30. It takes one
 linear HDR sample per input pixel and returns a full-size RGBA16Float texture
@@ -35,6 +35,6 @@ At smaller input sizes a tent fills gaps and near-centre measurements carry
 more weight. This is a reconstruction filter and cannot restore a feature
 missed by every sample.
 
-Run `cargo test -p oxel-upscale --test pictures -- --nocapture` on a graphics
+Run `cargo test -p oxel-path --test pictures -- --nocapture` on a graphics
 adapter for controlled coverage, motion, mask, cut and resize measurements.
 The ground renderer also measures convergence against 64 projections.

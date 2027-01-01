@@ -27,10 +27,9 @@
 //! from the origin of a world: bodies that can meet share a bubble with an
 //! origin of its own.
 pub mod bolts;
-pub mod cloth;
-pub mod props;
 mod bubble;
 pub mod bumps;
+pub mod cloth;
 mod collision;
 mod dig;
 mod floor;
@@ -42,6 +41,7 @@ mod inertia;
 mod joint;
 mod obstacles;
 mod press;
+pub mod props;
 mod rod;
 mod seat;
 mod snap;

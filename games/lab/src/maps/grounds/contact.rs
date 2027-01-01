@@ -1,6 +1,7 @@
 //! Coast into each obstacle with the engine stopped. In particular a parked vehicle
 //! has no supply of energy with which to throw itself off a wheel stop.
 use super::Thing;
+use oxel_bodies::props::{Things, kinds};
 use oxel_bodies::{
     Bodies, Pose, Shape, Solid,
     bumps::{self, Bumps, Mover},
@@ -9,7 +10,6 @@ use oxel_ground::{
     Column, Controls, Domain, Ground, Guest, Location, Road, Vehicle, VehicleControls,
     systems::{Body, Push, Slot, ground::Surface, math::*, pieces::Pieces},
 };
-use oxel_bodies::props::{Things, kinds};
 use oxel_vehicle::{Build, fleet, rigid::Parking};
 use std::sync::{Arc, LazyLock};
 

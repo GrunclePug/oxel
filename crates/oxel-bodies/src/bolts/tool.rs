@@ -316,12 +316,13 @@ impl Assembly {
         let hex = Hex::new(jaws, outline, joint.flats, joint.height, joint.nut);
         let hex = all.link(self.nuts[i].bolt.nut, part, Law::Hex(hex));
         // The hand keeps the head where it wants it, and level.
-        let grips = |all: &mut crate::bolts::Cluster, part: usize, grip: V, side: f64, level: f64| {
-            let turn = Q::from_rotation_y(way);
-            let mut hold = Hold::new(own, turn, V::new(side, 2e3, side), [0., level]);
-            (hold.grip, hold.damps) = (grip, STEADY);
-            all.link(part, self.hand, Law::Hold(hold))
-        };
+        let grips =
+            |all: &mut crate::bolts::Cluster, part: usize, grip: V, side: f64, level: f64| {
+                let turn = Q::from_rotation_y(way);
+                let mut hold = Hold::new(own, turn, V::new(side, 2e3, side), [0., level]);
+                (hold.grip, hold.damps) = (grip, STEADY);
+                all.link(part, self.hand, Law::Hold(hold))
+            };
         let hold = grips(all, part, jaws.at, 5e3, 20.);
         let (mut hammer, mut dogs) = (None, usize::MAX);
         let hand = match tool {

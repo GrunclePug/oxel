@@ -1,11 +1,11 @@
 //! The driver runs a second pickup. Its short-term motion between snapshots
 //! supplies the prediction. Only presentation is reconciled in this proof.
 use crate::host::{Wire, controls, position};
+use crate::net::{Drive, Publication, Snapshot, loopback::Datagram};
 use crate::strip::{self, COUNT, Strip, bed};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::WorldStore;
 use oxel_ground::Domain;
-use crate::net::{Drive, Publication, Snapshot, loopback::Datagram};
 use std::collections::VecDeque;
 use std::path::Path;
 

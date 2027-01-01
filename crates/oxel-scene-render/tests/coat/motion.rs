@@ -2,11 +2,11 @@
 //! The clean body under the snow cannot supply that motion.
 use glam::{DQuat, DVec3};
 use oxel_coat::{Base, Coat, Stuff, Surface, shapes::Mesh};
-use oxel_scene_render::coat::{Coats, Paint, Snapshot};
 use oxel_ground::{Column, Domain, Location};
 use oxel_ground_render::{
     Actors, Gpu, Renderer, Scene, Settings, Style, Sun, camera::Orbit, motion_known, offscreen,
 };
+use oxel_scene_render::coat::{Coats, Paint, Snapshot};
 use std::sync::Arc;
 
 #[test]

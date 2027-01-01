@@ -3,8 +3,8 @@ use super::{
     frame::{Built, Frame, Knot, Member},
     model,
 };
-use glam::{DVec3, dvec3};
 use crate::{Section, Stuff};
+use glam::{DVec3, dvec3};
 use std::{f64::consts::PI, sync::OnceLock};
 
 /// What holds it where it stands.

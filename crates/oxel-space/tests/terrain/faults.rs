@@ -1,12 +1,12 @@
 //! Places where the grid of the planet must not show.
 use glam::DVec3;
+use oxel_space::Relief;
 use oxel_space::terrain::{
     fine::LAST,
     land::Land,
     sphere::pitch,
     store::{self, Globe},
 };
-use oxel_space::Relief;
 
 /// Three faces of the cube meet at a corner, and nothing lies behind it.
 #[test]

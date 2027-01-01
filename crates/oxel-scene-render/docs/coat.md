@@ -1,4 +1,4 @@
-# oxel-coat-render
+# oxel-scene-render
 
 Draws what sticks to things, the same way for all of them, in the picture of `oxel-ground-render`.
 
@@ -22,7 +22,7 @@ The simulation supplies mass per area and the movement of the panel. Details sma
 ## Look at it
 
 ```sh
-cargo run --release -p oxel-coat-render --example look -- target/captures/coat drum
+cargo run --release -p oxel-scene-render --example look -- target/captures/coat drum
 ```
 
 `drum` spins mud off, `rain` falls on a dusty plate, and `road` and `field` show a drum that rolls out of a muddy field onto a road.

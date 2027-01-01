@@ -27,7 +27,7 @@ Each `Rig` (under `src/subjects/`, covering 35 subjects across boats, rigid bodi
 
 ## Dependencies and Data
 
-Depends on `oxel-ground`, `oxel-validation-scenes` (re-exporting `pace`, `plate`, `scaled`, `scene`, `soil_bin`, `tick`, `ticks`, `wheel`), and the simulation crates under test (`oxel-boat`, `oxel-bodies`, `oxel-bolts`, `oxel-burn`, `oxel-cloth`, `oxel-drift`, `oxel-hydro`, `oxel-matter`, `oxel-plants`, `oxel-whitewater`, `oxel-sea`, `oxel-sky`, `oxel-soil`, `oxel-space`, `oxel-systems`, `oxel-vehicle`, `oxel-walker`, `oxel-planet`), plus `glam`, `rayon`, `rapier2d-f64`, `rustfft`, `num-complex`, `serde_json`, and `libtest-mimic`.
+Depends on `oxel-ground`, `oxel_validation::scenes` (re-exporting `pace`, `plate`, `scaled`, `scene`, `soil_bin`, `tick`, `ticks`, `wheel`), and the simulation crates under test (`oxel-boat`, `oxel-bodies`, `oxel_bodies::bolts`, `oxel_vehicle::burn`, `oxel_bodies::cloth`, `oxel_ground::drift`, `oxel-hydro`, `oxel_soil::matter`, `oxel-plants`, `oxel_boat::whitewater`, `oxel_hydro::sea`, `oxel-sky`, `oxel-soil`, `oxel-space`, `oxel-systems`, `oxel-vehicle`, `oxel-walker`, `oxel_space::terrain`), plus `glam`, `rayon`, `rapier2d-f64`, `rustfft`, `num-complex`, `serde_json`, and `libtest-mimic`.
 
 Bundled measurement files in `data/` are documented in [data/SOURCES.md](data/SOURCES.md). Several subjects also embed `expected.json` and measured tables from sibling crates (`crates/oxel-boat/data/`, `crates/oxel-bodies/data/bolts/` and so on) via `include_str!`.
 

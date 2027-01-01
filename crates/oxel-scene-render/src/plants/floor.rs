@@ -196,7 +196,8 @@ pub fn pictures(gpu: &Gpu) -> Result<Pictures> {
         })
         .collect::<Result<Vec<_>>>()?;
     let side = pages[0].colour.width();
-    let (colour, relief) = oxel_plants::floor::bracken::bake_page(side, crate::plants::shoots::bake::shown);
+    let (colour, relief) =
+        oxel_plants::floor::bracken::bake_page(side, crate::plants::shoots::bake::shown);
     pages.push(Picture {
         colour: image::RgbImage::from_raw(side, side, colour)
             .ok_or_else(|| anyhow::anyhow!("bracken colour page dimensions mismatch"))?,

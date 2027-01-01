@@ -158,7 +158,7 @@ fn rubber_blocks(bench: &mut Bench) {
         if room.0 > 1. {
             // They say that the plates of this one gave way too. That would make
             // the block stiffer still.
-            reading.gap("oxel-matter/soft.rs omits finite-strain shape-factor growth and chain-locking hardening");
+            reading.gap("oxel-soil/soft.rs omits finite-strain shape-factor growth and chain-locking hardening");
         }
     }
 }

@@ -1,4 +1,4 @@
-# oxel-cloth
+# oxel-bodies
 
 Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubber) with self-collision, rigid-body contact, wind, tearable eyelets, and torn tie-down cords.
 
@@ -33,10 +33,10 @@ Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depe
 
 ## Running tests and examples
 
-- All unit and integration tests (`gate`, `rest`, `world`): `cargo test -p oxel-cloth`
-- Single integration suite: `cargo test -p oxel-cloth --test rest`
-- Drape timing and optional software-rendered PNGs: `cargo run --release -p oxel-cloth --example drape -- ball 32 240 4` (args: `ball|box|pile points hz seconds [image_dir]`)
-- Step-size convergence benchmark (Linux): `cargo run --release -p oxel-cloth --example pace`
+- All unit and integration tests (`gate`, `rest`, `world`): `cargo test -p oxel-bodies`
+- Single integration suite: `cargo test -p oxel-bodies --test rest`
+- Drape timing and optional software-rendered PNGs: `cargo run --release -p oxel-bodies --example drape -- ball 32 240 4` (args: `ball|box|pile points hz seconds [image_dir]`)
+- Step-size convergence benchmark (Linux): `cargo run --release -p oxel-bodies --example pace`
 
 ## Data and sources
 

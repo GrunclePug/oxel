@@ -2,12 +2,12 @@
 //! soil per cell. Each band stores signed changes in grams, in hierarchical order.
 use crate::host::Wire;
 use crate::join::{connection, exchange, fetch, logged, publication, read_head, refine};
+use crate::net::{Proposal, loopback::Datagram};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{
     Address, Band, Brick, BrickId, Commit, DIFF, Diff, Edit, Header, Layout, Merge, Prepared,
     Quantity, Record, Slice, Time, WorldStore,
 };
-use crate::net::{Proposal, loopback::Datagram};
 use std::path::Path;
 
 const WORLD: u64 = 2;

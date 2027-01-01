@@ -9,8 +9,8 @@ use crate::bolts::law::Post;
 use crate::bolts::reach::Spot;
 use crate::bolts::thread::m;
 use crate::bolts::tool::{Driver, Spanner, Tool};
-use glam::{DQuat as Q, DVec3 as V};
 use crate::{Part, Shape as Form, Solid};
+use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

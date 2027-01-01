@@ -278,7 +278,8 @@ fn a_driver_from_the_rack_has_the_selected_hammer() {
         panic!("selected the impact driver");
     };
     assert!((driver.hammer - 240e-6).abs() < 1e-12, "{}", driver.hammer);
-    let oxel_bodies::bolts::part::Mass::Own(_, inertia) = bench.on.all.all.parts[held.hammer.unwrap()].mass
+    let oxel_bodies::bolts::part::Mass::Own(_, inertia) =
+        bench.on.all.all.parts[held.hammer.unwrap()].mass
     else {
         panic!("a moving hammer");
     };
@@ -540,7 +541,8 @@ fn turn_every_parameter(kind: Exhibit, tool: i32) {
             }
             let bench = shop.works.bench(&shop.world);
             let all = &bench.on.all;
-            let whole = |p: &oxel_bodies::bolts::part::Part| p.at.is_finite() && p.at.length() < 1.5;
+            let whole =
+                |p: &oxel_bodies::bolts::part::Part| p.at.is_finite() && p.at.length() < 1.5;
             assert!(all.all.parts.iter().all(whole), "after {order:?}");
         }
     }

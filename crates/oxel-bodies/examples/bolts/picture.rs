@@ -1,5 +1,5 @@
 //! Draws the benches without a graphics card, to check their shapes:
-//! `cargo run --release -p oxel-bolts --example picture -- <folder>`.
+//! `cargo run --release -p oxel-bodies --example picture -- <folder>`.
 use glam::{DQuat as Q, DVec3 as V, Vec3};
 use oxel_bodies::Bodies;
 use oxel_bodies::bolts::{Exhibit, Hands, Works, mesh::Shape, scene::Thing, shapes};
@@ -170,7 +170,8 @@ fn main() {
                     } else {
                         0.26
                     };
-                    let grey = oxel_bodies::bolts::mesh::look([light, light, 0.93 * light], 0.9, 0.);
+                    let grey =
+                        oxel_bodies::bolts::mesh::look([light, light, 0.93 * light], 0.9, 0.);
                     let square = [(0., 0.), (0., 1.), (1., 1.), (1., 0.)];
                     let square = square.map(|(x, z)| V::new(a + x - 0.5, 0., b + z - 0.5) * 0.25);
                     ground.face(&square, grey);

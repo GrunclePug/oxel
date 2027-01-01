@@ -1,5 +1,5 @@
 //! What the sea costs, on one core. Run it alone:
-//! `cargo run --release -p oxel-sea --example cost`
+//! `cargo run --release -p oxel-hydro --example cost`
 use oxel_hydro::flow::{Alone, CELLS, Flow, Place, SIDE, Water};
 use oxel_hydro::sea::airy::{self, Wave};
 use oxel_hydro::sea::far::{Places, Window};

@@ -334,7 +334,10 @@ impl Cluster {
             .iter()
             .map(|l| {
                 let force = &self.links[*l].force;
-                let (f, m) = (crate::bolts::part::first(force), crate::bolts::part::last(force));
+                let (f, m) = (
+                    crate::bolts::part::first(force),
+                    crate::bolts::part::last(force),
+                );
                 axis.dot(m - nut.at.cross(f))
             })
             .sum()

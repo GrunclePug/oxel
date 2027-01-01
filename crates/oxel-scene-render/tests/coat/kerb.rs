@@ -1,7 +1,7 @@
 //! Execute the same shader as the pickup tread and its coat. A valid track map
 //! extends under the wheel stop, even though the concrete is bearing the load.
-use oxel_scene_render::coat::RUBBER;
 use oxel_ground_render::{Gpu, texture};
+use oxel_scene_render::coat::RUBBER;
 use wgpu::{TextureFormat, TextureUsages};
 
 #[test]
