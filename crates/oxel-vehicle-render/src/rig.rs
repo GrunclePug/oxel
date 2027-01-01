@@ -872,12 +872,11 @@ mod tests {
         }
         impl Road for Slope {}
         let kind = &crate::MOTORCYCLE;
-        // The quickest step catches a fall. While the machine still rolls the boot comes down well
-        // ahead of its peg, 0.8 m from it, and the leg is out straight at 0.9 m. It starts and ends
-        // gently, so its peak is one and a half times the mean.
+        // The quickest step catches a fall, half a metre from the peg at the most. It starts and
+        // ends gently, so its peak is one and a half times the mean.
         let build = kind.build();
         let quick = build.rider.expect("a rider").ways.feet.reaches[1];
-        let most = 1.5 * 0.8 / quick;
+        let most = 1.5 * 0.5 / quick;
         for hz in [30, 60, 144] {
             let dt = 1. / f64::from(hz);
             for grade in [-0.12, 0., 0.12] {
@@ -890,12 +889,12 @@ mod tests {
                 v.sync_wheels();
                 let toes = |v: &Vehicle| {
                     let pose = kind.rig().driver(v, Location::ZERO, kind.sits);
-                    // Seen from the machine, which brings them along.
-                    [Joint::ToesL, Joint::ToesR]
-                        .map(|joint| vec(pose.joints[joint as usize].at) - vec(v.position))
+                    [Joint::ToesL, Joint::ToesR].map(|joint| vec(pose.joints[joint as usize].at))
                 };
                 let pegs = toes(&v);
                 let mut previous = pegs;
+                let turn = |v: &Vehicle| DQuat::from_array(v.orientation);
+                let mut turned = turn(&v);
                 for i in 0..4 * hz {
                     v.step(
                         dt,
@@ -909,13 +908,20 @@ mod tests {
                     let now = toes(&v);
                     for ((a, b), peg) in previous.into_iter().zip(now).zip(pegs) {
                         let speed = (a - b).length() / dt;
-                        assert!(peg.distance(b) < 0.9, "{} m from the peg", peg.distance(b));
+                        let way = peg.distance(b);
                         assert!(
-                            speed < most,
+                            way < 0.5,
+                            "{hz} Hz, grade {grade}, frame {i}: {way} m from the peg"
+                        );
+                        // A boot over the ground also moves as the machine turns above it.
+                        let turns = turned.angle_between(turn(&v)) * b.length() / dt;
+                        assert!(
+                            speed < most + turns,
                             "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
                         );
                     }
                     previous = now;
+                    turned = turn(&v);
                 }
             }
         }
