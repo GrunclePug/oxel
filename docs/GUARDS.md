@@ -155,6 +155,21 @@ on the resulting skeleton and tool.
   `a_running_saw_leaves_voices_for_the_break` check pitch, energy per
   second and two free mixer voices under a cutting load at the three rates.
 
+[World storage](../crates/oxel-ground/src/atlas/store.rs) with feature `store`
+
+- `a_world_record_shares_the_slot_limit_and_survives_an_unreadable_payload`
+  reads a slot without an application record, writes two versions, and
+  verifies rejection of a damaged record and a write past the slot limit.
+  The preceding root must remain readable. A later edit in memory cannot
+  overwrite its matching ground after a record fails validation.
+- `a_world_record_holds_terrain_until_the_end_of_the_step` forces terrain
+  publication midway through the same step as an excavation. The writer
+  must retain the old root until the corresponding new record arrives.
+- `periodic_and_cloud_saves_do_not_install_before_due` also changes a
+  preview and an independent exact sheet, then submits a record. The
+  database head must stay identical until the changed preview arrives.
+  After reopen, both edited beds and the matching record must be present.
+
 # Ground mesh guards
 
 [Mesh tests](../crates/oxel-ground/src/mesh/anew.rs) and

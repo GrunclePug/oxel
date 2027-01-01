@@ -262,7 +262,7 @@ fn a_wet_drive_reclaims_history_in_the_pause_between_saves() -> io::Result<()> {
         db.commit(
             db.head()?,
             &[Edit {
-                address: PRINT_CLOCK,
+                address: WORLD_METADATA,
                 band: bands::PRINTS,
                 values: Some(&clock),
             }],
@@ -322,5 +322,125 @@ fn short_visits_cannot_keep_every_old_root_alive() -> io::Result<()> {
         }
         world.bed.map.store.take();
     }
+    Ok(())
+}
+
+#[test]
+fn a_world_record_shares_the_slot_limit_and_survives_an_unreadable_payload() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state");
+    let open = || -> io::Result<crate::Domain> {
+        let mut world = crate::Domain::new_empty(|_: [f64; 2]| crate::Column {
+            soil: [0., 0.35, 0., 0.],
+            ..Default::default()
+        });
+        assert!(world.open_slot(&path, 4, 2, 1, 16_000_000)?.is_none());
+        Ok(world)
+    };
+    let dig = |w: &mut crate::Domain| {
+        w.brush(
+            Location::ZERO,
+            crate::Brush {
+                tool: crate::Tool::Excavate,
+                ..Default::default()
+            },
+            0.1,
+        );
+        w.sample(Location::ZERO).height
+    };
+    let read = |w: &mut crate::Domain| {
+        w.load_world_record(|_, version, bytes| Ok((version, bytes.to_vec())))
+    };
+    let mut w = open()?;
+    let first = dig(&mut w);
+    w.flush_store()?;
+    drop(w);
+
+    let mut w = open()?;
+    assert!(read(&mut w)?.is_none());
+    assert!((w.sample(Location::ZERO).height - first).abs() < 1e-4);
+    w.save_world_record(7, b"earlier");
+    w.save_world_record(8, b"later");
+    w.flush_store()?;
+    drop(w);
+    let mut w = open()?;
+    let blocked = w.load_world_record::<()>(|_, _, _| Err(invalid("unknown record")));
+    assert!(blocked.unwrap_err().to_string().contains("unknown record"));
+    w.save_world_record(9, b"overwritten");
+    let after = dig(&mut w);
+    assert!(after < first);
+    let error = w
+        .flush_store()
+        .expect_err("the terrain stays with its record");
+    assert!(error.to_string().contains("unknown record"));
+    drop(w);
+
+    let mut w = open()?;
+    assert_eq!(read(&mut w)?, Some((8, b"later".to_vec())));
+    assert!((w.sample(Location::ZERO).height - first).abs() < 1e-4);
+    w.set_store_limit(0)?;
+    w.save_world_record(10, b"cannot fit");
+    let error = w
+        .flush_store()
+        .expect_err("a record takes space in this slot");
+    assert!(!error.to_string().is_empty());
+    assert!(
+        read(&mut w).is_err(),
+        "the previous version is stale after a failed write"
+    );
+    drop(w);
+
+    let mut w = open()?;
+    assert_eq!(read(&mut w)?, Some((8, b"later".to_vec())));
+    assert!((w.sample(Location::ZERO).height - first).abs() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn a_world_record_holds_terrain_until_the_end_of_the_step() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("frame");
+    let open = || -> io::Result<crate::Domain> {
+        let mut w = crate::Domain::new_empty(|_: [f64; 2]| crate::Column {
+            soil: [0., 0.35, 0., 0.],
+            ..Default::default()
+        });
+        assert!(w.open_slot(&path, 4, 2, 1, 16_000_000)?.is_none());
+        Ok(w)
+    };
+    let mut w = open()?;
+    w.save_world_record(1, b"stood");
+    w.flush_store()?;
+    let before = w.sample(Location::ZERO).height;
+    let writer = w.bed.map.store.as_ref().unwrap().writer.clone();
+    writer.state.lock().unwrap().next_due = None;
+    let head = writer.db.head()?;
+    w.with_world_record(|world| {
+        world.brush(
+            Location::ZERO,
+            crate::Brush {
+                tool: crate::Tool::Excavate,
+                ..Default::default()
+            },
+            0.1,
+        );
+        assert!(world.sample(Location::ZERO).height < before - 1e-3);
+        // The pickup can activate its new tile after another component
+        // has already changed this one.
+        world.bed.map.sleep_tiles(Vec::new(), true);
+        world.bed.map.store.as_ref().unwrap().flush()?;
+        assert_eq!(writer.db.head()?, head);
+        Ok(Some((2, b"lifted".to_vec())))
+    })?;
+    w.flush_store()?;
+    let after = w.sample(Location::ZERO).height;
+    drop(writer);
+    drop(w);
+    let mut w = open()?;
+    assert_eq!(
+        w.load_world_record(|_, v, b| Ok((v, b.to_vec())))?,
+        Some((2, b"lifted".to_vec()))
+    );
+    assert!((w.sample(Location::ZERO).height - after).abs() < 1e-4);
     Ok(())
 }
