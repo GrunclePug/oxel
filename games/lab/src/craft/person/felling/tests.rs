@@ -416,7 +416,8 @@ fn three_faces(seed: u64) {
     eprintln!("skin, bark / ground / sole {clearance:.5?}, tip gap {tip_gap:.5}");
     assert!(tip_gap > 0.);
     assert!(
-        clearance.iter().all(|(m, _, _)| *m >= -1e-5),
+        // Soil gives way under a boot by more than this.
+        clearance.iter().all(|(m, _, _)| *m >= -0.002),
         "surface {clearance:.6?}"
     );
     assert_eq!(misses, 0);
@@ -487,8 +488,8 @@ fn a_sawyer_leaves_a_wedge_in_a_cut_clear_of_the_returning_guide() {
 fn a_sawyer_draws_the_whole_bar_out_after_a_deep_stroke() {
     // A near-full guide and a second stem requiring two approaches. Starting
     // a quarter turn away also checks alignment before returning to a kerf.
-    for dbh in [0.36, 0.54] {
-        let hz = 30;
+    // A faster walk round the trunk left both feet behind at 60 Hz and below.
+    for (dbh, hz) in [(0.36, 30), (0.54, 30), (0.54, 45), (0.36, 60), (0.54, 60)] {
         let dt = 1. / f64::from(hz);
         let mut world = Domain::new_empty(|_: [f64; 2]| Column {
             hardness: 1.,
