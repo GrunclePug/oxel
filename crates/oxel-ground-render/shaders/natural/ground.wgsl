@@ -450,6 +450,10 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let top=nat_scan_on(more,axes,q,g.dx,g.dy,f.at);
     var ratio=top.ratio*nat_mineral(more);
     var slope=top.slope;
+    // Beyond a pixel of that width there are only lumps.
+    let grains=sharp<NAT_LUMPS;
+    var lumps=slope;
+    if grains { lumps=nat_lumps_on(more,axes,q,f.at); }
     var rough=one.rough;
     var height=(top.height-f.mean.x)*f.rise.x;
     var stone=select(0.,1.,more==NAT_GRAVEL);
@@ -462,6 +466,9 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
         let shows=1./(1.+exp(-(odds+1.702*over*told)*inverseSqrt(max(0.012,1.-told*told))));
         ratio=mix(ratio,other.ratio*nat_mineral(less),shows);
         slope=mix(slope,other.slope,shows);
+        var second=other.slope;
+        if grains { second=nat_lumps_on(less,axes,q,f.at); }
+        lumps=mix(lumps,second,shows);
         rough=mix(rough,two.rough,shows);
         stone=mix(stone,select(0.,1.,less==NAT_GRAVEL),shows);
     }
@@ -506,10 +513,12 @@ fn nat_soil(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let polish=clamp(0.75*mark+0.35*g.packed,0.,1.);
     out.color*=1.-0.2*polish;
     out.rough=mix(0.94-0.14*polish,0.78,stone);
-    let calm=1.-0.65*max(g.packed,min(1.,1.4*mark));
-    let kept=(1.-0.45*g.packed)*(1.-0.85*min(1.,1.4*mark))*frame.picture.ground_height_of_lumps;
-    out.slope=slope*kept+hit.slope+ripple+0.02*grain.xyz*calm*(1.-stone)
-        +d.slope*nat_grain_relief(share)*calm;
+    // A sole, a tyre or water takes away lumps. The grains between them stay as rough.
+    let soaked=1.-0.35*g.wet;
+    let calm=(1.-0.65*max(g.packed,min(1.,1.4*mark)))*soaked;
+    let kept=(1.-0.45*g.packed)*(1.-0.85*min(1.,1.4*mark))*soaked;
+    out.slope=(slope-lumps*(1.-kept))*frame.picture.ground_height_of_lumps+(hit.slope+ripple)*soaked
+        +0.02*grain.xyz*(1.-stone)+d.slope*nat_grain_relief(share)*calm;
     out.open*=clamp(1.+0.09*min(0.,d.n),0.7,1.);
     return out;
 }
@@ -566,12 +575,13 @@ fn nat_turf(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // one across it. Stop resolving the little hollows between roots.
     let facing=saturate(dot(g.view,g.n));
     let upright=saturate((share.x+share.y)*frame.picture.undergrowth_how_much_of_it);
-    let rows=(1.-smoothstep(0.12,0.52,facing))*upright;
+    // They only take the place of the tufts as fast as the rows farther out are drawn.
+    let rows=(1.-smoothstep(0.12,0.52,facing))*upright*smoothstep(5.,23.,g.range);
     var tuft=nat_tuft(label,footprint)*(0.46-0.40*rows);
     // Beyond the last resolved blades, clusters still catch and lose
     // the sun. A gust travels across rooted clumps without taking their
     // colour or their shadow along with it. Moss and litter stay put.
-    let grass=upright*smoothstep(6.,23.,g.range);
+    let grass=upright*smoothstep(6.,16.,g.range);
     if grass>0. {
         let clumps=1.-smoothstep(0.17,0.62,footprint);
         tuft+=grass*(1.-smoothstep(0.7,2.5,footprint))*vec4f(0.07*group_noise.xyz,0.085*patchy);
@@ -702,7 +712,9 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     // and use the height and derivative of the same unit-variance field.
     let loose=(1.-0.8*max(ice,even))*(1.-0.6*hit.mark);
     let amplitude=min(SNOW_SETTLED_RMS*frame.picture.ground_height_of_lumps,0.25*g.snow_depth)*loose;
-    let slope=d.rises*amplitude+(drift*0.03+0.035*grain.xyz)*loose+hit.slope+rut.slope;
+    // Snow is rough at every width between its grains and the drifts. Without those of 2 to
+    // 14 cm it was smooth from where the grains are lost to where the drifts fill a pixel.
+    let slope=d.rises*amplitude+(drift*0.03+0.035*grain.xyz+0.012*d.slope)*loose+hit.slope+rut.slope;
     let near_depth=1.-smoothstep(RELIEF_DEPTH_FADE.x,RELIEF_DEPTH_FADE.y,g.range);
     hit.beyond-=near*near_depth*d.n*amplitude/max(0.2,dot(g.n,g.view));
     // Pressed grains are still grains. Under a low sun they send three times as much
@@ -874,7 +886,8 @@ fn style_ground(g:Ground)->Material {
         layer.rough=mix(layer.rough,min(layer.rough,mix(0.72,0.45,even)),shut);
         film=max(film,shut);
     }
-    layer.slope*=(1.-0.35*g.wet)*(1.-0.4*film);
+    // Soil has its own share of that in `nat_soil`.
+    layer.slope*=(1.-0.35*g.wet*(1.-soil*(1.-mat)))*(1.-0.4*film);
     layer.slope+=nat_scarp(g,below,soil);
     if snow>0.001 {
         let white=nat_snow(g,d,mix(g.p,g.snow_label,step(0.5,g.snow_fit)));

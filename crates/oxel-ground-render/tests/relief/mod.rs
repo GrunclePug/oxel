@@ -1,4 +1,5 @@
 //! What fits between the vertices of the ground.
+mod bands;
 mod scans;
 
 use super::*;

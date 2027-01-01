@@ -97,6 +97,26 @@ fn nat_scan_on(id:i32, axes:vec3f, q:vec3f, dx:vec3f, dy:vec3f, at:NatPatch)->Na
     }
     return r;
 }
+/// Lumps wider than this can be pressed flat, metres. Grains below it stay grains.
+const NAT_LUMPS=0.03;
+fn nat_lumps_flat(id:i32, q:vec2f, at:NatPatch)->vec2f {
+    let turn=nat_scan(id).turn;
+    let uv=nat_turned(turn,q);
+    let level=log2(NAT_LUMPS*length(turn)*(2048./9.));
+    var s=textureSampleLevel(packs,pack_sampler,uv+at.one,6+id/2,level);
+    if at.share>0. { s=mix(s,textureSampleLevel(packs,pack_sampler,uv+at.two,6+id/2,level),at.share); }
+    let own=4.*(select(s.xy,s.zw,(id&1)==1)-0.5);
+    let back=normalize(turn);
+    return vec2f(back.x*own.x+back.y*own.y,back.x*own.y-back.y*own.x);
+}
+/// The part of the slope of `nat_scan_on` that belongs to lumps.
+fn nat_lumps_on(id:i32, axes:vec3f, q:vec3f, at:NatPatch)->vec3f {
+    var slope=vec3f(0.);
+    if axes.y>0. { let s=nat_lumps_flat(id,q.xz,at); slope=axes.y*vec3f(s.x,0.,s.y); }
+    if axes.x>0. { let s=nat_lumps_flat(id,q.zy+vec2f(0.71,0.38),at); slope+=axes.x*vec3f(0.,s.y,s.x); }
+    if axes.z>0. { let s=nat_lumps_flat(id,q.xy+vec2f(0.32,0.97),at); slope+=axes.z*vec3f(s.x,s.y,0.); }
+    return slope;
+}
 fn nat_axes(n:vec3f)->vec3f {
     let sq=n*n;
     let axes=max(sq*sq*sq-0.004,vec3f(0.));
