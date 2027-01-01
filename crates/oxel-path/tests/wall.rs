@@ -1755,7 +1755,12 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
             ..Default::default()
         }));
     };
-    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    // The low four bits leave the sky open on a ground receiver.
+    let white = Color {
+        a: 2047. / 2048.,
+        ..Color::WHITE
+    };
+    clear_tex(&mut cmd, &albedo, white);
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     drop(cmd.begin_render_pass(&RenderPassDescriptor {
         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
@@ -1818,11 +1823,11 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
             let mut cmd = device.create_command_encoder(&Default::default());
             let colour = output.create_view(&Default::default());
             let guide = bounce.filter().unwrap().geometry();
-            let tag_raw = half::f16::from_bits(1024 + 2047).to_f64();
             let tag = if actor_depth.is_some() {
-                -tag_raw
+                -half::f16::from_bits(1024 + 2047).to_f64()
             } else {
-                tag_raw
+                // Ground slot 11, unit direct light, full diffuse share.
+                half::f16::from_bits(1024 + 10 * 2048 + 18 * 64 + 63).to_f64()
             };
             clear_tex(&mut cmd, &colour, Color::BLACK);
             clear_tex(
@@ -2116,6 +2121,7 @@ fn check_rail(fresh: Option<u32>) {
     };
     let bg_tag = half::f16::from_bits(1024 + 2047).to_f32();
     let rail_tag = half::f16::from_bits(2048 + 2047).to_f32();
+    let gap_tag = half::f16::from_bits(1024 + 10 * 2048 + 63).to_f32();
     // The unfiltered guide holds XYZ instead of octahedral XY and previous depth.
     let [rail_z, bg_z] = if fresh.is_some() {
         [0., 0.]
@@ -2132,6 +2138,14 @@ fn check_rail(fresh: Option<u32>) {
             if i32(xy.y) == 5 {{
                 // Odd-row 1-px rail: owner 2, opposite normal (0,-1,0 -> oct (0,-1)), near z=0.5.
                 return Out(vec4f(0., -1., {rail_z:?}, {rail_tag:?}), 0.5);
+            }}
+            // A pixel of ground in a gap between blades. The blades already
+            // have their light and request no samples of the diffuse field.
+            if all(vec2i(xy.xy) == vec2i(1,11)) {{
+                return Out(vec4f(0., 1., {bg_z:?}, {gap_tag:?}), 0.05);
+            }}
+            if xy.x < 8. && xy.y >= 8. {{
+                return Out(vec4f(0.), 0.1);
             }}
             // Far bright background: owner 1, up normal (0,1,0 -> oct (0,1)), far z=0.05.
             return Out(vec4f(0., 1., {bg_z:?}, {bg_tag:?}), 0.05);
@@ -2185,7 +2199,11 @@ fn check_rail(fresh: Option<u32>) {
         }));
     };
     let colour = output.create_view(&Default::default());
-    clear_tex(&mut cmd, &albedo, Color::WHITE);
+    let white = Color {
+        a: 2047. / 2048.,
+        ..Color::WHITE
+    };
+    clear_tex(&mut cmd, &albedo, white);
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     clear_tex(&mut cmd, &colour, Color::BLACK);
     {
@@ -2316,6 +2334,11 @@ fn check_rail(fresh: Option<u32>) {
     };
     let bg = red_at(8, 4);
     let rail = red_at(8, 5);
+    let gap = red_at(1, 11);
+    assert!(
+        (gap - 4.).abs() < 0.02,
+        "ground in a gap lost its sky: {gap}, {fresh:?}"
+    );
     if fresh.is_some() {
         let last = red_at(W as usize - 1, H as usize - 1);
         assert!(
