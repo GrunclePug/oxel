@@ -42,6 +42,7 @@ struct Ride {
     // Acceleration while a foot could still help set up a turn.
     gain: f64,
     carrying: f64,
+    lifts: f64,
     drag: f64,
 }
 

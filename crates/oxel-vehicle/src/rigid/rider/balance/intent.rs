@@ -40,12 +40,20 @@ impl Ride {
         let geometry = speed.powi(2) * (bars.locks * lock).tan() / ((self.a + self.b) * self.g);
         let light =
             ease(self.front.load * (self.a + self.b) / (bars.needs * self.mass * self.g * self.b));
+        let light = light.min(1. - self.lifts);
         // A bend and the return from it take a fall time each. At
         // walking speed the steering stops limit curvature first.
         let yaw = speed * bars.locks * lock / (2. * self.time() * self.g);
         let ask = request * geometry.min(grip).min(yaw);
         let slope = self.road.slope;
-        let q = slope + (ask.atan() - slope).clamp(-grip.atan(), grip.atan());
+        let limit = grip.atan();
+        let q = slope + (ask.atan() - slope).clamp(-limit, limit);
+        // Turning across a descent makes the same bank cost
+        // more sideways grip in a moment. Credit only the part
+        // of the bend the tyres could still support then.
+        let next = self.crossfall(v);
+        let excess = q - next - (q - next).clamp(-limit, limit);
+        let q = q - (1. - self.leg) * excess.clamp(q.min(0.), q.max(0.));
         let want = self.crown.bank(q - slope) + slope;
         let want = (self.road.level + (want - self.road.level) * light).clamp(-r.leans, r.leans);
         let want = self.can_return(r, want, v.after_shift(r, self));
@@ -305,6 +313,11 @@ impl Ride {
         // boots, get the bank while the front is still carrying
         // weight. Only count a propped return that can finish.
         let next = rate + direct + self.carrying * (calm.clamp(-step, step) - direct);
+        // Do not enter a wheelie with the full roll rate used
+        // to change sides on two wheels. The rear contact only
+        // arrests a roll in the longer time about that contact.
+        let settle = dt * (delta - 2. * time * rate) / (time * time);
+        let next = next + self.lifts * (rate + settle.clamp(-step, step) - next);
         // With a rolling rear contact y = hp + br. Eliminate tyre
         // thrust from roll and lateral momentum and integrate to the
         // peak of outward heading (r = 0):
