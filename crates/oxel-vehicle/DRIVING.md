@@ -21,8 +21,10 @@ gives direct control until released. Space or A alone is the ordinary service br
 ## Steering the motorcycle
 
 Ask for the side you want to go to. The rider looks and leans that way.
-At a walk they point the bars into the bend and can put a boot down.
-When walking backwards the rear wheel backs towards the requested side
+In a bend at up to about 16 km/h the inside boot goes out ahead of the peg
+and skims over the ground, as riders on loose ground do. It pushes the bike back up when it tips
+further than the bend holds, also while both wheels slide. When walking
+backwards the rear wheel backs towards the requested side
 and the front swings out. At speed the rider briefly presses the inside
 grip forward to start the roll, then steers under the falling weight.
 This is the [press and lean described by the Motorcycle Safety Foundation](https://msf-usa.org/wp-content/uploads/2021/07/Street_Motorcycle_Tips.pdf#page=21).
@@ -31,7 +33,16 @@ they asked for, so they do not plant a boot to undo it. In the air the
 hands line up the front tyre for landing. Moving the torso exchanges
 angular momentum with the machine until the wheels take load again.
 
-The same rider works the clutch and throttle on keys and pad, even on a
+The throttle is the player's alone. The wrist turns it as far as the key or
+the trigger asks, at five full turns a second, whatever the wheels, the bars
+or the ground do. The clutch of the automatic box bites by the speed of the
+crank. Only where the rear wheel has to speed up a slower crank, after a shift at speed,
+does the left hand let it in gently, so that the tyre does not drag. So first gear lifts the front wheel on a road and
+digs on loose ground, and the rider answers that with their weight and the
+bars. Once the nose is up although they are over the bars, the right foot
+presses the rear brake against the engine. At a start in which the rear wheel
+only spins, both boots are out until the machine gets going, as at the start
+of a motocross race. The same rider serves keys and pad, even on a
 second full press. B controls the rear brake. The bike has ABS as on the
 [2024 Ténéré 700](https://cdn2.yamaha-motor.eu/prod/product-assets/2024/XTZ700/Factsheets/2024-XTZ700_en.pdf).
 Its 204 kg wet mass, 689 cm³ twin, 54 kW at 9,000 rpm and suspension travel
@@ -42,23 +53,16 @@ gives both reductions and all six ratios. Compare the start with the
 The [rear-wheel dynamometer trace](https://www.cycleworld.com/bikes/yamaha-tenere-700-dyno-test-2023/)
 includes driveline loss. Torque in the engine model is at the crank.
 
-The rider eases out the clutch when the rear wheel
-has to spin up the engine. As the bike slows, weight leaves the rear
-wheel and the rider can let the clutch transmit less torque. The
-[Motorcycle Operator Manual](https://msf-usa.org/wp-content/uploads/2023/02/motorcycle-operator-manual.pdf#page=12)
-describes the risk of a rear skid on a hurried shift into a bend.
-
 In a steady turn the angle between vertical and the line from contact to
 the centre of mass is `atan(speed² / (gravity × radius))`. A round tyre
 rolls onto its shoulder, moving the contact into the bend. The bike
 itself must lean farther, as in the [Darmstadt measurements](https://www.ifz.de/IMC/Session8/IMC2020-Session8-IFZ_2020_TUD_Paper_Smartphones_MotorcycleDynamics.pdf#page=2).
 The rider estimates the shift with the average radius of the two
-crowns. The contact solver still finds each tyre's loaded strip. The
-rider feels wheelspin at that strip and reserves part of the grip for
-drive or braking. While bringing the machine upright on loose dirt,
-the rider eases off the brake so that the front tyre can still steer.
-The remaining pressure depends on bank, roll speed and the turn at the
-fork. When the surface changes under a bend, a slide can still put the
+crowns. The contact solver still finds each tyre's loaded strip. A wheel
+that spins or drags has less grip left to hold to the side, and the rider
+leans as far as the rest of it allows and steers after the slide. They
+remember what the soil held, so a stone or a hop does not change their mind.
+When the surface changes under a bend, a slide can still put the
 machine down.
 
 A [bank-angle switch](https://www.veloxracing.com/downloads/manuals/Yamaha-YZF-R1-Service-2002.pdf#page=36)
@@ -66,8 +70,11 @@ cuts ignition on a fallen machine. Here the frame must bear on the
 ground beyond the fall angle for half a second, an estimated delay.
 Picking the bike up resets the switch.
 
-At a stop the rider chooses a foot, slides across the saddle and
-reaches down. The [reference bike](https://cdn2.yamaha-motor.eu/prod/product-assets/2023/XTZ700/Factsheets/2023-XTZ700-_en-GB.pdf#page=4)
+At a stop the rider picks a foot, slides across the saddle, reaches down and
+leans onto it by about three degrees. That boot stays where it is and the
+other one on its peg. They only change sides when a push throws them over,
+when they steer that way or when the ground there is out of reach. The
+[reference bike](https://cdn2.yamaha-motor.eu/prod/product-assets/2023/XTZ700/Factsheets/2023-XTZ700-_en-GB.pdf#page=4)
 has an 875 mm saddle. The rig uses the pelvis marker above it and
 the same hip, knee and ankle positions as the walker. Adjust
 `person/body/height` to change that reach. A short rider needs more
@@ -75,17 +82,26 @@ lean and lifts the heel further. Each part of the sole that bears
 weight presses its own tread into soft ground. If it slides, the
 friction work limits how much loose material it can push ahead.
 
-When the front wheel approaches a step or an exposed rock, the rider
+The rider sees rough ground about a second ahead and
 [rises on the pegs](https://itd.idaho.gov/wp-content/uploads/2025/03/motorcycle_manual.pdf#page=62)
-and shifts back. Lookahead follows the turned front wheel. Both axles
-have to pass the obstacle before the rider sits down. Moving the rider
-changes the centre of mass and the load on the suspension. The tyre
-and the fork still have to climb the step.
-
-During a standing start, balance and traction share the contact patches.
-A rider at walking speed can push with alternating boots. The planted
-ball of the foot stays where it landed until the ankle slides or the
-rider takes another step. Backing up uses the same action in neutral.
+until both wheels are over it. At a walk they move ahead to help the rear wheel up. Faster
+than that it climbs by itself and throws the tail up, so they stay back until it is over, and
+keep the gear they are in. In the air they hang back as far as the nose drops. So their arms
+have a way to go when the front wheel lands first. Knees and elbows are springs with limits: up
+to 3200 N in both legs, 500 N to pull themselves down, 1300 N along the
+machine. What they cannot hold goes into the motion of the body, until the
+legs are straight or the arms are stretched. A jerk there of more than
+1.3 m/s takes the bars out of their hands. Nothing else throws them, except
+a slide on the side of the machine.
+To back up they first stop on both brakes. They stay in the saddle with a part of their weight on their
+boots. One boot stands and its leg pushes the machine back, while the other
+goes to its next foothold. The machine rocks over to that, and the first boot
+comes off the ground once nothing presses on it. In a hole that a wheel has dug
+they get off the saddle and lean over the bars, plant both boots beside the
+rear of the engine and heave with both legs while the player keeps the
+throttle open. That takes their weight off the rear wheel's sinkage and adds
+up to 800 N along the ground. Six pushes in a row that gain nothing end it, until the
+throttle has been closed.
 A slow stop and a normal dismount give the rider time to put down the
 stand. Its steel shoe has to find ground that can take the load.
 
@@ -102,11 +118,10 @@ has to overcome the weight of the tilted machine. Reach, leg strength
 and the friction at the boots limit the lift. The hands cannot help
 someone who is already falling or swimming.
 
-A hard impact or a low-side at speed can throw the rider. The host
+A jerk that their hands cannot hold or a low-side at speed throws the rider. The host
 uses the same fitted hips, hands and feet as the picture. The pelvis
 carries its incoming velocity, including rotation of the frame. The
-frame keeps the remaining momentum. The rider's grip limit is an
-estimate, using the loss of speed over about one fork compression.
+frame keeps the remaining momentum.
 See [rider motion under braking and impact](https://saemobilus.sae.org/articles/motorcycle-rider-trajectory-pitch-brake-applications-impacts-2008-01-0164).
 
 The skid plate, pegs, bars and engine guards have different bearing

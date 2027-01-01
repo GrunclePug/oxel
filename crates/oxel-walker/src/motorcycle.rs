@@ -328,7 +328,8 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
     }
     let shift = v.stance.as_deref().map_or(0., |s| s.shift);
     let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
-    let [across, rise, ahead] = v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
+    let [across, ..] = v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
+    let (offset, folds) = v.hips();
     let speed = v.speed();
     let ways = v.build.rider.map_or_else(Default::default, |r| r.ways);
     let how = &ways.seat;
@@ -337,7 +338,7 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
     let lead = v.feels.aims;
     let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
     crate::seat::Seat {
-        hips: hips + DVec3::new(shift, rise, ahead),
+        hips: hips + vec(offset),
         // They duck from the wind, keep their head up in a bend, and follow
         // bars that they turn far, or one of them would be out of reach.
         // When sliding a hip off the saddle at a stop, counter-lean the
@@ -346,6 +347,7 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
             how.stoops
                 + how.ducks * speed.min(how.fast)
                 + how.follows * steer.abs()
+                + folds
                 + (1. - size).max(0.) * how.reaches,
             // The measured weight shift includes the hips. Keep the
             // remaining upper-body reach within the span of the bars.

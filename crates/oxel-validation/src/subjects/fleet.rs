@@ -539,7 +539,7 @@ struct RideOutcome {
     #[cfg(test)]
     gear_end: i32,
     #[cfg(test)]
-    eased_end: f64,
+    gas_end: f64,
     #[cfg(test)]
     material_end: u32,
     #[cfg(test)]
@@ -629,7 +629,7 @@ fn ride_start_map(
     #[cfg(test)]
     let mut rpm_end = 0_f64;
     #[cfg(test)]
-    let mut eased_end = 0_f64;
+    let mut gas_end = 0_f64;
     #[cfg(test)]
     let mut material_end = 0_u32;
     #[cfg(test)]
@@ -689,7 +689,7 @@ fn ride_start_map(
                     rear_grounded_n += 1.;
                 }
                 rpm_end += v.power.drive.crank * 30. / std::f64::consts::PI;
-                eased_end += v.feels.eased;
+                gas_end += v.feels.gas;
             }
         }
 
@@ -728,7 +728,7 @@ fn ride_start_map(
         #[cfg(test)]
         gear_end,
         #[cfg(test)]
-        eased_end: eased_end / div,
+        gas_end: gas_end / div,
         #[cfg(test)]
         material_end,
         #[cfg(test)]
@@ -912,7 +912,7 @@ mod tests {
                     r.rear_load_end,
                     r.rear_grounded_frac,
                     r.rpm_end,
-                    r.eased_end,
+                    r.gas_end,
                     r.cause(),
                     r.material_end,
                     r.gear_end,

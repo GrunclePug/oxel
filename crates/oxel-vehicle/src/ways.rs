@@ -8,8 +8,8 @@ params! {
     pub struct Ways {
         /// Both hands on the bars.
         pub bars: Bars = Bars::default(), "bars";
-        /// The hand on the throttle and the fingers on the levers.
-        pub hand: Hand = Hand::default(), "throttle and brakes";
+        /// The hand on the throttle.
+        pub hand: Hand = Hand::default(), "throttle";
         /// Where they move their weight.
         pub trunk: Trunk = Trunk::default(), "trunk";
         /// Boots on the ground.
@@ -53,47 +53,72 @@ params! {
         /// Slip angles that mobilise the three measured side forces of loose soil, one on
         /// top of the other, rad.
         pub shears: [f64; 3] = [0.07, 0.08, 0.15];
-        /// Share of the speed of balance from which on they no longer point the wheel.
-        pub points: f64 = 0.62, "points the wheel below" [0.1..=1.9, unit::PERCENT, 0.02];
-        /// How late they go over from pointing the wheel to pressing the bar.
-        pub late: f64 = 1.6, "goes over late" [0.5..=4., "", 0.1];
+        /// They point the wheel into a bend below the first of these speeds, and balance with
+        /// it from the second one on, m/s.
+        pub balances: [f64; 2] = [0.7, 1.5];
+        /// How far they lean against a nose that comes round faster than the bend while the
+        /// rear wheel spins, for each rad/s.
+        pub picks: f64 = 0.02, "leans against a spin" [0.0..=0.3, "s", 0.01];
+        /// And after a tail that hangs out, for each rad.
+        pub trails: f64 = 0.01, "leans after a slide" [0.0..=0.5, "", 0.01];
+        /// And at the most.
+        pub picks_most: f64 = 0.12, "leans for a slide up to" [0.0..=0.4, unit::DEGREE, 0.01];
+        /// How far across the way it goes they turn a front wheel that rolls, and one that
+        /// brakes with all its grip, rad.
+        pub bites: [f64; 2] = [0.45, 0.12];
+        /// How much farther at the most they turn a front wheel that brakes.
+        pub brakes: f64 = 0.12, "turns farther as it brakes" [0.0..=0.5, unit::DEGREE, 0.02];
+        /// A rear wheel that slides by more than this angle, along or aside, no longer leads the
+        /// machine, and they lean against the spin.
+        pub lets: f64 = 0.2, "rear wheel leads up to" [0.02..=1., unit::DEGREE, 0.02];
+        /// How far they let the tail hang out in a bend while the rear wheel spins.
+        pub hangs: f64 = 0.25, "hangs the tail out by" [0.0..=0.8, unit::DEGREE, 0.02];
+        /// With all of its grip in the pull of the engine they still count on this share of it
+        /// to the side.
+        pub least_left: f64 = 0.3, "least hold as it pulls" [0.0..=1., unit::PERCENT, 0.05];
+        /// Share of its usual load that the front wheel needs for them to steer into a bend.
+        pub needs: f64 = 0.3, "front wheel steers from" [0.01..=1., unit::PERCENT, 0.05];
+        /// How soon they feel a tread that spins or drags.
+        pub feels: f64 = 0.08, "feels a slide in" [0.01..=0.5, "s", 0.01];
+        /// How far aside they let a wheel slide that spins or drags. The more, the more of its
+        /// grip holds to the side.
+        pub slides: f64 = 0.45, "slides up to" [0.05..=1.2, unit::DEGREE, 0.02];
     }
 }
 params! {
-    /// The throttle and the brakes.
+    /// The throttle. It is the player's.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Hand {
-        /// Share of the grip on loose ground that they use for the drive in a bend.
-        pub bends: f64 = 0.66, "drive in a loose bend" [0.1..=1., unit::PERCENT, 0.02];
-        /// How much more spin than on a road they allow off it.
-        pub spins: f64 = 1.5, "spin off the road" [1.0..=4., "", 0.1];
-        /// Share of a full spin at which they begin to close at the latest.
-        pub closes: f64 = 0.9, "closes before a full spin" [0.5..=1., unit::PERCENT, 0.01];
-        /// How much more spin than on a road they allow on ground that gives way.
-        pub digs: f64 = 2.1, "spin on loose ground" [1.0..=5., "", 0.1];
-        /// Share of a full spin at which they begin to close there at the latest.
-        pub dug: f64 = 0.85, "closes before digging in" [0.3..=1., unit::PERCENT, 0.01];
-        /// How much sooner they begin to close there in a bend.
-        pub sooner: f64 = 0.81, "closes sooner in a bend" [0.0..=0.95, unit::PERCENT, 0.01];
-        /// How much sooner they have closed there in a bend.
-        pub closed: f64 = 0.57, "closed sooner in a bend" [0.0..=0.95, unit::PERCENT, 0.01];
-        /// Share of the pull they count on from which they try more.
-        pub more: f64 = 0.6, "tries more from" [0.0..=1., unit::PERCENT, 0.05];
-        /// Share of the throttle that is left where the wheels are in the air all the time.
-        pub floor: f64 = 0.2, "least throttle on bumps" [0.0..=1., unit::PERCENT, 0.05];
-        /// How much a lean that the ground does not hold counts beside the lean itself, for
-        /// the brakes.
-        pub tips: f64 = 0.6, "brakes less as it tips" [0.0..=2., "", 0.05];
-        /// How much a second of the present roll counts.
-        pub rolls: f64 = 0.35, "brakes less as it rolls" [0.0..=2., "s", 0.05];
-        /// Share of the lean of full care at which the brakes only get what the bend leaves.
-        pub cares: f64 = 0.8, "careful with the brakes from" [0.1..=2., unit::PERCENT, 0.05];
-        /// Share of the speed of balance below which they brake as hard as they like.
-        pub free: f64 = 0.4, "brakes freely below" [0.05..=1., unit::PERCENT, 0.05];
+        /// How fast a wrist turns it, in whole turns of the grip.
+        pub wrist: f64 = 5., "wrist" [1.0..=50., "1/s", 0.5];
+        /// They take the next gear by how fast the machine goes, or this many times as fast
+        /// while the rear wheel spins.
+        pub spins: f64 = 1.3, "shifts up at a spin of" [1.0..=10., "", 0.1];
+        /// Share of the grip of the rear wheel that they let a slower crank take.
+        pub drags: f64 = 0.5, "lets the clutch drag up to" [0.1..=2., unit::PERCENT, 0.05];
+        /// They keep the gear while the machine pitches faster than this.
+        pub shakes: f64 = 0.6, "keeps the gear from a pitch of" [0.1..=10., "rad/s", 0.1];
+        /// The right foot holds what the engine gives beyond the pull that leaves so much of its
+        /// load on the front wheel.
+        pub light: f64 = 0.12, "keeps on the front wheel" [0.0..=0.5, unit::PERCENT, 0.01];
+        /// And so much more of it in the tightest bend.
+        pub bends: f64 = 0.25, "keeps more of it in a bend" [0.0..=0.5, unit::PERCENT, 0.01];
+        /// How much harder than for a stop that foot can press.
+        pub presses: f64 = 2., "presses the rear brake by" [0.0..=4., unit::PERCENT, 0.05];
+        /// How far they pull the front lever at first.
+        pub first: f64 = 0.4, "front brake at first" [0.05..=1., unit::PERCENT, 0.05];
+        /// The slip of the front tread, over the speed, at which they pull no harder.
+        pub skids: f64 = 0.2, "front wheel slips up to" [0.02..=1., unit::PERCENT, 0.01];
+        /// How quickly they pull harder.
+        pub pulls: f64 = 4., "squeezes the lever" [0.1..=30., "1/s", 0.5];
+        /// And how quickly they let go of a wheel that skids.
+        pub releases: f64 = 12., "releases the lever" [0.1..=60., "1/s", 0.5];
+        /// How quickly that foot, or the hand on the lever, brings the wheel in the air back down.
+        pub lowers: f64 = 4., "brings a wheel down" [0.0..=15., "rad/s", 0.5];
     }
 }
 params! {
-    /// Where the weight of the upper body goes.
+    /// Where the weight of the rider goes, and how strong their legs and arms are.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Trunk {
         /// How far into the bend, seen from the frame.
@@ -116,8 +141,46 @@ params! {
         pub hips: f64 = 0.32, "goes with the hips" [0.0..=1., unit::PERCENT, 0.02];
         /// From the seat to the middle of the upper body.
         pub high: f64 = 0.22, "arm of the trunk" [0.05..=0.5, unit::CENTIMETRE, 0.01];
-        /// How many times the time to straighten up their own swing goes round in.
-        pub quick: f64 = 9., "quickness of the trunk" [1.0..=20., "", 0.5];
+        /// How quickly they lean to one side.
+        pub quick: f64 = 11., "quickness of the trunk" [1.0..=30., "rad/s", 0.5];
+        /// The pull at full throttle in first gear that they expect.
+        pub expects: f64 = 11., "expects a pull of" [0.0..=20., "m/s²", 0.5];
+        /// How soon they brace themselves for a steady push of the machine.
+        pub braces: f64 = 0.15, "braces within" [0.02..=1., "s", 0.01];
+        /// How stiff they keep their knees. Soft ones let the machine come up under them.
+        pub knees: f64 = 7., "stiffness of the knees" [1.0..=30., "rad/s", 0.5];
+        /// And their arms, along the machine.
+        pub elbows: f64 = 8., "stiffness of the arms" [1.0..=30., "rad/s", 0.5];
+        /// How well both damp that.
+        pub damped: f64 = 0.8, "damping of knees and arms" [0.1..=2., unit::PERCENT, 0.05];
+        /// What both legs bear at the most.
+        pub legs: f64 = 3200., "strength of both legs" [500.0..=8000., "N", 100.];
+        /// How hard knees and hands pull them down to a machine that drops away.
+        pub pulls: f64 = 500., "holds on with" [0.0..=2000., "N", 50.];
+        /// What their arms and knees hold along it.
+        pub arms: f64 = 1300., "strength of both arms" [100.0..=4000., "N", 50.];
+        /// How far their legs lift them off the saddle until they are straight.
+        pub tall: f64 = 0.5, "stands up to" [0.1..=0.8, unit::CENTIMETRE, 0.01];
+        /// How far ahead and back their arms let them go.
+        pub reaches: f64 = 0.5, "reaches" [0.1..=0.8, unit::CENTIMETRE, 0.01];
+        /// The jerk at the end of that which their hands can still hold.
+        pub grips: f64 = 1.3, "holds on to a jerk of" [0.1..=10., "m/s", 0.1];
+        /// Share of its load that they try to keep on either wheel as it pulls or brakes.
+        pub keeps: f64 = 0.3, "keeps on the light wheel" [0.0..=0.9, unit::PERCENT, 0.05];
+        /// How far over the bars they get.
+        pub over: f64 = 0.38, "over the bars" [0.0..=0.5, unit::CENTIMETRE, 0.01];
+        /// And how far back.
+        pub behind: f64 = 0.26, "behind the saddle" [0.0..=0.5, unit::CENTIMETRE, 0.01];
+        /// The trunk alone brings their weight so far ahead. After that the hips have to go.
+        pub folds: f64 = 0.1, "folds ahead by" [0.0..=0.25, unit::CENTIMETRE, 0.01];
+        /// With each rad of a trunk that folds.
+        pub bends: f64 = 0.19, "weight ahead as the trunk folds" [0.05..=0.4, "m/rad", 0.01];
+        /// How much they rise as their hips go ahead over the tank.
+        pub clears: f64 = 0.6, "rises over the tank" [0.0..=2., "", 0.05];
+        /// How far back they hang from a nose that drops in the air.
+        pub drops: f64 = 0.6, "hangs back from a drop" [0.0..=2., "m/rad", 0.05];
+        /// How far ahead they are while they heave it out of a hole.
+        pub heaves: f64 = 0.24, "ahead to heave" [0.0..=0.5, unit::CENTIMETRE, 0.01];
     }
 }
 params! {
@@ -142,79 +205,124 @@ params! {
         pub parks: f64 = 0.16, "leans it on the stand by" [0.02..=0.4, unit::DEGREE, 0.01];
         /// Time to put the stand down or to fold it.
         pub stand: f64 = 0.32, "moves the stand in" [0.05..=2., "s", 0.02];
-        /// Time for a step at a stand.
-        pub step: f64 = 0.74, "time for a step" [0.3..=2., "s", 0.02];
-        /// How much less with each m/s.
-        pub hurries: f64 = 0.32, "steps quicker with speed" [0.0..=1., "s²/m", 0.02];
-        /// The quickest step.
-        pub quickest: f64 = 0.44, "quickest step" [0.2..=1., "s", 0.02];
-        /// Share of a step for which the boot bears.
-        pub bears: f64 = 0.7, "share on the ground" [0.5..=0.95, unit::PERCENT, 0.01];
-        /// How far they set a boot ahead of the hip at least.
-        pub ahead: f64 = 0.045, "sets it ahead" [0.0..=0.2, unit::CENTIMETRE, 0.005];
-        /// Share of their longest stride that they use.
-        pub strides: f64 = 0.88, "longest stride" [0.3..=1., unit::PERCENT, 0.02];
-        /// Share of a step in which a boot takes up its load or gives it back.
-        pub takes: f64 = 0.07, "takes the load in" [0.01..=0.3, unit::PERCENT, 0.01];
+        /// Steering that means a bend: the inside foot goes out for it, and at a stop they
+        /// change to the foot of that side.
+        pub turns: f64 = 0.3, "foot out for a bend from" [0.05..=1., unit::PERCENT, 0.05];
+        /// A foot that is out stays out up to this many times the speed up to which it goes out.
+        pub until: f64 = 1.35, "foot out until" [1.0..=3., "", 0.05];
+        /// How far ahead they feel it go over when they put out a foot against that.
+        pub feels: f64 = 0.2, "feels a fall ahead by" [0.0..=1., "s", 0.02];
+        /// Time from the peg to the ground for a foot that has no hurry, and for one that has to
+        /// catch a fall, s.
+        pub reaches: [f64; 2] = [0.25, 0.14];
+        /// The inside foot also goes out for a rear wheel that slides aside this fast.
+        pub slides: f64 = 1., "foot out for a slide of" [0.1..=5., "m/s", 0.1];
+        /// Up to this speed.
+        pub fast: f64 = 12., "foot out in slides up to" [1.0..=30., unit::KMH, 0.5];
+        /// How far past the lean at which a foot comes out they let it go before they change to
+        /// the other one.
+        pub over: f64 = 3., "changes feet at" [1.0..=5., "", 0.1];
+        /// Leaning so much further than they mean to at a stop, they set the foot as far out as
+        /// ever. Before that they set it closer.
+        pub props: f64 = 0.3, "foot far out at" [0.05..=1., unit::DEGREE, 0.01];
+        /// What a leg bears whose boot slides along the ground.
+        pub dabs: f64 = 1600., "strength of a leg on the move" [0.0..=5000., "N", 50.];
+        /// How stiff it is then, over the leg of a machine that stands. A hard kick takes the
+        /// load off the tyres, and they slide away.
+        pub eases: f64 = 0.5, "soft leg on the move" [0.1..=1., unit::PERCENT, 0.05];
+        /// How far ahead of the peg the boot skims along in a slow bend.
+        pub skims: f64 = 0.16, "skims ahead by" [0.0..=0.4, unit::CENTIMETRE, 0.01];
+        /// They stand on the foot that is nearer to the ground if it is by this much lean.
+        pub level: f64 = 0.02, "stands on the nearer foot by" [0.0..=0.3, unit::DEGREE, 0.005];
+        /// A foot that needs a lean of more than this is out of reach, if the other is not.
+        pub farthest: f64 = 0.12, "leans for a foot up to" [0.05..=0.5, unit::DEGREE, 0.01];
+        /// A boot stays where it stands while the machine goes no faster than this.
+        pub stays: f64 = 0.12, "stands below" [0.01..=1., "m/s", 0.01];
+        /// Until it has moved on by this much and half a boot.
+        pub gives: f64 = 0.03, "sets it anew after" [0.0..=0.3, unit::CENTIMETRE, 0.01];
+        /// How far ahead of the hip, from the first of these to the second, a boot goes that
+        /// pushes the machine back, m.
+        pub backs: [f64; 2] = [-0.24, 0.33];
+        /// How far behind it, one after the other, both boots go that heave it ahead, m.
+        pub heaves: [f64; 2] = [0.2, 0.5];
+        /// Time for a boot to the next foothold.
+        pub swings: f64 = 0.42, "sets a boot anew in" [0.1..=2., "s", 0.02];
         /// How high they lift a boot for the next step.
         pub lifts: f64 = 0.078, "lifts the boot" [0.01..=0.3, unit::CENTIMETRE, 0.005];
+        /// How high over the ground it waits for its turn.
+        pub waits: f64 = 0.012, "holds the boot ready at" [0.0..=0.1, unit::CENTIMETRE, 0.001];
+        /// What of their weight is on their boots while they walk it back.
+        pub bears: f64 = 1., "stands on the boots with" [0.0..=1., unit::PERCENT, 0.05];
+        /// A boot that bears no more than this goes on to its next foothold.
+        pub light: f64 = 40., "lifts a boot below" [0.0..=300., "N", 5.];
+        /// Both boots come out at a start while the rear wheel slips along so fast.
+        pub spins: f64 = 3., "both feet out from a wheelspin of" [0.5..=30., "m/s", 0.5];
+        /// How far they rock over to the boot that was set last.
+        pub rocks: f64 = 0.045, "rocks by" [0.0..=0.2, unit::DEGREE, 0.005];
+        /// Share of the way across the saddle that their hips go with it.
+        pub sways: f64 = 0.5, "sways by" [0.0..=1., unit::PERCENT, 0.05];
+        /// How long a leg takes to push with all it has.
+        pub builds: f64 = 0.3, "builds up the push in" [0.02..=1., "s", 0.02];
+        /// How long they can heave with both legs before they set them anew.
+        pub longest: f64 = 1.2, "heaves for up to" [0.2..=4., "s", 0.1];
+        /// How much of the machine they lift by the bars as they heave.
+        pub hauls: f64 = 350., "hauls at the bars with" [0.0..=1000., "N", 10.];
+        /// How high they get off the saddle for it.
+        pub off: f64 = 0.25, "off the saddle by" [0.0..=0.5, unit::CENTIMETRE, 0.01];
+        /// A push that gained less than this was in vain.
+        pub gains: f64 = 0.02, "in vain below" [0.0..=0.5, unit::CENTIMETRE, 0.01];
+        /// After so many of those they stop and think of something else, until the throttle
+        /// has been closed.
+        pub gives_up: f64 = 10., "gives up after" [1.0..=50., "times", 1.];
         /// How much closer they set the boots while they walk it, in widths of a boot.
         pub narrow: f64 = 0.75, "walks narrower" [0.0..=2., "", 0.05];
         /// It rolls back when it goes backwards faster than this.
         pub back: f64 = 0.05, "rolls back from" [0.0..=0.5, "m/s", 0.01];
-        /// Somebody walks it when at least this much of their weight is on their feet, and
-        /// means to turn when they look so far to the side.
-        pub means: f64 = 0.05, "smallest intent" [0.0..=0.5, unit::PERCENT, 0.01];
-        /// How much of the load of a foot that lifts off the other one takes over at once.
-        pub hands_over: f64 = 0.55, "hands the load over" [0.0..=1., unit::PERCENT, 0.05];
+        /// A throttle that is open by less than this is closed.
+        pub means: f64 = 0.05, "smallest throttle" [0.0..=0.5, unit::PERCENT, 0.01];
         /// How fast an ankle gives to the side before the boot slips along.
         pub ankle: f64 = 0.22, "give of an ankle" [0.0..=1., "m/s", 0.01];
-        /// They get up to push once the rear wheel, or the front one at a walk, is so deep.
-        pub sunk: f64 = 0.04, "pushes when sunk" [0.0..=0.3, unit::CENTIMETRE, 0.01];
-        /// Or once the wheel turns by so much faster than it goes.
-        pub spun: f64 = 0.4, "pushes when it spins" [0.05..=2., unit::PERCENT, 0.05];
+        /// They also get up to push once the rear wheel has spun so far for nothing.
+        pub spun: f64 = 8., "heaves after a spin of" [1.0..=100., "m", 1.];
+        /// They get up to push once a wheel sits in a hole that is so deep.
+        pub sunk: f64 = 0.06, "heaves from a hole of" [0.0..=0.3, unit::CENTIMETRE, 0.01];
         /// While it goes no faster than this.
-        pub spun_below: f64 = 0.65, "pushes a spinning one below" [0.0..=2., "m/s", 0.05];
-        /// Off the road the tread may slip by this much below half a metre a second.
-        pub slipped: f64 = 0.28, "pushes when it slips" [0.0..=2., "m/s", 0.02];
-        /// Whoever has this much of their weight on their feet goes on pushing.
-        pub goes_on: f64 = 0.45, "goes on pushing from" [0.0..=1., unit::PERCENT, 0.05];
-        /// Up to this speed.
-        pub on_below: f64 = 0.9, "goes on pushing below" [0.0..=3., "m/s", 0.05];
+        pub on_below: f64 = 0.9, "heaves below" [0.0..=3., "m/s", 0.05];
     }
 }
 params! {
     /// How they take a ledge or a rock.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Ledge {
-        /// Time between two looks at the ground ahead.
-        pub looks: f64 = 0.045, "looks every" [0.01..=0.5, "s", 0.005];
+        /// Distance between two places that they look at.
+        pub steps: f64 = 0.3, "looks every" [0.1..=1., unit::CENTIMETRE, 0.05];
         /// They stay in the saddle below this speed.
         pub from: f64 = 1.5, "rises from" [0.0..=5., "m/s", 0.1];
         /// How far ahead they look.
-        pub sees: f64 = 0.36, "looks ahead" [0.05..=2., "s", 0.02];
+        pub sees: f64 = 0.8, "looks ahead" [0.05..=3., "s", 0.05];
         /// The nearest and the farthest place they look at, m.
-        pub between: [f64; 2] = [0.8, 6.];
+        pub between: [f64; 2] = [1., 14.];
         /// How close to the wheel a rock counts.
-        pub near: f64 = 0.16, "rocks within" [0.0..=0.5, unit::CENTIMETRE, 0.01];
+        pub near: f64 = 0.1, "rocks within" [0.0..=0.5, unit::CENTIMETRE, 0.01];
         /// How high a rock is that counts.
-        pub rock: f64 = 0.047, "rises for a rock of" [0.01..=0.3, unit::CENTIMETRE, 0.005];
+        pub rock: f64 = 0.03, "rises for a rock of" [0.01..=0.3, unit::CENTIMETRE, 0.005];
         /// How uneven the ground is that counts.
-        pub bump: f64 = 0.065, "rises for a bump of" [0.01..=0.3, unit::CENTIMETRE, 0.005];
+        pub bump: f64 = 0.03, "rises for a bump of" [0.01..=0.3, unit::CENTIMETRE, 0.005];
         /// How long they stay up after the rear wheel has passed.
-        pub stays: f64 = 0.09, "stays up for" [0.0..=1., "s", 0.01];
+        pub stays: f64 = 0.25, "stays up for" [0.0..=2., "s", 0.05];
+        /// They are on their legs as well where the lower wheel comes down from so high.
+        pub drop: f64 = 0.08, "rises for a drop of" [0.0..=0.5, unit::CENTIMETRE, 0.01];
         /// How high they rise off the seat.
-        pub high: f64 = 0.145, "rises by" [0.0..=0.4, unit::CENTIMETRE, 0.005];
-        /// How much their knees give with the fork.
-        pub knees: f64 = 0.65, "gives with the fork" [0.0..=2., unit::PERCENT, 0.05];
-        /// The most travel of the fork that their knees follow.
-        pub follows: f64 = 0.09, "follows the fork for" [0.0..=0.3, unit::CENTIMETRE, 0.01];
-        /// How far forward they are over the ledge.
-        pub fore: f64 = 0.04, "forward" [0.0..=0.3, unit::CENTIMETRE, 0.01];
+        pub high: f64 = 0.26, "rises by" [0.0..=0.4, unit::CENTIMETRE, 0.01];
+        /// How far forward they are once the front wheel is over it.
+        pub fore: f64 = 0.1, "forward" [0.0..=0.3, unit::CENTIMETRE, 0.01];
         /// How far they move back before it.
-        pub aft: f64 = 0.12, "back before it" [0.0..=0.4, unit::CENTIMETRE, 0.01];
-        /// How long the way from back to front takes.
-        pub shifts: f64 = 0.2, "shifts within" [0.05..=1., "s", 0.01];
+        pub aft: f64 = 0.08, "back before it" [0.0..=0.4, unit::CENTIMETRE, 0.01];
+        /// A rear wheel climbs by itself at speed, and throws the tail up. They stay back until
+        /// it is over: not at all at the first of these speeds, and fully at the second, m/s.
+        pub climbs: [f64; 2] = [3., 7.];
+        /// How far back.
+        pub hangs: f64 = 0.2, "hangs back at speed" [0.0..=0.5, unit::CENTIMETRE, 0.01];
     }
 }
 params! {
@@ -244,21 +352,12 @@ params! {
     }
 }
 params! {
-    /// How hard a blow has to be to tear the hands off the bars.
+    /// When they come off, other than by a jerk that their hands cannot hold.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Thrown {
-        /// Time over which a blow adds up: a fork takes it in one stroke.
-        pub within: f64 = 0.09, "a blow lasts" [0.01..=0.5, "s", 0.01];
-        /// Speed along the ground that the frame may lose in it, or that a grip may be
-        /// torn away with.
-        pub stops: f64 = 3.6, "holds on to a stop of" [0.5..=20., unit::KMH, 0.1];
-        /// Speed down that a landing may take away.
-        pub lands: f64 = 5., "holds on to a landing of" [0.5..=20., "m/s", 0.1];
-        /// A landing counts only from this speed down.
-        pub falls: f64 = 4., "lands from" [0.0..=20., "m/s", 0.1];
         /// They let go of one that slides on its side faster than this.
         pub slides: f64 = 2.8, "lets go of a slide from" [0.0..=20., unit::KMH, 0.1];
         /// It is on its side beyond this lean.
-        pub lies: f64 = 0.85, "on its side from" [0.3..=1.5, unit::DEGREE, 0.05];
+        pub lies: f64 = 1.1, "on its side from" [0.3..=1.5, unit::DEGREE, 0.05];
     }
 }
