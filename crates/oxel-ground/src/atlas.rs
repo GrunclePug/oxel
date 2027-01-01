@@ -2802,11 +2802,7 @@ impl Atlas {
     }
     /// The same with the finer cells, where there are any and a picture has them.
     pub fn look(&self, p: Location) -> TerrainSample {
-        let finest = if self.shaped(p) {
-            None
-        } else {
-            self.finest(p, &|leaf| self.unfold(leaf).into())
-        };
+        let finest = if self.shaped(p) { None } else { self.finest(p) };
         let known = Look {
             originals: None,
             map: self,
@@ -2818,19 +2814,15 @@ impl Atlas {
             ..finest.unwrap_or_else(|| self.sample(p))
         }
     }
-    /// The same for someone who looks at many places and keeps what was unfolded.
-    /// None where no cell around is finer.
-    pub(crate) fn finest(
-        &self,
-        p: Location,
-        unfolded: &impl Fn(Key) -> Arc<[GroundCell]>,
-    ) -> Option<TerrainSample> {
+    /// The ground between four finer cells. None where no cell around is finer.
+    fn finest(&self, p: Location) -> Option<TerrainSample> {
         if self.leaves.is_empty() && self.reliefs.is_empty() {
             return None;
         }
+        #[derive(Clone, Copy)]
         enum Shape {
             Leaf(usize),
-            Record(Arc<[GroundCell]>),
+            Record,
             Coarse,
         }
         let pitch = self.split.pitch();
@@ -2839,37 +2831,35 @@ impl Atlas {
         let near = [k, add(k, 1, 0), add(k, 0, 1), add(k, 1, 1)];
         let shape = |leaf: Key| match self.leaf_ids.get(&leaf) {
             Some(&i) => Shape::Leaf(i),
-            None if self.reliefs.contains_key(&leaf) => Shape::Record(unfolded(leaf)),
+            None if self.reliefs.contains_key(&leaf) => Shape::Record,
             None => Shape::Coarse,
         };
         let leaf = near.map(|k| k.map(|v| v >> 4));
-        let first = shape(leaf[0]);
-        let rest = (leaf[0] != leaf[3]).then(|| [1, 2, 3].map(|i| shape(leaf[i])));
-        let shapes: [&Shape; 4] = std::array::from_fn(|i| {
-            rest.as_ref()
-                .filter(|_| i > 0)
-                .map_or(&first, |r| &r[i - 1])
-        });
+        let mut shapes = [shape(leaf[0]); 4];
+        if leaf[0] != leaf[3] {
+            (1..4).for_each(|i| shapes[i] = shape(leaf[i]));
+        }
         if shapes.iter().all(|s| matches!(s, Shape::Coarse)) {
             return None;
         }
+        let mut v = [GroundCell::default(); 4];
+        // Their shapes were put away.
+        self.unfold_four(near, shapes.map(|s| matches!(s, Shape::Record)), &mut v);
         let mut rise = [0.; 4];
-        let v: [GroundCell; 4] = std::array::from_fn(|i| {
-            let cell = (near[i][0] & 15) as usize + SIDE * (near[i][1] & 15) as usize;
+        for i in 0..4 {
             match shapes[i] {
-                Shape::Leaf(l) => self.leaf_cell(*l, cell),
-                // Its shape was put away.
-                Shape::Record(cells) => cells[cell],
+                Shape::Leaf(l) => v[i] = self.leaf_cell(l, local(near[i])),
+                Shape::Record => {}
                 Shape::Coarse => {
                     // Just beside a leaf the coarse surface goes on where it is.
                     let mut c = self.full(self.split.cell(near[i]));
                     rise[i] = self.height(self.split.centre(near[i])) - c.env.water.bed;
                     c.layer.bed += rise[i];
                     c.env.water.bed += rise[i];
-                    c
+                    v[i] = c;
                 }
             }
-        });
+        }
         let [x, _, z] =
             a.relative_to(
                 self.split

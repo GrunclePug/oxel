@@ -995,3 +995,4 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | oxel-ground | `the_ground_of_a_tile_is_worked_out_once` | Three askers, one computation, the same bits as cell by cell. Walls start anew, and old tiles make room. |
 | oxel-ground | `a_driver_finds_the_ground_ahead_worked_out` | A drive across 16 rows of tiles. From the ninth on, no tile that comes into reach still has to be worked out. |
 | oxel-lab | `nobody_looks_for_a_craft_that_makes_no_sound` | A parked car beside the pickup of the player at 30, 60 and 144 Hz. Only the craft of the player and those that turn, roll or slip get a sight line to the ears. |
+| oxel-ground | `a_look_at_an_old_track_splits_only_the_cells_around_it` | A look at one place beside tracks whose finer cells were put away splits one to four cells of 0.14 m, not the 64 of a leaf, with the same bits as the whole leaf. |
