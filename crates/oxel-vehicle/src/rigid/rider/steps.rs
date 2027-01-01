@@ -208,14 +208,14 @@ impl Vehicle {
             (ahead, land.spare > 0.)
         };
         let goals = [0, 1].map(|k| self.foothold(r, SIDES[k], ground));
-        // Where it tips to a boot that can hardly press any more, that one comes down anew
-        // beside the hip.
+        // Where it tips to a boot that can hardly press any more as they heave, that one comes
+        // down anew beside the hip.
         for (k, side) in SIDES.into_iter().enumerate() {
             let tired = steps.plants[k].is_some_and(|at| {
                 let land = self.land(side, at, 0., ground);
                 land.spare < 2.5 * oxel_systems::person::boot::LUG
             });
-            if tired && side * tips > r.tips {
+            if steps.heaves() && tired && side * tips > r.tips {
                 steps.lift(k, self.position);
             }
         }

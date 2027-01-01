@@ -163,8 +163,9 @@ params! {
         pub tall: f64 = 0.5, "stands up to" [0.1..=0.8, unit::CENTIMETRE, 0.01];
         /// How far ahead and back their arms let them go.
         pub reaches: f64 = 0.5, "reaches" [0.1..=0.8, unit::CENTIMETRE, 0.01];
-        /// The jerk at the end of that which their hands can still hold.
-        pub grips: f64 = 1.3, "holds on to a jerk of" [0.1..=10., "m/s", 0.1];
+        /// The jerk at the end of that which their hands can still hold. Shoulders and back give
+        /// way by 0.1 m, over which the strength of both arms stops them from this speed.
+        pub grips: f64 = 1.8, "holds on to a jerk of" [0.1..=10., "m/s", 0.1];
         /// How hard they can run up against the tank and stay on.
         pub tank: f64 = 3., "stays on behind the tank up to" [0.1..=10., "m/s", 0.1];
         /// Share of its load that they try to keep on either wheel as it pulls or brakes.
