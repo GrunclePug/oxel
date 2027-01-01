@@ -5,7 +5,7 @@ mod film;
 mod relief;
 mod wet;
 
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Column, Controls, Domain, Falling, Location, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Flame, Globe, Gpu, Look, Part, Picture, Renderer, Scene, Settings, Skin, Skylight,

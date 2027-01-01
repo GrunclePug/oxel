@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{Commit, Digest, digest};
-use oxel_net::{Drive, Pace, Request, Snapshot, loopback::Conditions};
+use crate::net::{Drive, Pace, Request, Snapshot, loopback::Conditions};
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},

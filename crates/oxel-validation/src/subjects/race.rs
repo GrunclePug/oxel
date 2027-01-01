@@ -12,7 +12,7 @@ use oxel_hydro::{
     Column as WaterColumn, Entry, Immersion, Sheet, SplashDomain, Spray, WATER_DENSITY,
     WaterDomain, WheelMemory, immerse, part_water,
 };
-use oxel_whitewater::{Block, Race, Spinner, leap::Thrown};
+use oxel_boat::whitewater::{Block, Race, Spinner, leap::Thrown};
 use std::{collections::HashMap, f64::consts::TAU};
 
 pub const RIGS: &[Rig] = &[

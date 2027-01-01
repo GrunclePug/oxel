@@ -3,7 +3,7 @@ use super::{Rows, all, crossings};
 use crate::{tick, ticks};
 use glam::DVec3;
 use oxel_ground::{Domain, Location};
-use oxel_validation_scenes::tarp::*;
+use crate::scenes::tarp::*;
 
 const SIDES: u32 = 4;
 /// Eyelets torn, most crossings at any look, how far the crates went, and at which part

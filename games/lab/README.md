@@ -157,8 +157,8 @@ Builds on `oxel-ground` (core solver), `oxel-ground-render` (wgpu renderer), `ox
 
 Third-party assets and licences:
 
-- Pickup 3D model and baked occlusion texture: [pickup credits](../../crates/oxel-vehicle-render/assets/ATTRIBUTION.md) (CC BY 4.0)
-- [Fleet models and credits](../../crates/oxel-vehicle-render/assets/fleet/ATTRIBUTION.md)
+- Pickup 3D model and baked occlusion texture: [pickup credits](../../crates/oxel-scene-render/assets/vehicle/ATTRIBUTION.md) (CC BY 4.0)
+- [Fleet models and credits](../../crates/oxel-scene-render/assets/vehicle/fleet/ATTRIBUTION.md)
 - [Animal calls](../../crates/oxel-audio/recordings/calls/NOTICES.md) (CC0 and CC BY 4.0)
 - Person, clothes and walk: [ATTRIBUTION.md](../../crates/oxel-walker/assets/ATTRIBUTION.md) (CC BY 4.0)
 - Embedded HUD fonts (`SurveySans`): [fonts/README.md](fonts/README.md) and [fonts/OFL.txt](fonts/OFL.txt) (SIL OFL 1.1)

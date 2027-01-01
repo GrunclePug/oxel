@@ -8,7 +8,7 @@ use oxel_input::{
     pad::{Button::South, Throttle::Triggers},
 };
 use oxel_machine_sound::{Tick, Traffic};
-use oxel_window::{Play, Screen};
+use oxel_input::window::{Play, Screen};
 use winit::{
     dpi::PhysicalSize, event::WindowEvent, event_loop::ActiveEventLoop, keyboard::KeyCode::*,
     window::Window,
@@ -18,7 +18,7 @@ pub fn play(drive: Drive) -> Result<()> {
     let attrs = Window::default_attributes()
         .with_title("Pass")
         .with_inner_size(PhysicalSize::new(SIZE[0], SIZE[1]));
-    oxel_window::play::<TICK_HZ, _>(attrs, |window| {
+    oxel_input::window::play::<TICK_HZ, _>(attrs, |window| {
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone())?;
         let gpu = Gpu::new(&instance, Some(&surface))?;

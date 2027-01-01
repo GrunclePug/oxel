@@ -1,7 +1,7 @@
 //! How long foam stays on still water, and the fine air below it.
 use crate::{Bench, scaled, tick, ticks};
 use oxel_ground::Location;
-use oxel_sea::foam::{Foam, broken, cover};
+use oxel_hydro::sea::foam::{Foam, broken, cover};
 use oxel_systems::Froth;
 use std::f64::consts::E;
 

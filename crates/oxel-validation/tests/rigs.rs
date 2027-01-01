@@ -20,7 +20,7 @@ fn main() {
         })
         .with_ignored_flag(rig.slow)
     });
-    for show in oxel_validation_scenes::SHOWS {
+    for show in oxel_validation::scenes::SHOWS {
         assert!(
             names.binary_search(&show.rig).is_ok(),
             "no rig measures {}",

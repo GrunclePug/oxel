@@ -3,7 +3,7 @@
 //! Every object can carry a [`Coat`]: a texture over its whole [`Surface`] that says
 //! how much of each material sits where, as weight and as thickness. Whatever the
 //! object is, only the [`Motion`] of its texels counts. Gravity, turning and shaking
-//! pull at what lies there, and [`oxel_matter::coating`] says what that does: it holds,
+//! pull at what lies there, and [`oxel_soil::matter::coating`] says what that does: it holds,
 //! creeps, runs down, gathers at an edge, dries, freezes, or leaves with the velocity
 //! of the place where it was. A wheel throws mud because it turns, not because it is a
 //! wheel, and nothing drips that is not wet.
@@ -52,7 +52,7 @@ pub use coat::{
 };
 pub use dip::{Bed, Dipped, PreparedDip, Under, dip, finish_dip, prepare_dip};
 pub use dust::{Puff, settle};
-pub use oxel_matter::coating::{Base, Habits, STUFFS, Stock, Stuff};
+pub use oxel_soil::matter::coating::{Base, Habits, STUFFS, Stock, Stuff};
 pub use splash::{Lump, pass, pass_hit, splash, splash_hit};
 pub use surface::{Finish, Group, Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near, way};
 pub use touch::{Patch, touch};

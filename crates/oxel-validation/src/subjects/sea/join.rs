@@ -1,10 +1,10 @@
 //! Where tiles lie over the far sea: what the edge sends back, what it lets
 //! through, and whether a player who moves changes the waves.
 use super::{Rows, basin};
-use oxel_sea::airy::{self, Wave};
-use oxel_sea::far::{Places, Spot, Window};
-use oxel_sea::rim::band;
-use oxel_sea::surf::Surf;
+use oxel_hydro::sea::airy::{self, Wave};
+use oxel_hydro::sea::far::{Places, Spot, Window};
+use oxel_hydro::sea::rim::band;
+use oxel_hydro::sea::surf::Surf;
 use std::f64::consts::TAU;
 
 /// Longest wave number times depth, and fewest cells per wave, that tiles

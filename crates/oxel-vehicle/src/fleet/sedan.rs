@@ -4,7 +4,7 @@
 //! and body envelopes. The converter uses the measured family in oxel-burn.
 use super::{boxes, from, hangs, mirrored};
 use crate::build::*;
-use oxel_burn::{
+use crate::burn::{
     gas::Gas,
     gears::{Coupling, Gears},
     piston::{Make, rpm},

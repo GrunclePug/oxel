@@ -1,5 +1,6 @@
 //! Planets of real size, a ship with real mass and engines, and the way between
 //! them without a break.
+pub mod terrain;
 mod air;
 mod auto;
 mod brake;

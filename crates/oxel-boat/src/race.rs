@@ -7,7 +7,7 @@ use crate::{
 };
 use glam::{DVec2, DVec3};
 use oxel_ground::{Ground, Guest, Location};
-use oxel_whitewater::{Bottom, Push, Screw, Section, Solid, Spinner, Stirred, Work, world::RHO};
+use crate::whitewater::{Bottom, Push, Screw, Section, Solid, Spinner, Stirred, Work, world::RHO};
 use std::{f64::consts::PI, sync::Arc};
 
 /// A boat that stirs the water.

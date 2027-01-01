@@ -3,7 +3,7 @@ use crate::{
     coat::{Coat, Motion},
     surface::chance,
 };
-use oxel_matter::coating::{ALL, STUFFS, Stock, parts};
+use oxel_soil::matter::coating::{ALL, STUFFS, Stock, parts};
 use oxel_systems::math::{
     Vec3, add, compose, cross, dot, increment, inverse, norm, rotate, scale, sub,
 };

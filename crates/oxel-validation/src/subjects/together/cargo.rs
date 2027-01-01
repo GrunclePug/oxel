@@ -5,7 +5,7 @@
 use crate::{Bench, tick, ticks};
 use oxel_ground::Domain;
 use oxel_systems::math::*;
-use oxel_validation_scenes::cargo::*;
+use crate::scenes::cargo::*;
 use rayon::prelude::*;
 
 /// From 12 m/s to rest with all brakes on.

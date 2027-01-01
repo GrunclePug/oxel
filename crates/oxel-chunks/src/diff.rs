@@ -13,6 +13,8 @@ pub enum Merge {
     Replace = 1,
     Maximum = 2,
     Minimum = 3,
+    /// Replace a complete ray brick, including its checked spatial bounds.
+    RayReplace = 4,
 }
 
 impl Merge {
@@ -22,6 +24,7 @@ impl Merge {
             1 => Ok(Self::Replace),
             2 => Ok(Self::Maximum),
             3 => Ok(Self::Minimum),
+            4 => Ok(Self::RayReplace),
             _ => Err(invalid()),
         }
     }
@@ -31,7 +34,7 @@ impl Merge {
     pub fn apply(self, old: i128, value: i128) -> Option<i128> {
         match self {
             Self::Add => old.checked_add(value),
-            Self::Replace => Some(value),
+            Self::Replace | Self::RayReplace => Some(value),
             Self::Maximum => Some(old.max(value)),
             Self::Minimum => Some(old.min(value)),
         }

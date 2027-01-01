@@ -1,11 +1,11 @@
 //! Generated planets against the real one: heights of the whole globe, three
 //! windows that are measured as real ones were, and the promises that a place
 //! is the same whoever asks and that its rivers arrive. The targets live in
-//! `crates/oxel-planet/data/expected.json`.
+//! `crates/oxel-space/data/terrain/expected.json`.
 //!
 //! The first run on a machine makes the globe, which takes some seconds.
 use crate::{Bench, Rig, Targets};
-use oxel_planet::{
+use oxel_space::terrain::{
     check,
     globe::index,
     land::GLOBE,
@@ -39,7 +39,7 @@ pub const RIGS: &[Rig] = &[
 ];
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-planet/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-space/data/terrain/expected.json")));
 static WORLD: LazyLock<World> = LazyLock::new(|| {
     World::new(Arc::new(
         store::Globe::open(7, GLOBE, &store::folder()).expect("a globe"),
@@ -250,7 +250,7 @@ fn starts(bench: &mut Bench) {
 mod tests {
     use super::*;
 
-    /// Targets in `crates/oxel-planet/data/expected.json` that no rig reads, and why.
+    /// Targets in `crates/oxel-space/data/terrain/expected.json` that no rig reads, and why.
     const LEFT_OUT: [&str; 2] = [
         // Times on a clock differ between machines and belong in a benchmark of their own.
         "cost/tile",

@@ -1,9 +1,9 @@
 //! Cloth against drape testers, wind tunnels and twisted sheets. The targets
-//! live in `crates/oxel-cloth/data/expected.json`, and `crates/oxel-cloth/data/SOURCES.md` says
+//! live in `crates/oxel-bodies/data/cloth/expected.json`, and `crates/oxel-bodies/data/cloth/SOURCES.md` says
 //! what was read of each source.
 use crate::{Bench, Rig, Targets, tick};
 use glam::{DVec3, Vec3A};
-use oxel_cloth::{Cloth, Solid, near::crossed, place::MOST};
+use oxel_bodies::cloth::{Cloth, Solid, near::crossed, place::MOST};
 use std::sync::LazyLock;
 
 mod fall;
@@ -15,7 +15,7 @@ mod wind;
 type Rows = Vec<(String, f64)>;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-cloth/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-bodies/data/cloth/expected.json")));
 
 /// Numbers that the model misses, by the reason.
 const GAPS: &[(&str, &[&str])] = &[

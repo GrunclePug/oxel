@@ -12,7 +12,7 @@ use oxel_ground::{
     Column, Controls as Pedals, Domain, Location,
     systems::params::{Order, Value},
 };
-use oxel_whitewater::{AROUND, PARTS, churn::ACROSS};
+use oxel_boat::whitewater::{AROUND, PARTS, churn::ACROSS};
 use std::time::Instant;
 
 const TICK: f64 = 1. / 60.;
@@ -132,7 +132,7 @@ fn main() {
                 .map
                 .live
                 .iter()
-                .flat_map(|&p| &b.height[oxel_whitewater::cells::first(p)..][..64])
+                .flat_map(|&p| &b.height[oxel_boat::whitewater::cells::first(p)..][..64])
                 .fold(0f32, |a, h| a.max(h.abs()));
             let away = |t: [i32; 2]| {
                 ((f64::from(t[0]) + 0.5) * b.width() - hub[0])
@@ -152,7 +152,7 @@ fn main() {
                 b.leak()
             );
             if t > num("dig", 1e9) {
-                use oxel_whitewater::cells::*;
+                use oxel_boat::whitewater::cells::*;
                 let by_speed = num("fast", 1.) > 0.;
                 let of = |c: usize| {
                     if by_speed {
@@ -219,8 +219,8 @@ fn main() {
     // Two builds that print the same have moved the same water.
     let mut mark = 0xcbf2_9ce4_8422_2325u64;
     for &p in &b.map.live {
-        let own = oxel_whitewater::cells::first(p)
-            ..oxel_whitewater::cells::first(p) + oxel_whitewater::cells::AREA;
+        let own = oxel_boat::whitewater::cells::first(p)
+            ..oxel_boat::whitewater::cells::first(p) + oxel_boat::whitewater::cells::AREA;
         let water =
             b.q.iter()
                 .flat_map(|q| &q[own.clone()])

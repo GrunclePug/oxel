@@ -1,6 +1,6 @@
 //! Dormancy is a physical state. These controls vary only the lifetime
 //! of an observer's cache, including overlap *before* the truck departs.
-use oxel_divide::{Divide, Scenario, open};
+use oxel_ground::divide::{Divide, Scenario, open};
 use oxel_ground::{Brush, CELL, Controls, Domain, Location, Material, Tool};
 
 const DT: f64 = 1. / 60.;

@@ -2,7 +2,7 @@
 //! component at the original wavelength, relative to the incoming
 //! height before sharing, including projection onto the drawing grid.
 use super::Bench;
-use oxel_sea::swell::{
+use oxel_hydro::sea::swell::{
     Swell,
     transfer::{Handoff, Sample},
 };
@@ -72,7 +72,7 @@ fn look(swell: &Swell, at: f64, k: f64) -> [f64; 2] {
 
 pub(super) fn drawn(bench: &mut Bench) {
     let omega = (G * K * (K * DEPTH).tanh()).sqrt();
-    let group = oxel_sea::airy::group(omega, K, DEPTH);
+    let group = oxel_hydro::sea::airy::group(omega, K, DEPTH);
     let steps = (100. / group * 15.).round() as usize;
     for level in 1..=3 {
         let mut swell = packet(level);

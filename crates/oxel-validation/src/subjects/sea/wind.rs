@@ -1,7 +1,7 @@
 //! Wind waves against the fetch and duration laws, and a shallow lake.
 use super::Rows;
-use oxel_sea::surf::G;
-use oxel_sea::wind;
+use oxel_hydro::sea::surf::G;
+use oxel_hydro::sea::wind;
 use rayon::prelude::*;
 pub fn wind() -> Rows {
     let mut out: Rows = [(10., 10.), (10., 100.), (20., 20.), (20., 200.), (7., 30.)]

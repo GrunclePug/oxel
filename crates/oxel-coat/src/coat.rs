@@ -7,7 +7,7 @@ use crate::{
     dust::Dose,
     surface::{Front, Stream, Surface, TEXELS, chance, chances, way},
 };
-use oxel_matter::coating::{
+use oxel_soil::matter::coating::{
     ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, dries, drips, runs, warms,
 };
 use oxel_systems::STANDARD_GRAVITY;

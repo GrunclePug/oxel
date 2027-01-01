@@ -1,8 +1,8 @@
 //! The far sea against theory and tanks.
 use super::Rows;
-use oxel_sea::airy::{self, Wave};
-use oxel_sea::far::Window;
-use oxel_sea::surf::G;
+use oxel_hydro::sea::airy::{self, Wave};
+use oxel_hydro::sea::far::Window;
+use oxel_hydro::sea::surf::G;
 use std::f64::consts::TAU;
 
 fn one(period: f64, way: f64) -> Wave {

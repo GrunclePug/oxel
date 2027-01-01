@@ -111,7 +111,7 @@ cargo test --profile play -p oxel-ground --lib distant_on_the_map -- --ignored -
 
 ## Models
 
-The matching [vehicle models](../oxel-vehicle-render/assets/fleet/ATTRIBUTION.md) and their moving parts live in [`oxel-vehicle-render`](../oxel-vehicle-render).
+The matching [vehicle models](../oxel-scene-render/assets/vehicle/fleet/ATTRIBUTION.md) and their moving parts live in [`oxel-vehicle-render`](../oxel-scene-render).
 
 ## Dependencies, data, and limits
 

@@ -1,7 +1,7 @@
 //! A tick of sound and instrument inputs. No audio clock or device lives here.
 use super::Vehicle;
 use crate::build::MOST_WHEELS;
-use oxel_burn::piston::Made;
+use crate::burn::piston::Made;
 
 /// Signed speeds in m/s in the strongest contact's frame. Zero in the air.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]

@@ -119,7 +119,7 @@ MIT. See [LICENSE](LICENSE). Parts of `oxel-nav` are adapted from Recast and Det
 
 The [demo character](games/demo/assets/body/SOURCES-woman.txt), [materials](games/demo/assets/material/SOURCES.txt), [terrain textures](games/demo/assets/material/SOURCES-terrain.txt) and [scanned samples](tools/look/materials/scanned/SOURCES.txt) use CC0 source assets.
 
-The simulation crates include measured data and models under their own licenses, named beside the files. The [pickup](crates/oxel-vehicle-render/assets/ATTRIBUTION.md) and the [person](crates/oxel-walker/assets/ATTRIBUTION.md) are CC BY 4.0, so a game that shows them must credit their authors.
+The simulation crates include measured data and models under their own licenses, named beside the files. The [pickup](crates/oxel-scene-render/assets/vehicle/ATTRIBUTION.md) and the [person](crates/oxel-walker/assets/ATTRIBUTION.md) are CC BY 4.0, so a game that shows them must credit their authors.
 
 ## Authors
 

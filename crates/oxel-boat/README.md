@@ -19,7 +19,7 @@ For a standalone vessel or a tow, set `Body::gravity` in m/s² on the vessel or 
 - `Boat` (`Boat::landing_craft`, `Boat::pose`, `Boat::gauges`, `Boat::controls`) — a 9.6 m twin-outboard landing craft implementing `oxel_ground::Guest`.
 - `tuning::Tuning` — all that can be turned while it runs: total power, number and speeds of the engines, propeller, mount, hull, helm and steps. Send `Order::Set("engine/total power".into(), Value::Number(1e6))` of `oxel_ground::systems::params` to a `Boat`. More power makes the engines larger, up to 450 kW each, and then hangs more of them on the transom, up to six, with ballast in the bow against their weight (`hull/ballast against the engines`). The helm turns the wheel back when the boat leans too far in a turn (`helm/eases the wheel from a lean of`). Propellers grow with the power unless `propeller/grows with the power` is off. `Boat::fit` changes when `look::shapes_of` gives other shapes.
 - `Controls` — helm inputs (`throttle`, `wheel`, `tilt` in `-1..=1`).
-- `race::Racing` — wraps `Boat` with `oxel_whitewater::Stirred` for 3D propeller wash.
+- `race::Racing` — wraps `Boat` with `oxel_boat::whitewater::Stirred` for 3D propeller wash.
 - `vessel::Vessel` and `designs::{first, warrior, predator, tanker}` — standalone vessels stepped against any `body::Water`.
 - `prop::Propeller` and `tow::Tank` — standalone propeller and towing-tank harnesses.
 - `look::{shapes, parts}` — procedural meshes and transforms from a `Pose`.

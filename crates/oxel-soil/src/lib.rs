@@ -2,6 +2,7 @@
 //! [`Layer`] is a column of it. Grains and momentum are kept to the last digit when
 //! it flows, sinks or flies, whatever the cells are.
 
+pub mod matter;
 mod bank;
 mod codec;
 mod contact;

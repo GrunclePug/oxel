@@ -5,7 +5,7 @@
 use crate::{Bench, tick, ticks};
 use glam::DVec3 as V;
 use oxel_ground::{CELL, Domain, Location, Wind};
-use oxel_validation_scenes::sail::*;
+use crate::scenes::sail::*;
 
 /// N s along the wind in all water.
 fn current(world: &Domain) -> f64 {

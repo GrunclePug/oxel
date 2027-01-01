@@ -11,7 +11,7 @@
 //! With a pace of 1, 60 or 1000 the weather of a January in the Rocky Mountains passes
 //! over the drive, at so many seconds of the planet in one of the game.
 //! Keep a memory cap on it, as for `drive_bench`.
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::sky::{Site, passing};
 use oxel_ground::{Controls, Location, Mesh, TyreKind, Wind};
 use std::{f64::consts::TAU, time::Instant};

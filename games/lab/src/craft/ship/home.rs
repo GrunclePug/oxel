@@ -4,7 +4,7 @@ use crate::maps::{self, lake::Lake};
 use glam::{DQuat, DVec3};
 use oxel_ground::{CELL, Geology, Location, systems::Time};
 use oxel_ground_render::{Look, Skin};
-use oxel_planet::{
+use oxel_space::terrain::{
     cover,
     land::Land,
     places::{Place, SHAPE, kept, planet_beside},
@@ -187,7 +187,7 @@ impl Around {
 
 /// Finer land than this takes the planet too long to make for a picture, m. It is one
 /// whole level of the planet, so that nobody makes two and mixes them.
-const FINE: f64 = oxel_planet::sphere::pitch(oxel_planet::fine::LAST);
+const FINE: f64 = oxel_space::terrain::sphere::pitch(oxel_space::terrain::fine::LAST);
 
 /// Share of the light that a planet without any land sends back, grey.
 const BARE: [f32; 3] = [0.3; 3];

@@ -6,7 +6,7 @@ use crate::{
     wheel::{self, Wheel},
 };
 use oxel_ground::{Brush, Column, Domain, Location, Material, Tool, TyreKind};
-use oxel_matter::coating::pull_off_soil_pa;
+use oxel_soil::matter::coating::pull_off_soil_pa;
 use oxel_soil::{Layer, Load, Profile, plough::Grip};
 
 pub const RIGS: &[Rig] = &[

@@ -5,7 +5,7 @@
 use super::TARGETS;
 use crate::{Bench, tick, ticks};
 use oxel_ground::{Domain, Location};
-use oxel_validation_scenes::beach::*;
+use crate::scenes::beach::*;
 
 pub fn waves(bench: &mut Bench) {
     let run = |world: &mut Domain, periods: f64, see: &mut dyn FnMut(&Domain)| {

@@ -537,7 +537,7 @@ for this mesh, including the thickness of its padding and buckles.
   both copies of the same edge across different weaves as the hip bends.
 - `dirt_follows_the_bending_cloth_at_picture_rates` compares deformed coat
   anchors with the underlying vertices during a run and crouch.
-  [`mud_reprojects_with_the_cloth_at_picture_rates`](../crates/oxel-coat-render/tests/motion.rs)
+  [`mud_reprojects_with_the_cloth_at_picture_rates`](../crates/oxel-scene-render/tests/coat/motion.rs)
   measures the motion vectors of a muddy patch between two moving joints
   on the GPU, including a camera cut, a second layer picking up mud and a
   pose held for a second picture. Both tests cover 30, 60 and 144 Hz.

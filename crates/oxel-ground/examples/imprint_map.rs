@@ -1,7 +1,7 @@
 //! Drive a short route with a turn and write the fine prints as grey-scale
 //! images: heights (mid-grey is the smooth surface) and marks.
 //! `cargo run --release -p oxel-ground --example imprint_map [out_dir] [scenario]`
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Controls, IMPRINT_TEXELS, Texel, TyreKind};
 
 const EDGE: usize = 16 * IMPRINT_TEXELS;

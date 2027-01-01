@@ -269,7 +269,7 @@ fn far_waves(bench: &mut Bench) {
     for (waves, law) in [(true, "own speeds"), (false, "one speed")] {
         for level in 1..4_u8 {
             let width = CELL * f64::from(1 << level);
-            let carries = oxel_sea::swell::transfer::shortest(usize::from(level));
+            let carries = oxel_hydro::sea::swell::transfer::shortest(usize::from(level));
             // Two cells are the least that hold a wave at all.
             for length in [2., 3., 4., 6.]
                 .into_iter()

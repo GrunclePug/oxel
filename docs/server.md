@@ -13,7 +13,7 @@ in process, borrowing snapshots directly. Networking off costs no sockets,
 buffers or extra passes. Resolve settings game, world, then scene.
 
 `oxel-server` runs without a window. Games supply rules. `oxel-net` owns
-[the messages](../crates/oxel-net/src/lib.rs) and transport. Datagrams carry
+[the messages](../crates/oxel-server/src/net.rs) and transport. Datagrams carry
 replaceable motion, at most 1,200 B or the negotiated limit. Keep reliable
 action, checkpoint and bulk streams independent. Announce each origin
 change reliably. Extend the velocity field before exceeding ±327.67 m/s.
@@ -185,7 +185,7 @@ fetches to authorised subtrees. Reject arbitrary addresses, paths, saves,
 poses and tuning. Limit dirty space per player and world, reserve checkpoint
 space, rate-limit logs and disconnect repeat offenders.
 
-**Transport.** The [local transport](../crates/oxel-net/src/transport.rs)
+**Transport.** The [local transport](../crates/oxel-server/src/net/transport.rs)
 uses Quinn. The proof pins a fresh certificate and checks a test ticket
 before handing out a seat. A production issuer supplies expiry, audience
 and identity. Only loopback addresses are enabled in the rig. Quinn offers

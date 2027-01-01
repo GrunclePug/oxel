@@ -3,7 +3,7 @@
 //! mobility across the rough Divide start map.
 mod sedan;
 use crate::{Bench, Rig, pace::tick};
-use oxel_divide::{Divide, Scenario};
+use oxel_ground::divide::{Divide, Scenario};
 use oxel_ground::{Controls as GroundControls, Domain, Guest, Location};
 use oxel_systems::{
     ground::{Ground, Surface},

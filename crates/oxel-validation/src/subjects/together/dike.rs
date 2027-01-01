@@ -4,7 +4,7 @@
 //! markers in Water 15 (2023) 3094, fig. 5, case C1, top right.
 use crate::{Bench, tick, ticks};
 use oxel_ground::{Brush, CELL, Column, Domain, Inventory, Location, Tool};
-use oxel_validation_scenes::scene::Stand;
+use crate::scenes::scene::Stand;
 
 const HEIGHT: f64 = 0.80;
 const SAND_MM: f64 = 0.86;

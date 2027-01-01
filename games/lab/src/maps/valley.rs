@@ -6,7 +6,7 @@ use super::{
     road::{Paint, Spot},
     things::{Strewn, Thing, kinds, strewn},
 };
-use oxel_divide::{Divide, Lie, Scenario, season};
+use oxel_ground::divide::{Divide, Lie, Scenario, season};
 use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, GroundKind, Location};
 use oxel_ground_render::Mark;
 use oxel_plants::woods::{Plan, between_cells};

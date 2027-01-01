@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use oxel_ground::Location;
-use oxel_net::{Drive, Request, loopback::Conditions};
+use crate::net::{Drive, Request, loopback::Conditions};
 use road::Track;
 use std::{collections::VecDeque, io::Write, num::NonZeroU32, path::Path, time::Instant};
 

@@ -1,6 +1,6 @@
 //! Run with --features work --test pickup_work -- --nocapture. This
 //! binary owns its counters, including the worker threads of the domain.
-use oxel_divide::{Divide, Scenario};
+use oxel_ground::divide::{Divide, Scenario};
 use oxel_ground::{Controls, Domain, Material, TestBed};
 use oxel_vehicle::work::*;
 

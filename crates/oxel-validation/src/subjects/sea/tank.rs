@@ -1,7 +1,7 @@
 //! Long narrow tanks: one row of cells.
 use super::Rows;
-use oxel_sea::airy::{self, Cnoidal, Wave};
-use oxel_sea::surf::{G, Surf};
+use oxel_hydro::sea::airy::{self, Cnoidal, Wave};
+use oxel_hydro::sea::surf::{G, Surf};
 use std::f64::consts::TAU;
 
 /// A tank whose first `band` metres are led by a given wave.
@@ -290,7 +290,7 @@ pub fn plain() -> Rows {
 /// The gauges over the bar, from a table: error over wave height, with one
 /// shift of time for all.
 pub fn bar(cell: f64) -> Rows {
-    let table = include_str!("../../../../oxel-sea/data/bar.csv");
+    let table = include_str!("../../../../oxel-hydro/data/sea/bar.csv");
     let rows: Vec<Vec<f64>> = table
         .lines()
         .filter(|l| !l.starts_with(['#', 't']))

@@ -3,7 +3,7 @@
 use crate::{Bench, Rig, tick, ticks};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_ground::{Column, Domain, Location, Material};
-use oxel_validation_scenes::prints::*;
+use crate::scenes::prints::*;
 use oxel_walker::{Intent, Person, Sole};
 
 pub const RIGS: &[Rig] = &[

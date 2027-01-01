@@ -3,7 +3,7 @@
 //! of that within 20 s.
 use crate::{Bench, tick, ticks};
 use oxel_ground::{CELL, Domain, Location};
-use oxel_validation_scenes::dam::*;
+use crate::scenes::dam::*;
 
 /// Of a pool behind it, m from the dam.
 const POOL: f64 = -5.;

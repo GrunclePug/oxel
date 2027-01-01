@@ -1,5 +1,7 @@
 //! Device-independent tick input and replay. Only windowed clients enable
 //! physical key routing or start the gamepad thread.
+#[cfg(feature = "window")]
+pub mod window;
 use serde::Serialize;
 
 #[cfg(feature = "window")]

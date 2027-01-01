@@ -1,8 +1,8 @@
 //! What crosses from one owner to another, and what a body reads.
 use super::Rows;
 use super::basin;
-use oxel_sea::airy;
-use oxel_sea::surf::{G, Surf};
+use oxel_hydro::sea::airy;
+use oxel_hydro::sea::surf::{G, Surf};
 use rustfft::{FftPlanner, num_complex::Complex64 as C};
 use std::f64::consts::TAU;
 

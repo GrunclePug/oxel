@@ -644,7 +644,7 @@ fn divide_fresh_and_used_above_60_kmh() -> io::Result<()> {
     let dt = 1. / 60.;
     let ticks = 1200usize; // 20 s simulated time
     for label in ["fresh", "used"] {
-        let mut world = oxel_divide::open(oxel_divide::Scenario::ProvingGround, 42);
+        let mut world = oxel_ground::divide::open(oxel_ground::divide::Scenario::ProvingGround, 42);
         open(&mut world, &path)?;
         let before = world.loading();
         let start = world.pose().position;

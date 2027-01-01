@@ -5,7 +5,7 @@ use crate::strip::{self, COUNT, Strip, bed};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::WorldStore;
 use oxel_ground::Domain;
-use oxel_net::{Drive, Publication, Snapshot, loopback::Datagram};
+use crate::net::{Drive, Publication, Snapshot, loopback::Datagram};
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -63,7 +63,7 @@ impl Viewer {
         }
         while let Some(packet) = wire.places.receive(now) {
             let Some(header) = self.pending else {
-                if let Some(lag) = oxel_net::SaveLag::parse(packet.bytes()) {
+                if let Some(lag) = crate::net::SaveLag::parse(packet.bytes()) {
                     self.save_lag = lag.0;
                     continue;
                 }

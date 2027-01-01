@@ -1,6 +1,6 @@
 //! Inventory, bed-isolation, paving, momentum and galactic-address regressions
 //! for external terrain edits (`Domain::release_column` and `Domain::brush`).
-use oxel_divide::{Divide, Scenario, open};
+use oxel_ground::divide::{Divide, Scenario, open};
 use oxel_ground::{Brush, CELL, Column, Controls, Domain, Location, Material, TerrainSample, Tool};
 use std::f64::consts::PI;
 

@@ -4,7 +4,7 @@ use crate::{
     surface::{GROUP, Surface, TEXELS, chance},
     touch::{joined, keeps, later, velocity},
 };
-use oxel_matter::coating::{ALL, Base, POWDER, STUFFS, Stock, Stuff, film};
+use oxel_soil::matter::coating::{ALL, Base, POWDER, STUFFS, Stock, Stuff, film};
 use oxel_systems::math::{Vec3, add, cross, dot, norm, rotate, scale, sub};
 use rayon::prelude::*;
 
@@ -377,7 +377,7 @@ pub fn finish_dip(
     let mut crossings = std::mem::take(&mut floor.crossings);
     let mut extra_nearby = std::mem::take(&mut floor.extra_nearby);
     let mut extra_crossings = std::mem::take(&mut floor.extra_crossings);
-    let mut state_cache: Option<(Stock, f32, oxel_matter::coating::State, f32)> = None;
+    let mut state_cache: Option<(Stock, f32, oxel_soil::matter::coating::State, f32)> = None;
     for look in 0..prep.looks {
         let now = later(motion, span * (look as f64 + 0.5));
         let rot = basis(now.turn);
@@ -1018,7 +1018,7 @@ struct Hand<'a> {
     took: &'a mut [u64; STUFFS],
     gave: &'a mut [u64; STUFFS],
     touched: &'a mut usize,
-    state_cache: &'a mut Option<(Stock, f32, oxel_matter::coating::State, f32)>,
+    state_cache: &'a mut Option<(Stock, f32, oxel_soil::matter::coating::State, f32)>,
 }
 impl Hand<'_> {
     /// A group can be carrying less dust than would show on one texel.
@@ -1152,7 +1152,7 @@ impl Hand<'_> {
         // Steps that each texel wants, and gives where it is below zero.
         let mut wants = [[0i64; STUFFS]; 16];
         let mut due = [[0u64; STUFFS]; 2];
-        let mut spot_cache: Option<(Stock, Base, oxel_matter::coating::State)> = None;
+        let mut spot_cache: Option<(Stock, Base, oxel_soil::matter::coating::State)> = None;
         for (want, i) in wants.iter_mut().zip(texels) {
             if which >> i & 1 == 0 {
                 continue;

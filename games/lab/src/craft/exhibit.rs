@@ -3,7 +3,7 @@
 use super::{Camera, Card, Craft, Helm, Shown, bumps::Moves};
 use oxel_ground::{Domain, Location};
 use oxel_ground_render::Part;
-use oxel_validation_scenes::scene::{Play, Seen};
+use oxel_validation::scenes::scene::{Play, Seen};
 use std::sync::Arc;
 
 pub static CARD: Card = Card {

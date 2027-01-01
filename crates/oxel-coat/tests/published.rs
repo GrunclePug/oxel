@@ -1,6 +1,6 @@
 //! Coats against published experiments and exact solutions.
 use oxel_coat::{shapes::Mesh, *};
-use oxel_matter::coating::Stock;
+use oxel_soil::matter::coating::Stock;
 use oxel_systems::math::{X, turn};
 use std::{f64::consts::FRAC_PI_2, sync::Arc};
 

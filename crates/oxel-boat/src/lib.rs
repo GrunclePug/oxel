@@ -2,6 +2,7 @@
 //!
 //! [`Boat`] is what a game steers: a [`Guest`](oxel_ground::Guest) of a
 //! [`Domain`](oxel_ground::Domain). The laws below it know no world and run alone.
+pub mod whitewater;
 pub mod body;
 mod checkpoint;
 mod contact;

@@ -1,8 +1,8 @@
 //! Which waves throw a lip, and what it does.
 use super::{Rows, tank::Tank};
-use oxel_sea::airy::Cnoidal;
-use oxel_sea::lip::Lips;
-use oxel_sea::surf::Surf;
+use oxel_hydro::sea::airy::Cnoidal;
+use oxel_hydro::sea::lip::Lips;
+use oxel_hydro::sea::surf::Surf;
 use std::f64::consts::TAU;
 
 /// The two waves of Ting and Kirby with lips; `see` may look on.
@@ -49,7 +49,7 @@ pub fn lips() -> Rows {
             .iter()
             .filter(|t| t.time > 6. * period && t.time < 13.5 * period)
             .collect();
-        let mean = |f: &dyn Fn(&oxel_sea::lip::Told) -> f64| {
+        let mean = |f: &dyn Fn(&oxel_hydro::sea::lip::Told) -> f64| {
             told.iter().map(|t| f(t)).sum::<f64>() / told.len() as f64
         };
         out.push((

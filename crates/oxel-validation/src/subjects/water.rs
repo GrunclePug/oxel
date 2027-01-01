@@ -198,7 +198,7 @@ fn dam_break_front(bench: &mut Bench) {
 /// Surface behind the front at seven or eight moments, against photographs. Where the
 /// real wave curls over, its upper side counts.
 fn dam_break_profile(bench: &mut Bench) {
-    let rows = oxel_validation_scenes::table(oxel_validation_scenes::IN_A_FLUME);
+    let rows = crate::scenes::table(crate::scenes::IN_A_FLUME);
     for (still, last) in [(0.018, 0.531), (0.038, 0.593)] {
         let mut world = dam(still / 0.15);
         let (mut time, mut square, mut count) = (0., 0., 0.);
@@ -335,7 +335,7 @@ fn dam_break_box(bench: &mut Bench) {
     // between the box and the far wall, and the last in the reservoir.
     let gauges = [0.504, 1., 1.496, -0.646];
     let see = |tank: &Domain| gauges.map(|z| tank.sample(Location::new(0.5 * CELL, 0., z)).liquid);
-    let rows = oxel_validation_scenes::table(oxel_validation_scenes::ON_A_BOX);
+    let rows = crate::scenes::table(crate::scenes::ON_A_BOX);
     let mut ours = vec![see(&tank)];
     let mut wet = [f64::NAN; 4];
     for i in 1..=ticks(7.) {
@@ -424,7 +424,7 @@ fn dam_break_sill(bench: &mut Bench) {
         [bed, level]
     });
     let rows =
-        oxel_validation_scenes::table(include_str!("../../data/water/soares-frazao-2007.csv"));
+        crate::scenes::table(include_str!("../../data/water/soares-frazao-2007.csv"));
     let gauges = [4., 10., 13., 20.];
     let mut ours = vec![];
     for _ in 0..ticks(40.) {

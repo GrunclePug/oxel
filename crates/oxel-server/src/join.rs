@@ -4,8 +4,8 @@
 use crate::host::Wire;
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{Commit, Digest, Object, WorldStore};
-use oxel_net::loopback::{Conditions, Datagram, Link, MAX};
-use oxel_net::{Fetch, Publication};
+use crate::net::loopback::{Conditions, Datagram, Link, MAX};
+use crate::net::{Fetch, Publication};
 use std::collections::{BTreeMap, BTreeSet};
 
 const HOP_MS: u32 = 50;

@@ -11,7 +11,7 @@ use oxel_ground::{
     CELL, LONGEST_TICK, Location,
     systems::{Ladder, Time},
 };
-use oxel_net::Pace;
+use crate::net::Pace;
 use peers::{Frame, Peer};
 use std::{collections::BTreeMap, sync::Arc, thread, time::Duration};
 const N: usize = 8;

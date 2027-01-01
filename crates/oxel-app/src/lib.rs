@@ -30,9 +30,9 @@ pub use oxel_ui::{UiDrawList, menu, ui};
 
 pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Resolution};
-pub use oxel_window::{Due, MAX_TICKS_PER_FRAME};
+pub use oxel_input::window::{Due, MAX_TICKS_PER_FRAME};
 /// The fixed tick rate of the simulation.
-pub type Clock = oxel_window::Clock<{ oxel_core::TICK_HZ }>;
+pub type Clock = oxel_input::window::Clock<{ oxel_core::TICK_HZ }>;
 pub use menu::{
     DeltaKind, IconGridLayout, IconLayer, IconSlotView, ItemTooltip, ProgressRow, TabItem,
     TooltipDelta, TooltipSocket, UiTheme, WindowConfig, WindowFrame,

@@ -1,7 +1,7 @@
 //! A picture of a calm world takes no memory: what it needs, it has had since
 //! the first ones. The only test in this file, because it counts for the whole
 //! process.
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Controls, Domain, Location, Mesh};
 use std::{
     alloc::{GlobalAlloc, Layout, System},

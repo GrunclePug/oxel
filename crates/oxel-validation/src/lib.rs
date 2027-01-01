@@ -9,13 +9,14 @@
 //! name and prints the scoreboard. `cargo nextest run` runs each rig as a test.
 //! With `--steps` it runs them at several lengths of a tick and prints how far each
 //! reading moves, and with `--step 1/144` at that one.
+pub mod scenes;
 use std::{ops::RangeInclusive, time::Instant};
 
 pub mod flume;
 pub mod steps;
 pub mod subjects;
 pub mod targets;
-pub use oxel_validation_scenes::{hand, pace, plate, scaled, scene, soil_bin, tick, ticks, wheel};
+pub use crate::scenes::{hand, pace, plate, scaled, scene, soil_bin, tick, ticks, wheel};
 pub use targets::Targets;
 
 /// One experiment.

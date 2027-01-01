@@ -8,13 +8,19 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+work = []
+
 [dependencies]
 serde.workspace = true
-oxel-burn.workspace = true
 oxel-systems.workspace = true
 
 [dev-dependencies]
 oxel-soil.workspace = true
+
+[[test]]
+name = "burn_flight"
+path = "tests/burn/flight.rs"
 
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.
@@ -27,7 +33,3 @@ allow_attributes_without_reason = "deny"
 disallowed_methods = "allow"
 disallowed_types = "allow"
 unwrap_used = "warn"
-
-[features]
-# Operation counters for the isolated pickup_work rig.
-work = []

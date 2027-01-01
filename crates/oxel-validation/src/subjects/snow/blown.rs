@@ -1,7 +1,7 @@
 //! Wind over snow.
 use super::known;
 use crate::Bench;
-use oxel_drift::law::{Grain, Snow, Surface};
+use oxel_ground::drift::law::{Grain, Snow, Surface};
 use oxel_systems::GRAVITY;
 
 /// Density of dry air in kg/m³ at a temperature, near sea level.

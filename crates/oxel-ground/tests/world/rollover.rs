@@ -1,4 +1,4 @@
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Controls, Location, TyreKind};
 
 /// Full throttle up to this speed in m/s, or for three seconds. Then nobody drives

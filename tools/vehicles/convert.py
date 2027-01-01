@@ -7,7 +7,7 @@
     uv run tools/vehicles/convert.py [--from FOLDER] [NAME ...]
 
 It fetches each source once into the folder, cuts it into the parts that move, and
-writes `crates/oxel-vehicle-render/assets/fleet/<name>.glb`: one node for each part, with its joint as
+writes `crates/oxel-scene-render/assets/vehicle/fleet/<name>.glb`: one node for each part, with its joint as
 the origin and without a turn of its own. What a part hangs on and points at stands in the
 `extras` of its node, so that the game has nothing to guess:
 
@@ -842,7 +842,7 @@ def main():
                 source.write_bytes(answer.read())
         parts = build(Source(source, middle))
         shaded(parts)
-        write(ROOT / f"crates/oxel-vehicle-render/assets/fleet/{name}.glb", title, parts)
+        write(ROOT / f"crates/oxel-scene-render/assets/vehicle/fleet/{name}.glb", title, parts)
 
 
 if __name__ == "__main__":

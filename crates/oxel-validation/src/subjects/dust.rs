@@ -2,7 +2,7 @@
 //! takes. What a wheel raises is a law of the road and the speed, so those rigs
 //! ask the law, as do those of sand in wind. The others let go of a cloud.
 use crate::{Bench, Rig, tick, ticks};
-use oxel_drift::law::Surface;
+use oxel_ground::drift::law::Surface;
 use oxel_ground::{Column, Domain, Geology, Location, ROAD_DUST, Wind, road_dust};
 use oxel_systems::GRAVITY;
 use std::f64::consts::PI;

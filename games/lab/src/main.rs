@@ -25,7 +25,7 @@ mod stage;
 mod stamp;
 mod stats;
 mod trace;
-use oxel_vehicle_render::truck;
+use oxel_scene_render::vehicle::truck;
 mod tuning;
 mod weather;
 
@@ -45,7 +45,7 @@ fn main() -> anyhow::Result<()> {
     if opts.credits {
         let own = [
             truck::pickup::CREDIT,
-            oxel_vehicle_render::CREDIT,
+            oxel_scene_render::vehicle::CREDIT,
             oxel_walker::draw::CREDIT,
             oxel_audio::weather::CREDIT,
             oxel_audio::live::calls::CREDIT,
@@ -74,13 +74,13 @@ fn main() -> anyhow::Result<()> {
             #[cfg(target_os = "linux")]
             {
                 memory::check()?;
-                oxel_capture::finish_headless()?;
+                oxel_camera::capture::finish_headless()?;
             }
             Ok(())
         }
     })?;
     if offscreen {
-        oxel_capture::finish_headless()?;
+        oxel_camera::capture::finish_headless()?;
     }
     Ok(())
 }

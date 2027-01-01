@@ -1237,7 +1237,7 @@ pub struct Renderer {
     debug: RenderPipeline,
     screen: Screen,
     prev_camera: Option<PrevCamera>,
-    temporal: oxel_upscale::Temporal,
+    temporal: oxel_path::upscale::Temporal,
     #[cfg(feature = "dlss")]
     reconstruction: dlss::Reconstruction,
     phase: u32,
@@ -1549,7 +1549,7 @@ impl Renderer {
                         });
                     let under =
                         crowd_floor::UnderPipelines::new(device, &layouts.cascade, &layouts.ground);
-                    let temporal = oxel_upscale::Temporal::with_builder(
+                    let temporal = oxel_path::upscale::Temporal::with_builder(
                         device,
                         |d, label, source| shader(d, label, &[source]),
                         Gpu::compute_pipeline,
@@ -2085,7 +2085,7 @@ impl Renderer {
         if settings.cut || self.screen.size != lens.size {
             self.phase = 0;
         }
-        settings.jitter = oxel_upscale::jitter(self.phase);
+        settings.jitter = oxel_path::upscale::jitter(self.phase);
         #[cfg(feature = "dlss")]
         if let Some(camera) = camera {
             settings.jitter = camera.jitter(self.phase);
@@ -3758,7 +3758,7 @@ impl Renderer {
             &wet.expect("a submerged lens has a print").sunk
         };
         let whole = if reconstruct {
-            use oxel_upscale::{Guides, Input, Mask, Resolve};
+            use oxel_path::upscale::{Guides, Input, Mask, Resolve};
             let gbuf = screen.gbuffer.as_ref().expect("temporal motion targets");
             #[cfg(feature = "dlss")]
             let rr = self.reconstruction.render(

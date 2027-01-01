@@ -71,7 +71,7 @@ layers of influence share the rotation of the shin and thigh. Shortening
 pushes folds out behind the knee. The crests are laid out once on the
 cloth. The shader needs no extra vertex attributes or passes.
 
-These are pose-dependent folds. The [sheet solver](../oxel-cloth/README.md)
+These are pose-dependent folds. The [sheet solver](../oxel-bodies/docs/cloth.md)
 models loose accessories and a jacket hem, and has no fitted trouser
 pattern. Keeping the existing garment mesh also keeps the closest,
 middle and far views, the garment’s collision surface and its mud maps

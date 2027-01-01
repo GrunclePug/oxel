@@ -1,8 +1,8 @@
 //! Rocket and piston engines and what their exhaust does, against published
-//! measurements. `crates/oxel-burn/data` holds the targets (`expected.json`),
+//! measurements. `crates/oxel-vehicle/data/burn` holds the targets (`expected.json`),
 //! measured data and sources (`SOURCES.md`).
 use crate::{Bench, Rig, Targets, tick, ticks};
-use oxel_burn::{
+use oxel_vehicle::burn::{
     blast::*, cool::*, engine::*, flame::CELLS, gas::*, gears::*, makes::*, nozzle::*, piston::*,
     plume::*, scour::*, system::*, table::*, tank::*,
 };
@@ -26,7 +26,7 @@ pub const RIGS: &[Rig] = &[
     ),
     Rig::new(
         "burn/thrust",
-        "Data sheets and flight reports of nine engines, tags in crates/oxel-burn/data/SOURCES.md",
+        "Data sheets and flight reports of nine engines, tags in crates/oxel-vehicle/data/burn/SOURCES.md",
         thrust,
     ),
     Rig::new(
@@ -51,12 +51,12 @@ pub const RIGS: &[Rig] = &[
     ),
     Rig::new(
         "burn/jet-on-plate",
-        "Hrycak 1970, NASA TN D-5690; Phares 2000; Donaldson 1967; Mars landers in crates/oxel-burn/data",
+        "Hrycak 1970, NASA TN D-5690; Phares 2000; Donaldson 1967; Mars landers in crates/oxel-vehicle/data/burn",
         jet_on_plate,
     ),
     Rig::new(
         "burn/sand-crater",
-        "Donahue 2005, Metzger 2009, Sonar 2024, Haehnel 2008, Alexander 1966, links in crates/oxel-burn/data",
+        "Donahue 2005, Metzger 2009, Sonar 2024, Haehnel 2008, Alexander 1966, links in crates/oxel-vehicle/data/burn",
         sand_crater,
     ),
     Rig::new(
@@ -137,7 +137,7 @@ pub const RIGS: &[Rig] = &[
 ];
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-burn/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-vehicle/data/burn/expected.json")));
 static GAS: LazyLock<Gas> = LazyLock::new(Gas::nasa);
 static METHALOX: LazyLock<Arc<Table>> =
     LazyLock::new(|| Arc::new(Table::pair(&GAS, METHANE, OXYGEN)));
@@ -150,7 +150,7 @@ const SEA: f64 = 101_325.;
 
 fn equilibrium(b: &mut Bench) {
     let (mut worst, mut shares) = ([0f64; 2], 0f64);
-    for line in include_str!("../../../oxel-burn/data/cea.tsv")
+    for line in include_str!("../../../oxel-vehicle/data/burn/cea.tsv")
         .lines()
         .skip(1)
     {
@@ -695,7 +695,7 @@ fn sand_crater(b: &mut Bench) {
         std::collections::BTreeMap::<&str, Vec<[f64; 2]>>::new(),
         vec![],
     );
-    let rows: Vec<(&str, Vec<f64>)> = include_str!("../../../oxel-burn/data/craters.tsv")
+    let rows: Vec<(&str, Vec<f64>)> = include_str!("../../../oxel-vehicle/data/burn/craters.tsv")
         .lines()
         .skip(1)
         .map(|line| {
@@ -1410,8 +1410,8 @@ fn four() -> Make {
 
 fn petrol_stand(b: &mut Bench) {
     let (big, small) = (Make::v6(&GAS), four());
-    let lv3 = Test::read(include_str!("../../../oxel-burn/data/epa-lv3.tsv"));
-    let mazda = Test::read(include_str!("../../../oxel-burn/data/epa-mazda.tsv"));
+    let lv3 = Test::read(include_str!("../../../oxel-vehicle/data/burn/epa-lv3.tsv"));
+    let mazda = Test::read(include_str!("../../../oxel-vehicle/data/burn/epa-mazda.tsv"));
     for (id, make, tests) in [
         ("c-v6-torque", &big, &lv3),
         ("c-4cyl-torque", &small, &mazda),

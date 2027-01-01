@@ -21,7 +21,7 @@ egui-wgpu.workspace = true
 image.workspace = true
 libm.workspace = true
 oxel-chunks = { workspace = true, features = ["disk"] }
-oxel-window.workspace = true
+oxel-input.workspace = true
 pollster.workspace = true
 wgpu.workspace = true
 winit.workspace = true

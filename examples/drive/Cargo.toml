@@ -17,14 +17,13 @@ anyhow.workspace = true
 clap.workspace = true
 glam.workspace = true
 oxel-audio = { workspace = true, features = ["device"] }
-oxel-capture.workspace = true
+oxel-camera.workspace = true
 oxel-ground.workspace = true
 oxel-ground-render.workspace = true
 oxel-input = { workspace = true, features = ["pads"] }
 oxel-machine-sound.workspace = true
 oxel-vehicle.workspace = true
-oxel-vehicle-render.workspace = true
-oxel-window.workspace = true
+oxel-scene-render.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 

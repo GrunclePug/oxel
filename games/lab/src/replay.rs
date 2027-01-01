@@ -154,7 +154,7 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
     let mesh = Mesh::default();
     let even = opts.ticks.map_or(STEP, |n| 1. / n);
     let mut events = events;
-    let mut moments = oxel_replay::ticks(opts.frames, even, opts.uneven).peekable();
+    let mut moments = oxel_camera::replay::ticks(opts.frames, even, opts.uneven).peekable();
     if moments.peek().is_none() {
         field.flush_ground()?;
         return Ok(());
@@ -210,7 +210,7 @@ pub fn run(opts: &Options) -> Result<()> {
     game.desk.traces = gpu.rays;
     game.desk.dlss = gpu.supports_ray_reconstruction().then_some(false);
     let mut stage = if opts.impatient {
-        let nursery = oxel_plants_render::Nursery::default();
+        let nursery = oxel_scene_render::plants::Nursery::default();
         let (send, recv) = std::sync::mpsc::channel();
         let ahead = crate::stage::begin(
             (opts.map, field.report.woods.as_ref()),
@@ -236,7 +236,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let capture = opts
         .capture
         .as_ref()
-        .map(|dir| oxel_capture::Sequence::new(dir, opts.from, opts.frames - 1, opts.every))
+        .map(|dir| oxel_camera::capture::Sequence::new(dir, opts.from, opts.frames - 1, opts.every))
         .transpose()?;
     if opts.timings.is_some() {
         stage.renderer.meter = Meter::start(&gpu)?;
@@ -251,7 +251,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut when = Instant::now();
     let mut missed = 0u32;
     let step = opts.ticks.map_or(STEP, |n| 1. / n);
-    for moment in oxel_replay::ticks(opts.frames, step, false) {
+    for moment in oxel_camera::replay::ticks(opts.frames, step, false) {
         let tick = moment.number;
         let frame = Instant::now();
         crate::memory::check()?;

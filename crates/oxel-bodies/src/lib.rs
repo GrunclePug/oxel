@@ -26,6 +26,9 @@
 //! The engine is [Rapier](https://rapier.rs) in f64. It never sees plain metres
 //! from the origin of a world: bodies that can meet share a bubble with an
 //! origin of its own.
+pub mod bolts;
+pub mod cloth;
+pub mod props;
 mod bubble;
 pub mod bumps;
 mod collision;

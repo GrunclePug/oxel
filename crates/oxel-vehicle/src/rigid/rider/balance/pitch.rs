@@ -1,7 +1,7 @@
 //! Pitch about the driven wheel. Only the boot at the right peg can
 //! press the rear pedal. The rider's hands have nothing to do with it.
 use super::*;
-use oxel_burn::gears::AXLE;
+use crate::burn::gears::AXLE;
 
 /// With the present pitch moment P − Wz held up to the change
 /// at τ, continue θ and its rate into the new stiffness K₂. Set

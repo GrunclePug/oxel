@@ -4,7 +4,7 @@
 //! next step on. Metres, kilograms and seconds, in the axes of its body: +Z ahead,
 //! +Y up, and +X to the left, from the centre of mass of all that its springs carry.
 use crate::{TyreKind, fleet::pickup};
-use oxel_burn::{gears::Gears, piston::Make};
+use crate::burn::{gears::Gears, piston::Make};
 use oxel_systems::{
     STANDARD_GRAVITY,
     math::*,

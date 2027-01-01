@@ -33,4 +33,4 @@ per second and the last picture. Use `--frames 120` for two seconds.
   advance in the same world. Draw the hull at `boat.pose()` with another
   stable part key. See `crates/oxel-boat/tests/lake.rs` for steering and wakes.
 
-The [pickup and its occlusion texture](../../crates/oxel-vehicle-render/assets/ATTRIBUTION.md) are adapted from “Desert Performance Pickup” by vinish.dev under CC BY 4.0. The [sedan](../../crates/oxel-vehicle-render/assets/fleet/ATTRIBUTION.md) was built for Oxel.
+The [pickup and its occlusion texture](../../crates/oxel-scene-render/assets/vehicle/ATTRIBUTION.md) are adapted from “Desert Performance Pickup” by vinish.dev under CC BY 4.0. The [sedan](../../crates/oxel-scene-render/assets/vehicle/fleet/ATTRIBUTION.md) was built for Oxel.

@@ -1,4 +1,4 @@
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Controls, Domain, Location, Material};
 
 fn pour(watched: bool) -> Domain {

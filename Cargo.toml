@@ -13,19 +13,15 @@ repository = "https://github.com/grunclepug/oxel"
 
 [workspace.dependencies]
 oxel-camera = { path = "crates/oxel-camera" }
-oxel-replay = { path = "crates/oxel-replay" }
-oxel-capture = { path = "crates/oxel-capture" }
 oxel-asset = { path = "crates/oxel-asset", default-features = false }
 oxel-character = { path = "crates/oxel-character" }
 oxel-combat = { path = "crates/oxel-combat" }
 oxel-nav = { path = "crates/oxel-nav" }
-oxel-net = { path = "crates/oxel-net" }
 oxel-server = { path = "crates/oxel-server" }
 oxel-npc = { path = "crates/oxel-npc" }
 oxel-ui = { path = "crates/oxel-ui" }
 oxel-water = { path = "crates/oxel-water" }
 oxel-weather = { path = "crates/oxel-weather" }
-oxel-window = { path = "crates/oxel-window" }
 oxel-world = { path = "crates/oxel-world" }
 oxel-core = { path = "crates/oxel-core" }
 oxel-chunks = { path = "crates/oxel-chunks" }
@@ -44,36 +40,19 @@ oxel-machine-sound = { path = "crates/oxel-machine-sound" }
 oxel-ground = { path = "crates/oxel-ground" }
 oxel-soil = { path = "crates/oxel-soil" }
 oxel-hydro = { path = "crates/oxel-hydro" }
-oxel-sea = { path = "crates/oxel-sea" }
-oxel-whitewater = { path = "crates/oxel-whitewater" }
-oxel-drift = { path = "crates/oxel-drift" }
 oxel-sky = { path = "crates/oxel-sky" }
 oxel-plants = { path = "crates/oxel-plants" }
-oxel-plants-render = { path = "crates/oxel-plants-render" }
-oxel-matter = { path = "crates/oxel-matter" }
 oxel-coat = { path = "crates/oxel-coat" }
-oxel-coat-render = { path = "crates/oxel-coat-render" }
 oxel-systems = { path = "crates/oxel-systems" }
 oxel-bodies = { path = "crates/oxel-bodies" }
 oxel-vehicle = { path = "crates/oxel-vehicle" }
-oxel-vehicle-render = { path = "crates/oxel-vehicle-render" }
 oxel-boat = { path = "crates/oxel-boat" }
-oxel-mesh = { path = "crates/oxel-mesh" }
 oxel-walker = { path = "crates/oxel-walker" }
-oxel-cloth = { path = "crates/oxel-cloth" }
-oxel-bolts = { path = "crates/oxel-bolts" }
-oxel-burn = { path = "crates/oxel-burn" }
-oxel-planet = { path = "crates/oxel-planet" }
-oxel-props = { path = "crates/oxel-props" }
-oxel-props-render = { path = "crates/oxel-props-render" }
-oxel-roads-render = { path = "crates/oxel-roads-render" }
 oxel-space = { path = "crates/oxel-space" }
-oxel-space-render = { path = "crates/oxel-space-render" }
-oxel-divide = { path = "crates/oxel-divide" }
+oxel-scene-render = { path = "crates/oxel-scene-render" }
+oxel-validation = { path = "crates/oxel-validation", default-features = false }
 oxel-path = { path = "crates/oxel-path" }
 oxel-ground-render = { path = "crates/oxel-ground-render" }
-oxel-upscale = { path = "crates/oxel-upscale" }
-oxel-validation-scenes = { path = "crates/oxel-validation-scenes" }
 
 anyhow = "1.0.104"
 blake3 = "1.8.9"
@@ -196,17 +175,11 @@ inherits = "play"
 [profile.timed.package.oxel-ground]
 codegen-units = 1
 
-[profile.timed.package.oxel-divide]
-codegen-units = 1
-
 # Their tests simulate seconds of a world and are unusable without optimization.
 [profile.dev.package]
 oxel-ground.opt-level = 1
 oxel-soil.opt-level = 1
 oxel-hydro.opt-level = 1
-oxel-sea.opt-level = 1
-oxel-whitewater.opt-level = 1
-oxel-drift.opt-level = 1
 oxel-sky.opt-level = 1
 oxel-plants.opt-level = 1
 oxel-systems.opt-level = 1
@@ -215,9 +188,4 @@ oxel-bodies.opt-level = 1
 oxel-vehicle.opt-level = 1
 oxel-boat.opt-level = 1
 oxel-walker.opt-level = 1
-oxel-cloth.opt-level = 1
-oxel-bolts.opt-level = 1
-oxel-burn.opt-level = 1
-oxel-planet.opt-level = 1
-oxel-props.opt-level = 1
 oxel-space.opt-level = 1

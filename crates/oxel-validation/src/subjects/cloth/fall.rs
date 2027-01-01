@@ -2,7 +2,7 @@
 use super::{DOWN, Rows, all, crossings, step};
 use crate::{tick, ticks};
 use glam::{DQuat, DVec3, Vec3A};
-use oxel_cloth::{Cloth, Fabric, Form, Pin, Sheet, Solid, Weave, place::MOST};
+use oxel_bodies::cloth::{Cloth, Fabric, Form, Pin, Sheet, Solid, Weave, place::MOST};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 const GRIP: f64 = 0.3;

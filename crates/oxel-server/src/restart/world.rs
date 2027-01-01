@@ -19,7 +19,7 @@ use guests::Roster;
 use near::{Pictures, Receipt};
 use oxel_ground::systems::state;
 use oxel_ground::{Brush, Domain, Guest, Location, Tool};
-use oxel_net::transport::local::{Call, Event, Listener};
+use crate::net::transport::local::{Call, Event, Listener};
 
 use std::{
     net::SocketAddrV4,

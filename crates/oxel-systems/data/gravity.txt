@@ -4,8 +4,8 @@
    1 crates/oxel-boat/src/prop.rs
    2 crates/oxel-boat/src/waves.rs
    2 crates/oxel-bodies/src/bubble.rs
-   1 crates/oxel-burn/src/nozzle.rs
-   2 crates/oxel-coat-render/src/coat.wgsl
+   1 crates/oxel-vehicle/src/burn/nozzle.rs
+   2 crates/oxel-scene-render/src/coat/coat.wgsl
    2 crates/oxel-ground/src/atlas.rs
    2 crates/oxel-ground/src/cargo.rs
    1 crates/oxel-ground/src/census.rs
@@ -43,15 +43,15 @@
    1 crates/oxel-hydro/src/relief.rs
    5 crates/oxel-hydro/src/silt.rs
   11 crates/oxel-hydro/src/spray.rs
-   1 crates/oxel-plants-render/src/show.rs
-   7 crates/oxel-sea/src/airy.rs
-   9 crates/oxel-sea/src/far.rs
-   2 crates/oxel-sea/src/foam.rs
-   5 crates/oxel-sea/src/lip.rs
-   3 crates/oxel-sea/src/surf.rs
-   3 crates/oxel-sea/src/swell.rs
-   6 crates/oxel-sea/src/wind.rs
-   2 crates/oxel-sea/src/wind_sea.rs
+   1 crates/oxel-scene-render/src/plants/show.rs
+   7 crates/oxel-hydro/src/sea/airy.rs
+   9 crates/oxel-hydro/src/sea/far.rs
+   2 crates/oxel-hydro/src/sea/foam.rs
+   5 crates/oxel-hydro/src/sea/lip.rs
+   3 crates/oxel-hydro/src/sea/surf.rs
+   3 crates/oxel-hydro/src/sea/swell.rs
+   6 crates/oxel-hydro/src/sea/wind.rs
+   2 crates/oxel-hydro/src/sea/wind_sea.rs
    4 crates/oxel-soil/src/bank.rs
    2 crates/oxel-soil/src/contact.rs
    4 crates/oxel-soil/src/depth.rs
@@ -69,9 +69,9 @@
    2 crates/oxel-walker/src/gait.rs
    2 crates/oxel-walker/src/person.rs
    3 crates/oxel-walker/src/step.rs
-   3 crates/oxel-whitewater/src/air.rs
-   4 crates/oxel-whitewater/src/block.rs
-   3 crates/oxel-whitewater/src/leap.rs
+   3 crates/oxel-boat/src/whitewater/air.rs
+   4 crates/oxel-boat/src/whitewater/block.rs
+   3 crates/oxel-boat/src/whitewater/leap.rs
    1 games/lab/src/craft/boat/trials.rs
    1 games/lab/src/craft/wheels/mod.rs
    1 games/lab/src/craft/wheels/spills.rs

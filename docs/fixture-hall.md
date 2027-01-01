@@ -1,6 +1,6 @@
 # What the fixture hall measures
 
-The [catalogue](../crates/oxel-validation-scenes/src/lib.rs) contains 23 experiments.
+The [catalogue](../crates/oxel-validation/src/scenes.rs) contains 23 experiments.
 The wheel and flange workbenches are also playable. The mint trace is the
 response of the running scene. Amber can be a measured series, an analytical
 estimate, a limit, or a gauge. A limit drawn across a time interval is a benchmark
@@ -10,10 +10,10 @@ only. A signed gap means
 simulation minus reference in the units on the vertical axis.
 
 These readings use elapsed seconds at 60 Hz. Each run starts afresh.
-The [scene checks](../crates/oxel-validation-scenes/tests/scenes.rs) also
+The [scene checks](../crates/oxel-validation/tests/scenes/scenes.rs) also
 exercise 30 and 144 Hz. The [specific guards](GUARDS.md#hall-guards) cover
 the quantities that need more than a completed run. For the experiments
-with reference data, see the [source notes](../crates/oxel-validation-scenes/data/SOURCES.md)
+with reference data, see the [source notes](../crates/oxel-validation/data/scenes/SOURCES.md)
 and the [companion rigs](../crates/oxel-validation/src/subjects).
 The table distinguishes direct measurements from similarity scaling,
 design inputs, fitted laws and predictions. The experiment takes the stated
@@ -33,7 +33,7 @@ inputs. Comparison curves never set body positions or velocities.
 | Waves on a beach | Drive two lanes with the same cnoidal wave. A crate rides over mobile sand in the front lane. In the smooth lane, take the crest minus trough of the phase-averaged surface along the centreline. | [Ting and Kirby 1994](https://bpb-us-w2.wpmucdn.com/sites.udel.edu/dist/0/7241/files/2018/03/CACR-94-20-zltfg2.pdf#page=13), figs. 3–4. Smooth 1 in 35 beach, 0.60 m wide. Froude length scale 2.8125. Laboratory wave heights were 94, 75.7, 57.2 and 39.5 mm. | After 29 complete waves in the mean, largest gap 27.9 mm at 22.50 m. Both records use 200 phases. The flume averaged 102 waves. The hall shows the first six waves individually while the tank fills, then accumulates a mean and updates the graph and gauge frames after each complete wave. |
 | Wheel in snow | A weighted tyre rolls through 150 mm of 200 kg/m³ snow. Read the post-pass rut behind the wheel. | [Richmond 1995](https://coldregionsresearch.tpub.com/CR95_07/CR95_070009.htm), CRREL Report 95-7, table 1, HMMWV first axle. Set load from 101.8 kPa over 0.35 × 0.30 m. | Mean rut 77.8 versus 80 mm. A single tyre represents one wheel path of the first axle. |
 | Plate on loam | Apply a pressure ramp through the ground contact API over 15 × 30 cm. A massless indicator follows the surface. Plot sinkage at equal pressure, including the one-second hold. | [Rashidi et al. 2012](https://www.idosi.org/mejsr/mejsr12(10)12/9.pdf), table 6. Loam at 1460 kg/m³ and 6% water by mass. | At 240 kPa, 47 versus 49 mm. At 436 kPa, 58 versus 104 mm. Too stiff at high load. This tests a pressure footprint. It does not test inertia or bending of a plate. |
-| Bolted joints | Apply motor torque to two sliding through-sockets. Hex contact turns the M12 nuts. Thread flanks, seats, shanks and the metal or rubber interfaces carry force. Shake, reverse the motor, and let the same bodies fall into the tray and onto the floor. | [Fastener source notes](../crates/oxel-bolts/data/SOURCES.md), ISO metric geometry and VDI 2230 torque balance. Junker 1969 motivates transverse shaking. | Rubber joint, 20.52 versus 20.53 kN under the wrench. At 22 s, 14.34 kN. A 10× enlargement is for display. The law shares friction inputs with the simulation. The post-shake loss is a prediction, without a measured shaker trace. |
+| Bolted joints | Apply motor torque to two sliding through-sockets. Hex contact turns the M12 nuts. Thread flanks, seats, shanks and the metal or rubber interfaces carry force. Shake, reverse the motor, and let the same bodies fall into the tray and onto the floor. | [Fastener source notes](../crates/oxel-bodies/data/bolts/SOURCES.md), ISO metric geometry and VDI 2230 torque balance. Junker 1969 motivates transverse shaking. | Rubber joint, 20.52 versus 20.53 kN under the wrench. At 22 s, 14.34 kN. A 10× enlargement is for display. The law shares friction inputs with the simulation. The post-shake loss is a prediction, without a measured shaker trace. |
 | Strapped crate | The pickup accelerates and brakes twice from 12 m/s with a 200 kg crate. Elastic webbing exerts equal and opposite forces. The operator removes it at rest before the second run. | MariTerm 2008, *Practical Tests with Timber Deck Cargoes*, §4, friction 0.43–0.48. EN 12195-1:2010 eq. 10 with 0.46 friction and a chosen 1.1 g braking load instead of the standard truck case. | Maximum movement 6 mm with the strap, 651 mm without. The zero-slip criterion applies only while strapped. |
 | Dam runs over | Admit flow behind a 1.125 m sand dike. Start the clock at overflow, follow the moving crest and compare 32 s of erosion. | [Schmocker 2011](https://ethz.ch/content/dam/ethz/special-interest/baug/vaw/vaw-dam/documents/das-institut/mitteilungen/2010-2019/218.pdf#page=113), test 52, fig. 5.16. Scale heights by 1.125/0.205 and time by its square root. | At 11.71 s, 0.822 versus 1.043 m. At 32 s, 0.492 versus 0.675 m. The crest erodes too fast. Froude scaling alone cannot match grain transport. Bed-load diameter is 0.25 mm here and 2 mm in the experiment. The critical depth ratio is 0.25 here and 0.27 in the flume. |
 | Boat runs ashore | Drive the landing craft up a sand beach, coast with engines off for three seconds and reverse. Read support from sand impulse and buoyancy loss from displaced volume, both averaged with the same 0.33 s time constant. | Archimedes' law gives the static weight share 1 − ρV/m at rest. This is a force balance, without a measured beaching trajectory. | At 13.95 s, the sand supports 93.3%, static estimate 93.6%. At 144 Hz those shares are 88.3% and 87.1%. Vertical acceleration, thrust and hydrodynamic forces matter while moving. |
@@ -44,7 +44,7 @@ inputs. Comparison curves never set body positions or velocities.
 | Wheel in mud | On clay at 12 kN and 20% target slip at the loaded radius, subtract tyre compression from the hub drop while loaded. | [Turnage 1972](https://archive.org/details/DTIC_AD0751750), WES TR 3-666 report 8. Sinkage range of 5.5–12% of unloaded diameter. | Mean loaded sinkage 27.7 mm versus 48.4–105.6 mm. Low sinkage is a miss. A post-pass rut is a different quantity. |
 | Dam break in a flume | A 150 mm head breaks onto an 18 mm wet floor at 2.22× length scale. Split steps at each scaled shutter time and keep both plotted profiles until the next one. | [Jánosi et al. 2004](https://doi.org/10.1007/s00348-004-0804-4), digitised photographs. Compare at the original points with time scaled by the square root of length. | Last profile at 0.791 s, mean absolute error 15.8 mm. An instant opening and depth-averaged model cannot resolve the curling wave. |
 | Dam break on a box | Release 550 mm of water against a 161 mm obstacle. Four frames show the measurements. The double bar is the gauge 1 m from the gate. | [Kleefsman et al. 2005](https://doi.org/10.1016/j.jcp.2004.12.007), MARIN tank, gauge H2. | Peak 0.364 m at 1.95 s versus 0.333 m at 1.80 s. Mean absolute error 16.8 mm. Footprint rounded to three cells by one. The trace uses the experimental clock, without fitting a delay. |
-| Wheel workbench | A player chooses fingers, a spanner or driver. Actual tool contact, thread friction and the conical seat determine preload and wheel position. | ISO thread geometry, a measured wrench response and the [fastener checks](../crates/oxel-bolts/data/SOURCES.md). | The gauges report clamp force, peak sampled socket torque and centre offset. This is an interactive bench with no prescribed result. |
+| Wheel workbench | A player chooses fingers, a spanner or driver. Actual tool contact, thread friction and the conical seat determine preload and wheel position. | ISO thread geometry, a measured wrench response and the [fastener checks](../crates/oxel-bodies/data/bolts/SOURCES.md). | The gauges report clamp force, peak sampled socket torque and centre offset. This is an interactive bench with no prescribed result. |
 | Flange workbench | The same tools act on a gasketed joint. With the last nut clear, the ring may slide on the pipe and settle on its supports. | The flange geometry and contact checks are shared with Pipe flange. | The third gauge reports the lowest gasket stress in MPa. It gives no pressure-vessel or sealing certification. |
 
 ## What actually runs
@@ -59,16 +59,16 @@ different parts of the game.
 - The two ball drops and the pond use `oxel-bodies` in an `oxel-ground`
   domain. The column, plate, tread, puff, both dam breaks and overtopping
   read the domain itself. The plate is a pressure footprint, and the snow
-  experiment uses the deposit and excavation tools. See [the cases](../crates/oxel-validation-scenes/src/cases.rs).
-- The three [wheel bins](../crates/oxel-validation-scenes/src/soil_bin.rs)
+  experiment uses the deposit and excavation tools. See [the cases](../crates/oxel-validation/src/scenes/cases.rs).
+- The three [wheel bins](../crates/oxel-validation/src/scenes/soil_bin.rs)
   and the thaw strips use one pickup tyre on a weighted carriage. Speed
   controls apply bounded force and torque. The strapped crate uses the
-  whole pickup. The [motorcycle](../crates/oxel-validation-scenes/src/bike.rs)
-  and [landing craft](../crates/oxel-validation-scenes/src/shore.rs) use
+  whole pickup. The [motorcycle](../crates/oxel-validation/src/scenes/bike.rs)
+  and [landing craft](../crates/oxel-validation/src/scenes/shore.rs) use
   the playable vehicles and the ground under them.
-- The [beach](../crates/oxel-validation-scenes/src/beach.rs) drives waves
+- The [beach](../crates/oxel-validation/src/scenes/beach.rs) drives waves
   at the boundary. The sail and tarp use `oxel-cloth` coupled to the
-  world. The [winch](../crates/oxel-validation-scenes/src/winched.rs) pulls
+  world. The [winch](../crates/oxel-validation/src/scenes/winched.rs) pulls
   a tree in `oxel-plants`.
 
 ## How to read the mechanisms

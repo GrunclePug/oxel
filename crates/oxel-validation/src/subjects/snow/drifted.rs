@@ -1,9 +1,9 @@
 //! What the wind makes of a ground that is not flat.
 use super::known;
 use crate::Bench;
-use oxel_drift::law::{Snow, Surface};
-use oxel_drift::sheet::{Cell, Sheet};
-use oxel_drift::{CELL, Drift, SIDE, Weather};
+use oxel_ground::drift::law::{Snow, Surface};
+use oxel_ground::drift::sheet::{Cell, Sheet};
+use oxel_ground::drift::{CELL, Drift, SIDE, Weather};
 use oxel_systems::{GRAVITY, Time};
 use std::f64::consts::FRAC_PI_2;
 

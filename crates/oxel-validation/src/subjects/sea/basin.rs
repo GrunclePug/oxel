@@ -1,7 +1,7 @@
 //! Wide tanks: waves that bend, run round an island and drive a current.
 use super::{Rows, tank::Tank};
-use oxel_sea::airy;
-use oxel_sea::surf::{G, Surf};
+use oxel_hydro::sea::airy;
+use oxel_hydro::sea::surf::{G, Surf};
 use std::f64::consts::TAU;
 
 /// Runs tiles with steps as long as they allow.
@@ -71,7 +71,7 @@ pub fn shoal(cell: f64) -> Rows {
         let [a, b] = sums[i].map(|v| v / total);
         8f64.sqrt() * (b - a * a).max(0.).sqrt() / height
     };
-    let table: Vec<[f64; 4]> = include_str!("../../../../oxel-sea/data/shoal.csv")
+    let table: Vec<[f64; 4]> = include_str!("../../../../oxel-hydro/data/sea/shoal.csv")
         .lines()
         .skip(3)
         .map(|l| {

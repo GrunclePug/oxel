@@ -34,3 +34,12 @@ mod writer;
 #[cfg(feature = "disk")]
 pub use writer::{Completion, Writer};
 
+mod ray;
+pub use ray::*;
+mod ray_pages;
+pub use ray_pages::{RayPages, RayPatch, RayWords};
+
+#[cfg(feature = "disk")]
+mod ray_store;
+#[cfg(feature = "disk")]
+pub use ray_store::{RayBands, RayCache};

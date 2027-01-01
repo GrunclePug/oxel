@@ -2,7 +2,7 @@
 use super::{Rows, all, crossings, step, wade};
 use crate::{tick, ticks};
 use glam::{DQuat, DVec3, Vec3A};
-use oxel_cloth::{Cloth, Fabric, Sheet, Weave, place::MOST};
+use oxel_bodies::cloth::{Cloth, Fabric, Sheet, Weave, place::MOST};
 use std::f64::consts::PI;
 
 /// The two short ends of a cloth, held.

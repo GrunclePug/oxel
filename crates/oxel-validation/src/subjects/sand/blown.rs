@@ -1,8 +1,8 @@
 //! Wind over sand that is not flat, and what comes of it.
 use crate::Bench;
-use oxel_drift::law::{Grain, Surface};
-use oxel_drift::sheet::{Cell, Sheet};
-use oxel_drift::{CELL, Drift, SIDE, Weather};
+use oxel_ground::drift::law::{Grain, Surface};
+use oxel_ground::drift::sheet::{Cell, Sheet};
+use oxel_ground::drift::{CELL, Drift, SIDE, Weather};
 use oxel_systems::{GRAVITY, Time};
 use std::f64::consts::{FRAC_PI_2, TAU};
 

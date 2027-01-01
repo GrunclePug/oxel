@@ -74,4 +74,32 @@ fn workers_give_the_same_world_without_allocating() {
     let expected = std::array::from_fn(|i| 256 * (i as i64 * 256) + 255 * 128);
     assert_eq!(run(1), expected);
     assert_eq!(run(16), expected);
+
+    let a = Address::flat(0, [0; 3]);
+    let mut scene = RayScene::new(a, 1., 1);
+    scene.insert(
+        a,
+        RayBrick::volume(|[_, _, h]| Voxel {
+            material: u16::from(h == 0),
+            density: 0,
+        }),
+    );
+    scene.declare(Address::flat(0, [0, 0, 1]));
+    let view = scene.snapshot();
+    let warm = Region::new(ALLOCATOR);
+    for i in 0..4096 {
+        let x = (i % 16) as f32 + 0.5;
+        let result = view.ray([x, 1., 40.], [0., 0., -1.], 0., 50.);
+        assert!(result.feedback.is_some());
+        assert_eq!(result.hit.unwrap().distance, 39.);
+    }
+    let counts = warm.change();
+    assert_eq!(
+        (
+            counts.allocations,
+            counts.reallocations,
+            counts.deallocations
+        ),
+        (0, 0, 0)
+    );
 }

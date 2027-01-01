@@ -2,7 +2,7 @@
 use super::{DOWN, Rows, all, places, wade};
 use crate::tick;
 use glam::{DVec2, DVec3};
-use oxel_cloth::{Cloth, Fabric, Form, Sheet, Solid, Weave, place::MOST};
+use oxel_bodies::cloth::{Cloth, Fabric, Form, Sheet, Solid, Weave, place::MOST};
 use std::f64::consts::PI;
 
 /// Lets it settle for `time` seconds, or until nothing moves by 2 mm/s.

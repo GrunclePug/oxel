@@ -9,11 +9,41 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 glam = { version = "0.33.12", features = ["bytemuck"] }
+half.workspace = true
+rayon.workspace = true
 oxel-ground.workspace = true
-oxel-burn.workspace = true
 oxel-sky.workspace = true
 oxel-systems.workspace = true
+oxel-vehicle.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+
+[[test]]
+name = "terrain_cover"
+path = "tests/terrain/cover.rs"
+
+[[test]]
+name = "terrain_faults"
+path = "tests/terrain/faults.rs"
+
+[[example]]
+name = "terrain_bits"
+path = "examples/terrain/bits.rs"
+
+[[example]]
+name = "terrain_first"
+path = "examples/terrain/first.rs"
+
+[[example]]
+name = "terrain_pictures"
+path = "examples/terrain/pictures.rs"
+
+[[example]]
+name = "terrain_play"
+path = "examples/terrain/play.rs"
 
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.

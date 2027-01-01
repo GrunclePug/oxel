@@ -1,7 +1,7 @@
 //! Rubber, cork and wood that are pressed, pulled, held and pushed aside, each
 //! on its own. `together/bolted-joint` puts them between two plates.
 use crate::{Bench, Rig};
-use oxel_matter::{Curve, Memory, Room, Soft};
+use oxel_soil::matter::{Curve, Memory, Room, Soft};
 
 pub const RIGS: &[Rig] = &[
     Rig::new(

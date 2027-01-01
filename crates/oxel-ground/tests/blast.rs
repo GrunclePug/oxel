@@ -1,7 +1,7 @@
 //! Reproduce the public edit sequence at the physical solver boundary.
 //! Start only this test in the child. A red regression cannot wedge Cargo
 //! or abort a concurrent suite, including on platforms without timeout(1).
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Brush, CELL, Controls, Location, Material, Tool};
 use std::{
     process::Command,

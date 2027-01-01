@@ -1,8 +1,8 @@
-//! Nuts on bolts. Sources and targets live in `crates/oxel-bolts/data/SOURCES.md`
-//! and `crates/oxel-bolts/data/expected.json`.
+//! Nuts on bolts. Sources and targets live in `crates/oxel-bodies/data/bolts/SOURCES.md`
+//! and `crates/oxel-bodies/data/bolts/expected.json`.
 use crate::{Bench, Rig, Targets};
 use glam::{DQuat as Q, DVec3 as V};
-use oxel_bolts::{
+use oxel_bodies::bolts::{
     Assembly, Clamp, Cluster, Driver, Flange, Hub, Joint, Kind, Size, Spanner, State, Stuff, Tool,
     bed::Sheet,
     flex::Ring,
@@ -14,7 +14,7 @@ use oxel_bolts::{
     thread::{FLANK, limits},
     tool::HAND,
 };
-use oxel_validation_scenes::scene::Scene;
+use crate::scenes::scene::Scene;
 use std::{f64::consts::TAU, sync::LazyLock};
 
 pub const RIGS: &[Rig] = &[
@@ -83,9 +83,9 @@ pub const RIGS: &[Rig] = &[
     Rig::new("bolts/cost", "Solver rounds in a tick for one nut", cost).slow(),
 ];
 
-/// Pre-set benchmark targets from `crates/oxel-bolts/data/expected.json`.
+/// Pre-set benchmark targets from `crates/oxel-bodies/data/bolts/expected.json`.
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-bolts/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-bodies/data/bolts/expected.json")));
 
 fn sizes(bench: &mut Bench) {
     // d max, min, d2 max, min of 6g, D2 max, min of 6H. ISO 965-2.
@@ -1147,7 +1147,7 @@ fn pipe_flange(bench: &mut Bench) {
         let Scene {
             mut world,
             mut play,
-        } = oxel_validation_scenes::flange::pipe_flange();
+        } = crate::scenes::flange::pipe_flange();
         while play.step(&mut world, 1. / rate) {}
         let graph = &play.seen.graph;
         let braces = graph.measured[0][0][1];
@@ -1399,7 +1399,7 @@ fn cost(bench: &mut Bench) {
 mod tests {
     use super::*;
 
-    /// Targets in `crates/oxel-bolts/data/expected.json` that no rig reads, and why.
+    /// Targets in `crates/oxel-bodies/data/bolts/expected.json` that no rig reads, and why.
     const LEFT_OUT: [&str; 1] = [
         // Times on a clock differ between machines and belong in a benchmark of their own.
         "cost.rest",

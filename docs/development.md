@@ -48,7 +48,7 @@ Development builds keep line numbers and incremental compilation. Clippy and tes
 
 ## Profiling
 
-The manual profiles compare the final simulation state to `tour-720.ron` and `island-1200.ron` in [the demo references](../games/demo/tests/golden/). After an intentional simulation change, run `make -C games/demo profile-goldens` and inspect both diffs. This runs the complete scripts separately from CI and `make golden`.
+The manual profiles compare the final simulation state to `tour-720.ron` and `island-1200.ron` in [the demo references](../games/demo/tests/golden). After an intentional simulation change, run `make -C games/demo profile-goldens` and inspect both diffs. This runs the complete scripts separately from CI and `make golden`.
 
 Use `make profile` on hardware for per-stage timings. `make terrain-walk` renders fixed viewpoints and `make terrain-timing` times the walk. Use the same driver, display resolution and canvas scale when comparing runs. Keep generated reports under `target/`.
 

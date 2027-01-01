@@ -28,46 +28,46 @@
    4 crates/oxel-bodies/src/solid.rs
   12 crates/oxel-bodies/src/water.rs
    1 crates/oxel-bodies/src/yard.rs
-  27 crates/oxel-bolts/src/assembly.rs
-   1 crates/oxel-bolts/src/bed.rs
-   9 crates/oxel-bolts/src/clamp.rs
-   1 crates/oxel-bolts/src/cluster.rs
-   4 crates/oxel-bolts/src/contact.rs
-   3 crates/oxel-bolts/src/flex.rs
-  14 crates/oxel-bolts/src/hex.rs
-  34 crates/oxel-bolts/src/joint.rs
-  30 crates/oxel-bolts/src/law.rs
-  63 crates/oxel-bolts/src/mesh.rs
-   2 crates/oxel-bolts/src/reach.rs
- 113 crates/oxel-bolts/src/scene.rs
- 406 crates/oxel-bolts/src/shapes.rs
-   1 crates/oxel-bolts/src/stand.rs
-  43 crates/oxel-bolts/src/thread.rs
-  42 crates/oxel-bolts/src/tool.rs
-   9 crates/oxel-burn/src/blast.rs
-  31 crates/oxel-burn/src/cool.rs
-  28 crates/oxel-burn/src/engine.rs
-  51 crates/oxel-burn/src/flame.rs
-  55 crates/oxel-burn/src/gas.rs
-  57 crates/oxel-burn/src/gears.rs
-  16 crates/oxel-burn/src/makes.rs
-  13 crates/oxel-burn/src/nozzle.rs
-  74 crates/oxel-burn/src/piston.rs
-  53 crates/oxel-burn/src/plume.rs
-  25 crates/oxel-burn/src/scour.rs
-   7 crates/oxel-burn/src/system.rs
-   9 crates/oxel-burn/src/table.rs
-  29 crates/oxel-burn/src/tank.rs
-   6 crates/oxel-cloth/src/air.rs
-   2 crates/oxel-cloth/src/cloth.rs
-   2 crates/oxel-cloth/src/cord.rs
-  10 crates/oxel-cloth/src/mesh.rs
-   9 crates/oxel-cloth/src/near.rs
-   3 crates/oxel-cloth/src/place.rs
-  36 crates/oxel-cloth/src/sheet.rs
-   1 crates/oxel-cloth/src/touch.rs
-  12 crates/oxel-cloth/src/weave.rs
-   9 crates/oxel-coat-render/src/lib.rs
+  27 crates/oxel-bodies/src/bolts/assembly.rs
+   1 crates/oxel-bodies/src/bolts/bed.rs
+   9 crates/oxel-bodies/src/bolts/clamp.rs
+   1 crates/oxel-bodies/src/bolts/cluster.rs
+   4 crates/oxel-bodies/src/bolts/contact.rs
+   3 crates/oxel-bodies/src/bolts/flex.rs
+  14 crates/oxel-bodies/src/bolts/hex.rs
+  34 crates/oxel-bodies/src/bolts/joint.rs
+  30 crates/oxel-bodies/src/bolts/law.rs
+  63 crates/oxel-bodies/src/bolts/mesh.rs
+   2 crates/oxel-bodies/src/bolts/reach.rs
+ 113 crates/oxel-bodies/src/bolts/scene.rs
+ 406 crates/oxel-bodies/src/bolts/shapes.rs
+   1 crates/oxel-bodies/src/bolts/stand.rs
+  43 crates/oxel-bodies/src/bolts/thread.rs
+  42 crates/oxel-bodies/src/bolts/tool.rs
+   9 crates/oxel-vehicle/src/burn/blast.rs
+  31 crates/oxel-vehicle/src/burn/cool.rs
+  28 crates/oxel-vehicle/src/burn/engine.rs
+  51 crates/oxel-vehicle/src/burn/flame.rs
+  55 crates/oxel-vehicle/src/burn/gas.rs
+  57 crates/oxel-vehicle/src/burn/gears.rs
+  16 crates/oxel-vehicle/src/burn/makes.rs
+  13 crates/oxel-vehicle/src/burn/nozzle.rs
+  74 crates/oxel-vehicle/src/burn/piston.rs
+  53 crates/oxel-vehicle/src/burn/plume.rs
+  25 crates/oxel-vehicle/src/burn/scour.rs
+   7 crates/oxel-vehicle/src/burn/system.rs
+   9 crates/oxel-vehicle/src/burn/table.rs
+  29 crates/oxel-vehicle/src/burn/tank.rs
+   6 crates/oxel-bodies/src/cloth/air.rs
+   2 crates/oxel-bodies/src/cloth/cloth.rs
+   2 crates/oxel-bodies/src/cloth/cord.rs
+  10 crates/oxel-bodies/src/cloth/mesh.rs
+   9 crates/oxel-bodies/src/cloth/near.rs
+   3 crates/oxel-bodies/src/cloth/place.rs
+  36 crates/oxel-bodies/src/cloth/sheet.rs
+   1 crates/oxel-bodies/src/cloth/touch.rs
+  12 crates/oxel-bodies/src/cloth/weave.rs
+   9 crates/oxel-scene-render/src/coat.rs
   75 crates/oxel-coat/src/coat.rs
    6 crates/oxel-coat/src/dip.rs
    3 crates/oxel-coat/src/dust.rs
@@ -75,20 +75,20 @@
    2 crates/oxel-coat/src/splash.rs
   27 crates/oxel-coat/src/surface.rs
    2 crates/oxel-coat/src/touch.rs
- 250 crates/oxel-divide/src/alluvium.rs
-  16 crates/oxel-divide/src/cascades.rs
-   3 crates/oxel-divide/src/lattice.rs
- 103 crates/oxel-divide/src/lib.rs
-   7 crates/oxel-divide/src/season.rs
- 178 crates/oxel-divide/src/surface.rs
-  36 crates/oxel-divide/src/survey.rs
-  36 crates/oxel-drift/src/law.rs
- 105 crates/oxel-drift/src/seen.rs
-  14 crates/oxel-drift/src/shape.rs
-   4 crates/oxel-drift/src/sheet.rs
-  15 crates/oxel-drift/src/sweep.rs
-  20 crates/oxel-drift/src/system.rs
-   3 crates/oxel-drift/src/things.rs
+ 250 crates/oxel-ground/src/divide/alluvium.rs
+  16 crates/oxel-ground/src/divide/cascades.rs
+   3 crates/oxel-ground/src/divide/lattice.rs
+ 103 crates/oxel-ground/src/divide.rs
+   7 crates/oxel-ground/src/divide/season.rs
+ 178 crates/oxel-ground/src/divide/surface.rs
+  36 crates/oxel-ground/src/divide/survey.rs
+  36 crates/oxel-ground/src/drift/law.rs
+ 105 crates/oxel-ground/src/drift/seen.rs
+  14 crates/oxel-ground/src/drift/shape.rs
+   4 crates/oxel-ground/src/drift/sheet.rs
+  15 crates/oxel-ground/src/drift/sweep.rs
+  20 crates/oxel-ground/src/drift/system.rs
+   3 crates/oxel-ground/src/drift/things.rs
   20 crates/oxel-ground-render/src/bodies.rs
   38 crates/oxel-ground-render/src/column.rs
   20 crates/oxel-ground-render/src/crowd.rs
@@ -227,36 +227,36 @@
   28 crates/oxel-hydro/src/spray.rs
   39 crates/oxel-hydro/src/submerged.rs
    6 crates/oxel-hydro/src/tread_data.rs
- 109 crates/oxel-matter/src/coating.rs
-  43 crates/oxel-matter/src/soft.rs
-   1 crates/oxel-mesh/src/lib.rs
-  18 crates/oxel-planet/src/check.rs
-  30 crates/oxel-planet/src/climate.rs
- 236 crates/oxel-planet/src/cover.rs
- 224 crates/oxel-planet/src/fine.rs
- 297 crates/oxel-planet/src/globe.rs
-   7 crates/oxel-planet/src/land.rs
- 157 crates/oxel-planet/src/law.rs
-  21 crates/oxel-planet/src/measure.rs
-  34 crates/oxel-planet/src/moon.rs
-   6 crates/oxel-planet/src/noise.rs
-   7 crates/oxel-planet/src/places.rs
- 169 crates/oxel-planet/src/rivers.rs
-  33 crates/oxel-planet/src/sites.rs
-  15 crates/oxel-planet/src/sphere.rs
-  33 crates/oxel-planet/src/stats.rs
-   2 crates/oxel-planet/src/store.rs
-  18 crates/oxel-planet/src/tile.rs
-   3 crates/oxel-plants-render/src/bits.rs
-  34 crates/oxel-plants-render/src/class.rs
-  13 crates/oxel-plants-render/src/class/canopy.rs
-  18 crates/oxel-plants-render/src/class/canopy/snow.rs
-  15 crates/oxel-plants-render/src/class/canopy/spread.rs
- 190 crates/oxel-plants-render/src/floor.rs
-  16 crates/oxel-plants-render/src/shoots/bake.rs
-  66 crates/oxel-plants-render/src/shoots/mod.rs
-  22 crates/oxel-plants-render/src/show.rs
-  52 crates/oxel-plants-render/src/torn.rs
+ 109 crates/oxel-soil/src/matter/coating.rs
+  43 crates/oxel-soil/src/matter/soft.rs
+   1 crates/oxel-ground/src/loft.rs
+  18 crates/oxel-space/src/terrain/check.rs
+  30 crates/oxel-space/src/terrain/climate.rs
+ 236 crates/oxel-space/src/terrain/cover.rs
+ 224 crates/oxel-space/src/terrain/fine.rs
+ 297 crates/oxel-space/src/terrain/globe.rs
+   7 crates/oxel-space/src/terrain/land.rs
+ 157 crates/oxel-space/src/terrain/law.rs
+  21 crates/oxel-space/src/terrain/measure.rs
+  34 crates/oxel-space/src/terrain/moon.rs
+   6 crates/oxel-space/src/terrain/noise.rs
+   7 crates/oxel-space/src/terrain/places.rs
+ 169 crates/oxel-space/src/terrain/rivers.rs
+  33 crates/oxel-space/src/terrain/sites.rs
+  15 crates/oxel-space/src/terrain/sphere.rs
+  33 crates/oxel-space/src/terrain/stats.rs
+   2 crates/oxel-space/src/terrain/store.rs
+  18 crates/oxel-space/src/terrain/tile.rs
+   3 crates/oxel-scene-render/src/plants/bits.rs
+  34 crates/oxel-scene-render/src/plants/class.rs
+  13 crates/oxel-scene-render/src/plants/class/canopy.rs
+  18 crates/oxel-scene-render/src/plants/class/canopy/snow.rs
+  15 crates/oxel-scene-render/src/plants/class/canopy/spread.rs
+ 190 crates/oxel-scene-render/src/plants/floor.rs
+  16 crates/oxel-scene-render/src/plants/shoots/bake.rs
+  66 crates/oxel-scene-render/src/plants/shoots/mod.rs
+  22 crates/oxel-scene-render/src/plants/show.rs
+  52 crates/oxel-scene-render/src/plants/torn.rs
    5 crates/oxel-plants/src/around.rs
   11 crates/oxel-plants/src/beam.rs
   69 crates/oxel-plants/src/bits.rs
@@ -297,26 +297,26 @@
    4 crates/oxel-plants/src/water.rs
   13 crates/oxel-plants/src/winch.rs
   37 crates/oxel-plants/src/woods.rs
-   8 crates/oxel-props-render/src/cut.rs
-   5 crates/oxel-props-render/src/finish.rs
-   8 crates/oxel-props-render/src/show.rs
-   3 crates/oxel-props/src/contact.rs
-   2 crates/oxel-props/src/frame.rs
-  53 crates/oxel-props/src/kinds.rs
-   4 crates/oxel-props/src/lib.rs
-   8 crates/oxel-props/src/sample.rs
-  15 crates/oxel-props/src/splinter.rs
-  22 crates/oxel-props/src/strewn.rs
-  75 crates/oxel-roads-render/src/lib.rs
-  18 crates/oxel-sea/src/airy.rs
-  45 crates/oxel-sea/src/far.rs
-  39 crates/oxel-sea/src/foam.rs
-   7 crates/oxel-sea/src/lip.rs
-   1 crates/oxel-sea/src/rim.rs
-   6 crates/oxel-sea/src/surf.rs
-  20 crates/oxel-sea/src/swell.rs
-  39 crates/oxel-sea/src/wind.rs
-  62 crates/oxel-sea/src/wind_sea.rs
+   8 crates/oxel-scene-render/src/props/cut.rs
+   5 crates/oxel-scene-render/src/props/finish.rs
+   8 crates/oxel-scene-render/src/props/show.rs
+   3 crates/oxel-bodies/src/props/contact.rs
+   2 crates/oxel-bodies/src/props/frame.rs
+  53 crates/oxel-bodies/src/props/kinds.rs
+   4 crates/oxel-bodies/src/props.rs
+   8 crates/oxel-bodies/src/props/sample.rs
+  15 crates/oxel-bodies/src/props/splinter.rs
+  22 crates/oxel-bodies/src/props/strewn.rs
+  75 crates/oxel-scene-render/src/roads.rs
+  18 crates/oxel-hydro/src/sea/airy.rs
+  45 crates/oxel-hydro/src/sea/far.rs
+  39 crates/oxel-hydro/src/sea/foam.rs
+   7 crates/oxel-hydro/src/sea/lip.rs
+   1 crates/oxel-hydro/src/sea/rim.rs
+   6 crates/oxel-hydro/src/sea/surf.rs
+  20 crates/oxel-hydro/src/sea/swell.rs
+  39 crates/oxel-hydro/src/sea/wind.rs
+  62 crates/oxel-hydro/src/sea/wind_sea.rs
    3 crates/oxel-sky/src/above.rs
   14 crates/oxel-sky/src/air.rs
   39 crates/oxel-sky/src/billows.rs
@@ -371,7 +371,7 @@
    7 crates/oxel-soil/src/snow/loft.rs
   12 crates/oxel-soil/src/snow/press.rs
   10 crates/oxel-soil/src/stream.rs
-1198 crates/oxel-space-render/src/lib.rs
+1198 crates/oxel-scene-render/src/space.rs
   16 crates/oxel-space/src/air.rs
   34 crates/oxel-space/src/auto.rs
   15 crates/oxel-space/src/brake.rs
@@ -404,11 +404,11 @@
    5 crates/oxel-systems/src/shared.rs
    2 crates/oxel-systems/src/skin/form.rs
    4 crates/oxel-systems/src/skin/meet.rs
-   5 crates/oxel-vehicle-render/src/model.rs
-  64 crates/oxel-vehicle-render/src/rig.rs
-  28 crates/oxel-vehicle-render/src/truck/mod.rs
-  34 crates/oxel-vehicle-render/src/truck/pickup.rs
-   9 crates/oxel-vehicle-render/src/truck/tyre.rs
+   5 crates/oxel-scene-render/src/vehicle/model.rs
+  64 crates/oxel-scene-render/src/vehicle/rig.rs
+  28 crates/oxel-scene-render/src/vehicle/truck/mod.rs
+  34 crates/oxel-scene-render/src/vehicle/truck/pickup.rs
+   9 crates/oxel-scene-render/src/vehicle/truck/tyre.rs
   22 crates/oxel-vehicle/src/build.rs
  150 crates/oxel-vehicle/src/fleet/buggy.rs
  193 crates/oxel-vehicle/src/fleet/motorcycle.rs
@@ -471,18 +471,18 @@
  253 crates/oxel-walker/src/swim.rs
   38 crates/oxel-walker/src/tool.rs
   17 crates/oxel-walker/src/water.rs
-  21 crates/oxel-whitewater/src/air.rs
-  11 crates/oxel-whitewater/src/block.rs
-   1 crates/oxel-whitewater/src/carry.rs
-   2 crates/oxel-whitewater/src/churn.rs
-   7 crates/oxel-whitewater/src/foam.rs
-   3 crates/oxel-whitewater/src/leap.rs
-   4 crates/oxel-whitewater/src/press.rs
-   3 crates/oxel-whitewater/src/race.rs
-   2 crates/oxel-whitewater/src/shares.rs
-   2 crates/oxel-whitewater/src/solid.rs
-   5 crates/oxel-whitewater/src/spinner.rs
-   6 crates/oxel-whitewater/src/world.rs
+  21 crates/oxel-boat/src/whitewater/air.rs
+  11 crates/oxel-boat/src/whitewater/block.rs
+   1 crates/oxel-boat/src/whitewater/carry.rs
+   2 crates/oxel-boat/src/whitewater/churn.rs
+   7 crates/oxel-boat/src/whitewater/foam.rs
+   3 crates/oxel-boat/src/whitewater/leap.rs
+   4 crates/oxel-boat/src/whitewater/press.rs
+   3 crates/oxel-boat/src/whitewater/race.rs
+   2 crates/oxel-boat/src/whitewater/shares.rs
+   2 crates/oxel-boat/src/whitewater/solid.rs
+   5 crates/oxel-boat/src/whitewater/spinner.rs
+   6 crates/oxel-boat/src/whitewater/world.rs
   23 games/lab/src/craft/boat.rs
   46 games/lab/src/craft/boat/bail.rs
    4 games/lab/src/craft/boat/crew.rs

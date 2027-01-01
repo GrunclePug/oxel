@@ -16,7 +16,7 @@ fn clothes_fitting_poses() {
     for card in FLEET {
         if !card.is_pickup()
             && *card != boat::SKIFF
-            && !oxel_vehicle_render::kinds().any(|kind| kind.key == card.key)
+            && !oxel_scene_render::vehicle::kinds().any(|kind| kind.key == card.key)
         {
             continue;
         }

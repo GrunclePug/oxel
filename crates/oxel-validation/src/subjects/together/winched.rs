@@ -3,7 +3,7 @@
 use super::Lines;
 use crate::{Bench, tick, ticks};
 use oxel_ground::Location;
-use oxel_validation_scenes::winched::*;
+use crate::scenes::winched::*;
 use rayon::prelude::*;
 
 /// What the roots in the plate weigh over stem and crown, as `oxel-plants` has it.

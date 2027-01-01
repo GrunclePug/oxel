@@ -1,5 +1,5 @@
 //! Waves from the horizon to the wet sand, against tanks and theory. Numbers and
-//! sources are in `crates/oxel-sea/data/expected.json`, tables in `crates/oxel-sea/data`.
+//! sources are in `crates/oxel-hydro/data/sea/expected.json`, tables in `crates/oxel-hydro/data/sea`.
 use crate::{Bench, Rig, Targets};
 use std::sync::LazyLock;
 
@@ -14,7 +14,7 @@ mod tank;
 mod wind;
 
 static TARGETS: LazyLock<Targets> =
-    LazyLock::new(|| Targets::read(include_str!("../../../oxel-sea/data/expected.json")));
+    LazyLock::new(|| Targets::read(include_str!("../../../oxel-hydro/data/sea/expected.json")));
 
 /// Readings by the id of their target.
 type Rows = Vec<(String, f64)>;
@@ -157,7 +157,7 @@ rigs! {
 mod tests {
     use super::*;
 
-    /// Targets in `crates/oxel-sea/data/expected.json` that no rig reads, by the start of their id.
+    /// Targets in `crates/oxel-hydro/data/sea/expected.json` that no rig reads, by the start of their id.
     const LATER: [(&str, &str); 2] = [
         (
             "cost.",

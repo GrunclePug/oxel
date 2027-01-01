@@ -17,14 +17,14 @@ use crate::craft::Card;
 pub use crate::craft::poles::Pole;
 use anyhow::{Result, bail};
 use egui::Color32;
-use oxel_divide::{Scenario, open, season};
+use oxel_ground::divide::{Scenario, open, season};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
 use oxel_ground_render::{Mark, Sun, WaterKind};
-use oxel_planet::places::{PLACES, Place, planet};
+use oxel_space::terrain::places::{PLACES, Place, planet};
 use oxel_plants::woods::Plan;
-pub use oxel_props as things;
-pub use oxel_roads_render as road;
-use oxel_validation_scenes::{Show, scene::Stand};
+pub use oxel_bodies::props as things;
+pub use oxel_scene_render::roads as road;
+use oxel_validation::scenes::{Show, scene::Stand};
 use std::{f64::consts::FRAC_PI_2, sync::LazyLock};
 
 pub struct Map {
@@ -42,7 +42,7 @@ pub struct Map {
     pub paint: [f32; 3],
     /// Of the emblem in the panel.
     pub colour: Color32,
-    build: fn(&Site, u32, oxel_planet::tuning::Covering) -> Domain,
+    build: fn(&Site, u32, oxel_space::terrain::tuning::Covering) -> Domain,
     /// What grows there.
     pub woods: fn(&Site) -> Option<&'static Plan>,
     /// Whether places have names to show, such as the kind of their snow.
@@ -166,7 +166,7 @@ const fn survey(key: &'static str, label: &'static str, scenario: Scenario) -> S
 }
 /// Every scene, by the second half of the name of its rig.
 fn fixtures() -> Vec<Site> {
-    let shown = oxel_validation_scenes::SHOWS.iter();
+    let shown = oxel_validation::scenes::SHOWS.iter();
     shown
         .map(|show| Site {
             show: Some(show),
@@ -544,13 +544,13 @@ impl Map {
     }
     /// The land with the pickup in the middle of it, before the berths are filled.
     pub fn world(&self, site: &Site, seed: u32) -> Domain {
-        self.world_with(site, seed, oxel_planet::places::covering())
+        self.world_with(site, seed, oxel_space::terrain::places::covering())
     }
     pub fn world_with(
         &self,
         site: &Site,
         seed: u32,
-        covering: oxel_planet::tuning::Covering,
+        covering: oxel_space::terrain::tuning::Covering,
     ) -> Domain {
         (self.build)(site, seed, covering)
     }

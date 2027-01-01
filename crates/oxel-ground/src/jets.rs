@@ -14,7 +14,7 @@ use crate::{
     ground::GroundCell,
     workers,
 };
-use oxel_burn::{
+use oxel_vehicle::burn::{
     blast::{Blast, Load, Reach},
     plume::{drop_size, spray_onset, torn},
     scour::{Soil, TAKES, damp, dirt_onset, escapes, follows},
@@ -94,7 +94,7 @@ const CLAY: [f64; 4] = [0., 0.01, 0.1, 0.3];
 impl Domain {
     /// Lets jets blow on the ground, the snow and the water of this world. Hand
     /// over the port in which their owner shows them, such as
-    /// [`oxel_burn::system::Rocket::blasts`]. What they did is in the port
+    /// [`oxel_vehicle::burn::system::Rocket::blasts`]. What they did is in the port
     /// that you get. Jets that are off cost nothing.
     ///
     /// They work within 20 m of where the first of them meets the ground.

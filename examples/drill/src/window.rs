@@ -3,7 +3,7 @@ use crate::{
     picture::{Gpu, Picture},
 };
 use anyhow::Result;
-use oxel_window::{Play, Screen};
+use oxel_input::window::{Play, Screen};
 use std::{
     collections::{BTreeSet, VecDeque},
     sync::Arc,
@@ -21,7 +21,7 @@ pub fn play(game: Game, size: [u32; 2]) -> Result<()> {
     let attributes = Window::default_attributes()
         .with_title("Drill")
         .with_inner_size(PhysicalSize::new(size[0], size[1]));
-    oxel_window::play::<60, _>(attributes, |window| {
+    oxel_input::window::play::<60, _>(attributes, |window| {
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone())?;
         let gpu = Gpu::new(&instance, Some(&surface))?;

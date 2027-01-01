@@ -4,7 +4,7 @@
 use super::Lines;
 use crate::{Bench, tick, ticks};
 use oxel_ground::CELL;
-use oxel_validation_scenes::splash::*;
+use crate::scenes::splash::*;
 use rayon::prelude::*;
 use std::f64::consts::PI;
 

@@ -7,7 +7,7 @@ use oxel_chunks::{
     Address, Band, Brick, BrickId, Commit, DIFF, Diff, Edit, Header, Layout, Merge, Prepared,
     Quantity, Record, Slice, Time, WorldStore,
 };
-use oxel_net::{Proposal, loopback::Datagram};
+use crate::net::{Proposal, loopback::Datagram};
 use std::path::Path;
 
 const WORLD: u64 = 2;

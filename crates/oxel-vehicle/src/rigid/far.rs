@@ -685,7 +685,7 @@ impl Carrier {
         v: f64,
         mass: f64,
         force: f64,
-        pull: oxel_burn::gears::Pull,
+        pull: crate::burn::gears::Pull,
         h: f64,
     ) -> [f64; 3] {
         let ratio = self.inv_radius / self.count;

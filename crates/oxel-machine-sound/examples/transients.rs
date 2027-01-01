@@ -6,7 +6,7 @@ use oxel_audio::{
     Listener, SAMPLE_RATE,
     live::{Path, Scene},
 };
-use oxel_burn::{
+use oxel_vehicle::burn::{
     gas::Gas,
     piston::{Make, Motor, Pedal, rpm},
 };

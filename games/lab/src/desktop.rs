@@ -21,8 +21,8 @@ use oxel_ground::systems::{
 };
 use oxel_ground_render::Driver;
 use oxel_ground_render::{Gpu, Meter, texture};
-use oxel_plants_render::Nursery;
-use oxel_window::{Pace, Screen};
+use oxel_scene_render::plants::Nursery;
+use oxel_input::window::{Pace, Screen};
 use serde_json::Value as Json;
 use std::{
     fs::File,
@@ -93,7 +93,7 @@ pub fn run(mut options: Options) -> Result<()> {
         farewell: None,
         error: None,
     };
-    let ran = oxel_window::run(event_loop, &mut app);
+    let ran = oxel_input::window::run(event_loop, &mut app);
     // Even a window-system error must wait for the last ground writer. Each
     // arrival owns the previous world's farewell until the slot is released.
     app.leave();
@@ -166,7 +166,7 @@ impl Application {
         }));
     }
 }
-impl oxel_window::Client for Application {
+impl oxel_input::window::Client for Application {
     fn open_window(&mut self, events: &ActiveEventLoop) {
         let Some(begun) = self.begun.take() else {
             return;

@@ -30,7 +30,7 @@ use oxel_ground::{
     systems::{Look, Port, Slot, params::Params},
 };
 use oxel_ground_render::{Flame, Light, Part};
-use oxel_validation_scenes::scene::Seen;
+use oxel_validation::scenes::scene::Seen;
 use oxel_walker::skeleton::{Placed, Pose};
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -120,7 +120,7 @@ pub struct Eye {
     /// How far down it looks by itself, rad, to have the instruments in view.
     pub down: f64,
 }
-pub use oxel_vehicle_render::Shape;
+pub use oxel_scene_render::vehicle::Shape;
 
 impl Card {
     pub fn find(key: &str) -> Option<&'static Card> {
@@ -266,13 +266,13 @@ pub trait Craft: Send {
         None
     }
     /// Where a person stands and grips when working at a bench.
-    fn bench_worker(&self, _world: &Domain) -> Option<oxel_bolts::Worker> {
+    fn bench_worker(&self, _world: &Domain) -> Option<oxel_bodies::bolts::Worker> {
         None
     }
     /// Stand and grip at a bench while the player holds the bench's helm.
-    fn attend(&mut self, _worker: Option<oxel_bolts::Worker>) {}
+    fn attend(&mut self, _worker: Option<oxel_bodies::bolts::Worker>) {}
     /// Refresh rendered hand grips after the bench has stepped so they never lag one tick.
-    fn refresh_attend(&mut self, _worker: Option<oxel_bolts::Worker>) {}
+    fn refresh_attend(&mut self, _worker: Option<oxel_bodies::bolts::Worker>) {}
     /// Equip and step handheld tools (shovel, chainsaw, winch hook) on foot.
     /// Returns a shovel bite `(at, brush, duration)` when the blade bites ground,
     /// and whether a chainsaw cut finished this tick.
@@ -426,7 +426,7 @@ pub struct Shown {
     /// Their `shape` counts through the shapes of the card.
     pub parts: Vec<Part>,
     /// Loaded tyres by index into parts. The wheel and coat share the plane.
-    pub contacts: Vec<oxel_vehicle_render::rig::Tread>,
+    pub contacts: Vec<oxel_scene_render::vehicle::rig::Tread>,
     /// Its wheels, if they are drawn by somebody else.
     pub hubs: Vec<(Location, [f64; 4])>,
     /// Its own shapes in place of those of the card, as many as those, and a number that
@@ -449,7 +449,7 @@ pub struct Shown {
     /// Waves it makes, finer than the water of the world can carry.
     pub wake: Option<Wake>,
     /// Water that it stirs, finer still.
-    pub churn: Option<oxel_whitewater::Shown>,
+    pub churn: Option<oxel_boat::whitewater::Shown>,
     /// The person that this is, to be blended whole.
     pub person: Option<oxel_walker::Shown>,
     /// People who sit in it.

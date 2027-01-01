@@ -14,7 +14,7 @@ use crate::{
     ground::mineral,
     wind::{Breeze, Flow},
 };
-use oxel_burn::blast::Reach;
+use oxel_vehicle::burn::blast::Reach;
 use oxel_hydro::{Seam, Sheet, Spray, Wake};
 use oxel_soil::{
     BreakupParams, Grain, Ground, TreadRelease, bearing_pressure_with, collide_all,

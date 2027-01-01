@@ -9,7 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-oxel-matter.workspace = true
+oxel-soil.workspace = true
 oxel-systems.workspace = true
 rayon.workspace = true
 serde.workspace = true

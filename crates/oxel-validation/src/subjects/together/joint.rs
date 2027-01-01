@@ -4,13 +4,13 @@
 use super::Lines;
 use crate::{Bench, subjects::matter};
 use glam::DVec3 as V;
-use oxel_bolts::{
+use oxel_bodies::bolts::{
     Stuff, Tool,
     bed::Sheet,
     part::{first, six},
 };
-use oxel_matter::{Memory, Room, Soft};
-use oxel_validation_scenes::joint::*;
+use oxel_soil::matter::{Memory, Room, Soft};
+use crate::scenes::joint::*;
 use rayon::prelude::*;
 use std::f64::consts::{PI, TAU};
 

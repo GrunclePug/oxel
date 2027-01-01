@@ -6,7 +6,7 @@ What sticks to things: a texture over the whole surface of any object that says 
 
 - **A texture over any mesh (`Surface`)**: triangles become charts on a picture of 8x8-texel tiles. Each texel knows its place, normal and exact area, and its links to its neighbours lead across every seam. It also knows from which sides something can come to it in a straight line, so a roof keeps rain off and nothing gets inside. All objects of one shape share it.
 - **What lies there (`Coat`)**: for each texel and material one 32-bit whole number, 24 bits of weight in steps of 10 mg/m² up to 168 kg/m² and 8 bits of packing, from which its thickness follows. Tiles exist only where something sticks. What a tile covers is in one place, and tiles that lie close together form groups, so what is far from a group passes it by at once.
-- **What motion does (`Coat::step`)**: gravity, turning and shaking pull at each texel. By the laws in `oxel_matter::coating` the layer holds, creeps, runs, gathers at edges, or leaves as a `Piece` with the velocity of the place where it was.
+- **What motion does (`Coat::step`)**: gravity, turning and shaking pull at each texel. By the laws in `oxel_soil::matter::coating` the layer holds, creeps, runs, gathers at edges, or leaves as a `Piece` with the velocity of the place where it was.
 - **What the air does (`Air`, `Cloud`)**: rain, snow, spray and dust stay on the faces that come towards them. Water dries (Penman 1948), freezes and thaws with the heat of the skin below it.
 - **What it dips into (`dip`, `Bed`)**: all of a thing that reaches below the surface of soil, snow or water is in contact, sides and underneath included. What comes out of the ground takes a layer along whose thickness follows from its strength, and leaves some on the next road. Water soaks it, wears it off, and leaves a film.
 - **What hits it (`splash`)**: a lump of mud or snow comes down as a crowd of splats on the side that it came to, long ones where it comes in low. What does not hold goes back to whoever threw it.
@@ -95,7 +95,7 @@ Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers
 - A finite bed supplies each contact in surface order. Workers can read its cached heights together, update the films on separate objects and share the tiles of a large object.
 - Objects are rigid. A person, a cloth or a tree needs a motion for each of its parts.
 - A shape shelters itself. A moving component can also supply a `Shelter` in the frame of its carrier. The pickup uses the body boxes for the path from the sky to its wheels. Separate objects in the wider scene do not cast these rain shadows.
-- Retention on rough or dirty finishes and the strength of dried mud are estimates. See the table above and `oxel_matter::coating` for the assumptions.
+- Retention on rough or dirty finishes and the strength of dried mud are estimates. See the table above and `oxel_soil::matter::coating` for the assumptions.
 
 ## Tests
 

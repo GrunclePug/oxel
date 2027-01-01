@@ -2,6 +2,7 @@
 //! [`Build`], and [`Vehicle`] drives any of them: a pickup, a motorcycle, a truck on
 //! six wheels. Its wheels, driveline, panels and frame meet the world only through
 //! [`Road`], in a local right-handed frame with y up, in SI units.
+pub mod burn;
 pub mod build;
 pub mod fleet;
 pub mod rigid;

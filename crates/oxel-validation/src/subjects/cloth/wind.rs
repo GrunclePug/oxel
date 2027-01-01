@@ -2,7 +2,7 @@
 use super::{Rows, all};
 use crate::tick;
 use glam::{DVec3, Vec3A};
-use oxel_cloth::{Cloth, Fabric, Sheet, Weave, place::MOST};
+use oxel_bodies::cloth::{Cloth, Fabric, Sheet, Weave, place::MOST};
 
 const AIR: f64 = 1.2;
 

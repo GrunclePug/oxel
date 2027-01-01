@@ -110,7 +110,7 @@ impl Boat {
     /// area a patch covers in a player's view falls as inverse distance squared.
     /// Hand the outer tiles to the lake sooner, leaving full cells at the screws.
     pub(crate) fn wash_tiles(&self) -> usize {
-        use oxel_whitewater::race::{MOST, REACH};
+        use crate::whitewater::race::{MOST, REACH};
         if !self.detail.enabled {
             return MOST;
         }

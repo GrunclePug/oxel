@@ -3,7 +3,7 @@
 //! and strength each have to arrive in the next part.
 use crate::{Bench, scaled};
 use oxel_ground::Column;
-use oxel_validation_scenes::thaw::*;
+use crate::scenes::thaw::*;
 use rayon::prelude::*;
 
 /// Melting ice, J/kg, and warming it, J/kg K.

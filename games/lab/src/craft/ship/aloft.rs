@@ -12,7 +12,7 @@ use oxel_ground::{
     systems::Time,
 };
 use oxel_ground_render::{Globe, MESH_ENDS, Scene, Shrouding, camera::Orbit};
-use oxel_planet::places::{Place, SHAPE};
+use oxel_space::terrain::places::{Place, SHAPE};
 use oxel_space::{Chart, degrees};
 use std::sync::Arc;
 
@@ -383,7 +383,7 @@ mod tests {
     /// The camera jumped by 65 m.
     #[test]
     fn the_camera_stays_when_the_real_planet_comes() {
-        oxel_planet::places::planet().unwrap();
+        oxel_space::terrain::places::planet().unwrap();
         let mut aloft = Aloft::default();
         let mut camera = Orbit {
             target: Location::ZERO.translated([200., 5., -80.]),
@@ -409,7 +409,7 @@ mod tests {
     /// Without a ship the mesh stayed for good, however high the camera went.
     #[test]
     fn the_mesh_ends_above_a_place_of_the_planet_as_well() {
-        oxel_planet::places::planet().unwrap();
+        oxel_space::terrain::places::planet().unwrap();
         let place = Place::find("bay").expect("a place of the planet");
         let crafts = [Shown::new(&ORBITER, Location::ZERO)];
         let mut aloft = Aloft::default();

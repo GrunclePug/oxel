@@ -8,7 +8,7 @@ use crate::{
     touch::{Answers, Footing, Sole, Touch, solve},
 };
 use glam::{DMat3, DQuat, DVec3};
-use oxel_burn::{
+use oxel_vehicle::burn::{
     engine::{Design as Plan, Engine, Pump},
     gas::{Gas, METHANE, OXYGEN},
     table::Table,
@@ -555,7 +555,7 @@ impl Ship {
             .filter(|&i| !self.design.stores[i].screen)
             .map(|i| {
                 let height = 2. * (0.75 * self.stores[i].volume / std::f64::consts::PI).cbrt();
-                oxel_burn::tank::settling(height, pull)
+                oxel_vehicle::burn::tank::settling(height, pull)
             })
             .fold(0., f64::max)
     }

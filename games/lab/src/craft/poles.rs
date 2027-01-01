@@ -5,7 +5,7 @@ use glam::{DVec3, dvec3};
 use oxel_bodies::{Bodies, Rod, Section, Stuff};
 use oxel_ground::{Domain, Location};
 use oxel_ground_render::{Gpu, Part, SolidVertex, Solids};
-use oxel_props::{
+use oxel_bodies::props::{
     marked,
     splinter::{ROUND, inside, jag},
 };

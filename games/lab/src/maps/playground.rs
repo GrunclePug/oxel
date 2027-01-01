@@ -13,7 +13,7 @@ use oxel_plants::{
     species::{BIRCH, PINE},
     woods::Plan,
 };
-use oxel_props::{
+use oxel_bodies::props::{
     Kind, Thing,
     kinds::{self, Hold, Matter},
 };

@@ -1,4 +1,4 @@
-use oxel_divide::{Divide, Scenario, open};
+use oxel_ground::divide::{Divide, Scenario, open};
 use oxel_ground::{Brush, CELL, Controls, Location, Material, Mesh, Tool};
 #[test]
 fn host_can_reuse_mesh_on_a_scenario_change() {

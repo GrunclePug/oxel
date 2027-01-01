@@ -11,7 +11,7 @@ use oxel_boat::{
     vessel::Vessel,
 };
 use oxel_ground::{Brush, Contact, Ground, Location, Tool, systems::ground::Surface};
-use oxel_net::{Drive, Request, Snapshot, loopback::Conditions};
+use crate::net::{Drive, Request, Snapshot, loopback::Conditions};
 use oxel_vehicle::{Road, Vehicle};
 use std::num::NonZeroU32;
 

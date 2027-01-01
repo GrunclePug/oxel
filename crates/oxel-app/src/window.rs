@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use oxel_core::{Game, Snapshot};
 use oxel_render::{AdapterChoice, Gpu, RenderConfig, RenderState, Renderer, UiDrawList};
-use oxel_window::Screen;
+use oxel_input::window::Screen;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -87,7 +87,7 @@ pub(crate) fn run<'a, G: Game>(
     // A game without terrain has its session already; one with terrain
     // sets up its saves when the session starts.
     app.start_saves();
-    let result = oxel_window::run(event_loop, &mut app).context("run event loop");
+    let result = oxel_input::window::run(event_loop, &mut app).context("run event loop");
     app.finish_write();
     let result = match (result, app.error) {
         (_, Some(e)) | (Err(e), None) => Err(e),
@@ -1019,7 +1019,7 @@ impl View {
     }
 }
 
-impl<G: Game> oxel_window::Client for App<'_, G> {
+impl<G: Game> oxel_input::window::Client for App<'_, G> {
     fn open_window(&mut self, event_loop: &ActiveEventLoop) {
         if self.view.is_some() || self.error.is_some() {
             return;
