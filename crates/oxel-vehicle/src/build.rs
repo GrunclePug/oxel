@@ -511,6 +511,13 @@ params! {
     }
 }
 params! {
+    /// Delay of a foot brake. Only vehicles with that pedal offer it.
+    pub(crate) struct BrakePedal {
+        /// Until the brakes take hold all the way, and let go.
+        pub bites: f64 = 0.15, "brake delay" [0.0..=2., "s", 0.05];
+    }
+}
+params! {
     /// What helps the driver.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Aids {
@@ -567,7 +574,7 @@ params! {
         /// Times idle speed below which an engine without gas stops creeping.
         pub idle_release: f64 = 1.5, "release at idle" [1.0..=3., "×", 0.05];
         /// Until the brakes take hold all the way, and let go.
-        pub bites: f64 = 0.15, "brake delay" [0.0..=2., "s", 0.05];
+        pub bites: f64 = BrakePedal::default().bites;
         /// Up to this speed it takes a gear against the way that it rolls. Above it the pedal
         /// for the other direction brakes.
         pub turns_back: f64 = 1.5, "takes reverse below" [0.0..=20., unit::KMH, 1. / 3.6];

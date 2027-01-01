@@ -13,7 +13,9 @@
 //! car.rebuild(tuned.build());
 //! assert_eq!(car.power.make.size, 2. * fleet::rally().engine.size);
 //! ```
-use crate::build::{Axes, Axle, Bar, Build, Drives, Mount, Throttle, TreadDesign, possible};
+use crate::build::{
+    Axes, Axle, Bar, BrakePedal, Build, Drives, Mount, Throttle, TreadDesign, possible,
+};
 use oxel_burn::{
     gears::{Coupling, Gears},
     piston::{Make, rpm},
@@ -24,6 +26,12 @@ use oxel_systems::{
 };
 use std::sync::Arc;
 
+params! {
+    struct Governor {
+        /// It gets no more fuel above this speed of the driven wheels.
+        speed: f64 = 45., "top speed" [1.0..=200., unit::KMH, 5. / 3.6];
+    }
+}
 params! {
     /// An engine, by what a driver feels of it.
     #[derive(Clone, Debug, PartialEq)]
@@ -46,8 +54,8 @@ params! {
         pub mixture: f64 = 0.88, "air to fuel" [0.6..=1.2, "", 0.01];
         /// Of its starter as it takes hold.
         pub starter: f64 = 160., "starter" [0.0..=2e3, "N m", 10.];
-        /// It gets no more fuel above this speed of the vehicle.
-        pub governed: f64 = 45., "top speed" [1.0..=200., unit::KMH, 5. / 3.6];
+        /// Only where a wheel speed governor is fitted.
+        pub governed: f64 = Governor::default().speed;
     }
 }
 params! {
@@ -201,7 +209,15 @@ impl Tuning {
 }
 impl Part for Tuning {
     fn walk(&mut self, made: &Self, spec: &'static Spec, to: &mut Walk<'_>) {
-        to.group("engine", |to| self.engine.walk(&made.engine, spec, to));
+        to.group("engine", |to| {
+            self.engine.walk(&made.engine, spec, to);
+            if made.build.rider.is_none() {
+                let make = |speed| Governor { speed };
+                let mut limit = make(self.engine.governed);
+                limit.walk(&make(made.engine.governed), spec, to);
+                self.engine.governed = limit.speed;
+            }
+        });
         to.group("gearbox", |to| self.gearbox.walk(&made.gearbox, spec, to));
         if made
             .build
@@ -238,6 +254,12 @@ impl Part for Tuning {
         to.group("grip", |to| now.grips.walk(&made.grips, spec, to));
         to.group("driver aids", |to| {
             now.aids.walk(&made.aids, spec, to);
+            if now.rider.is_none() {
+                let make = |bites| BrakePedal { bites };
+                let mut pedal = make(now.aids.bites);
+                pedal.walk(&make(made.aids.bites), spec, to);
+                now.aids.bites = pedal.bites;
+            }
             speeds(&mut now.aids.walks, &made.aids.walks, &ABS, to);
         });
         if let (Some(now), Some(made)) = (&mut now.rider, &made.rider) {

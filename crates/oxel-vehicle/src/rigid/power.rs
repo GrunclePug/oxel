@@ -60,13 +60,13 @@ pub(super) struct Around {
     pub idle_release: f64,
     /// The share of the pedal by which the gears change.
     pub unhurried: f64,
-    /// The share of the pedal that a rider lets through, and N m on the wheels up to
-    /// which they let the clutch bite.
+    /// The share of the pedal let through by traction control, and
+    /// N m on the wheels up to which it lets the clutch bite.
     pub eases: f64,
     pub bears: f64,
-    /// How fast the driven wheels would turn if they rolled, rad/s, where somebody shifts by
-    /// that.
-    pub goes: Option<f64>,
+    /// On a motorcycle the rider shifts by the speed the rear wheel
+    /// would have if it rolled, rad/s.
+    pub rider_roll: Option<f64>,
     /// See [`Feel::keeps`].
     pub keeps: bool,
 }
@@ -186,7 +186,12 @@ impl Power {
             s if s < 0. => Lever::Reverse,
             _ => Lever::Neutral,
         };
-        let asks = asked.abs() * (self.governed - wheels.abs()).clamp(0., 1.);
+        // A spinning rear wheel can pass road top speed well below
+        // redline. Only the crank limiter cuts fuel on a motorcycle.
+        let mut asks = asked.abs();
+        if around.rider_roll.is_none() {
+            asks *= (self.governed - wheels.abs()).clamp(0., 1.);
+        }
         self.pull = self.drive.step(
             &self.make,
             &self.gears,
@@ -195,7 +200,7 @@ impl Power {
                 gas: asks * around.eases,
                 asks: asks * around.unhurried,
                 bears: around.bears,
-                goes: around.goes.unwrap_or(f64::INFINITY),
+                goes: around.rider_roll.unwrap_or(f64::INFINITY),
                 keeps: around.keeps,
             },
             !self.drowned() && !input.engine_off,

@@ -18,6 +18,9 @@ pub const MOVED: &[Move] = &[
     ("boat/hull/centre of mass, ahead", "", 1.),
     ("boat/hull/gyration, pitch", "", 1.),
     ("boat/hull/gyration, roll", "", 1.),
+    // On two wheels the hand controls belong to the player.
+    ("motorcycle/engine/top speed", "", 1.),
+    ("motorcycle/driver aids/brake delay", "", 1.),
 ];
 
 #[cfg(test)]
@@ -130,6 +133,22 @@ mod tests {
             Some(&Value::Number(1.165e6))
         );
         assert!(!saved.values.contains_key("boat/engine/power"));
+    }
+
+    #[test]
+    fn a_riders_old_driving_aids_are_retired_only_on_the_motorcycle() {
+        let mut saved = Configuration::default();
+        for craft in ["motorcycle", "pickup"] {
+            for path in ["engine/top speed", "driver aids/brake delay"] {
+                saved
+                    .values
+                    .insert(format!("{craft}/{path}"), Value::Number(1.));
+            }
+        }
+        let (saved, gone) = saved.moved(MOVED);
+        assert_eq!(gone.len(), 2);
+        assert_eq!(saved.values.len(), 2);
+        assert!(saved.values.keys().all(|p| p.starts_with("pickup/")));
     }
     /// What is saved under it today would move as well.
     #[test]

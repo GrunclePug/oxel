@@ -11,6 +11,7 @@ use oxel_vehicle::{
     tuning::Tuning,
 };
 use std::sync::Arc;
+mod balance;
 mod ford;
 mod rider;
 mod steering;
