@@ -14,6 +14,16 @@ params! {
     /// How a person swings and reaches with tools in their hands.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct ToolTuning {
+        /// Share of each arm available for a low cut, leaving the elbow bent.
+        pub stoop_reach: f64 = 0.93, "low grip reach" [0.7..=0.98, unit::PERCENT, 0.01];
+        /// Least forward inclination of the trunk when bending to low work.
+        pub stoop_min: f64 = 0.3, "working lean" [0.0..=0.6, unit::DEGREE, 0.01];
+        /// Greatest inclination from upright while keeping the back straight.
+        pub stoop_max: f64 = 1.7, "deepest working lean" [1.0..=1.85, unit::DEGREE, 0.01];
+        /// Lower the hips by at least this much for a stable working stance.
+        pub stoop_drop: f64 = 0.08, "working knee bend" [0.0..=0.2, unit::CENTIMETRE, 0.01];
+        /// Effort of bowing the trunk versus bending the legs at the same reach.
+        pub stoop_weight: f64 = 0.12, "cost of a bent back" [0.01..=0.5, "m²/rad²", 0.01];
         /// One full shovel stroke: wind-up, thrust, scoop and toss.
         pub shovel_cycle: f64 = 1.15, "shovel stroke" [0.4..=3.0, "s", 0.05];
         /// Farthest ground spot a person reaches with the shovel blade from their hips.
@@ -412,6 +422,23 @@ params! {
     }
 }
 
+impl SawRig {
+    /// Centreline of the exposed guide bar, in the axes of the housing.
+    pub fn bar(self) -> [Vec3; 2] {
+        let m = MeshDims::default();
+        [-1., 1.].map(|end| [m.bar_x, self.rear_y, m.bar_cz + end * m.bar_hl])
+    }
+    /// The rounded sprocket projects past the end of the straight rails.
+    pub fn nose(self) -> f64 {
+        self.bar()[1][2] + MeshDims::default().bar_hh
+    }
+    /// Distance from the centreline to the tips of the teeth.
+    pub fn edge(self) -> f64 {
+        let m = MeshDims::default();
+        m.bar_hh + m.chain_ht
+    }
+}
+
 /// Which built-in tool shape this is. Custom tools use [`ToolKind::Custom`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
@@ -464,6 +491,84 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
+    fn hands(self, pose: Placed) -> [Option<Touch>; 2] {
+        let mut hands = [None; 2];
+        for (i, grip) in self.grips.iter().enumerate() {
+            if let Some(g) = grip {
+                let hand_at = add(pose.at, rotate(pose.turn, g.at));
+                let palm = unit_or(rotate(pose.turn, g.palm), Z);
+                let thumb = unit_or(rotate(pose.turn, g.thumb), Y);
+                let along = if i == 0 {
+                    unit_or(cross(thumb, palm), Y)
+                } else {
+                    unit_or(cross(palm, thumb), Y)
+                };
+                hands[i] = Some(Touch {
+                    at: hand_at,
+                    palm,
+                    along,
+                    curl: g.curl,
+                });
+            }
+        }
+        hands
+    }
+
+    /// Compare the two actual hands with the current moving handles, even
+    /// before the next step of the arm solver picks up the new targets.
+    pub fn grip_gap(&self, who: &Person, target: Placed) -> f64 {
+        who.shown().handle_gap(self.hands(target))
+    }
+
+    /// Squat and bow until *both* wrists are within reach. The shoulders
+    /// travel on arcs about the hips. At each angle the horizontal distance
+    /// leaves a known length for the vertical reach of each arm.
+    pub fn stoop(&self, who: &Person, target: Placed, floor: f64, tuning: &ToolTuning) -> [f64; 2] {
+        use crate::{
+            person::STAND,
+            pose::shoulders,
+            skeleton::{Joint, PERSON},
+        };
+        let size = who.stature.scale();
+        let relative = who.shown().place.local[1] - floor - STAND;
+        let wrists = self.hands(target).map(|touch| {
+            touch.map(|touch| {
+                let mut at = touch.wrist(who.reach, touch.along);
+                at[1] += relative;
+                at
+            })
+        });
+        let [upper, lower, hand] = [Joint::UpperArmL, Joint::ForearmL, Joint::HandL]
+            .map(|j| PERSON.fitted(j as usize, size));
+        // Leave the elbow slightly bent, reserving clavicle extension for
+        // changes of level as the soles settle into the ground.
+        let arm = tuning.stoop_reach * (norm(sub(upper, lower)) + norm(sub(lower, hand)));
+        let mut best = (f64::INFINITY, [0.; 2]);
+        const ANGLES: u32 = 56;
+        let step = (tuning.stoop_max - tuning.stoop_min) / f64::from(ANGLES);
+        for i in 0..=ANGLES {
+            let bow = tuning.stoop_min + step * f64::from(i);
+            let shoulder = shoulders(who.yaw(), bow, size);
+            let gap: [Vec3; 2] =
+                std::array::from_fn(|i| wrists[i].map_or([0.; 3], |wrist| sub(shoulder[i], wrist)));
+            let down = gap
+                .map(|[x, y, z]| y - (arm * arm - x * x - z * z).max(0.).sqrt())
+                .into_iter()
+                .fold(tuning.stoop_drop, f64::max)
+                .min(STAND - who.habit.squat);
+            let short = gap
+                .map(|[x, y, z]| norm([x, y - down, z]) - arm)
+                .into_iter()
+                .fold(0., f64::max);
+            // Prefer a straight back to deep knee flexion with the same reach.
+            let cost = 100. * short + down.powi(2) + tuning.stoop_weight * bow.powi(2);
+            if cost < best.0 {
+                best = (cost, [down, bow]);
+            }
+        }
+        best.1
+    }
+
     /// Long-handled garden/trenching shovel matching `person.glb`'s `"shovel"` mesh:
     /// cutting edge at `[0, 0, 0]`, shaft up `+Y` to `1.20 m`, dish facing `+Z`.
     /// Wear marks on the shaft sit at `y = 0.62 m` (front) and `y = 1.02 m` (rear).
@@ -848,26 +953,7 @@ impl Wield {
             turn: world_rot,
         };
 
-        let mut hands = [None; 2];
-        for (i, grip) in spec.grips.iter().enumerate() {
-            if let Some(g) = grip {
-                let hand_at = add(world_at, rotate(world_rot, g.at));
-                let palm = unit_or(rotate(world_rot, g.palm), Z);
-                let thumb = unit_or(rotate(world_rot, g.thumb), Y);
-                let along = if i == 0 {
-                    unit_or(cross(thumb, palm), Y)
-                } else {
-                    unit_or(cross(palm, thumb), Y)
-                };
-                hands[i] = Some(Touch {
-                    at: hand_at,
-                    palm,
-                    along,
-                    curl: g.curl,
-                });
-            }
-        }
-        person.hands = hands;
+        person.hands = spec.hands(pose);
         let visible = if self.stowing {
             self.drawn > 0.
         } else {
@@ -877,14 +963,9 @@ impl Wield {
 
         let tip_world = hips.translated(add(world_at, rotate(world_rot, spec.tip)));
         let bar = (spec.kind == ToolKind::Chainsaw && visible).then(|| {
-            let m = MeshDims::default();
-            let r = self.saw_rig;
-            let base_local = [m.bar_x, r.rear_y, m.bar_cz - m.bar_hl];
-            let tip_local = [m.bar_x, r.rear_y, m.bar_cz + m.bar_hl];
-            [
-                hips.translated(add(world_at, rotate(world_rot, base_local))),
-                hips.translated(add(world_at, rotate(world_rot, tip_local))),
-            ]
+            self.saw_rig
+                .bar()
+                .map(|p| hips.translated(add(world_at, rotate(world_rot, p))))
         });
         Some(Bite {
             at: tip_world,

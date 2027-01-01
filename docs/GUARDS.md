@@ -117,6 +117,10 @@ world snapshot, propagation paths and mixer as a live game.
   `another_sawyer_can_continue_the_same_tree_after_a_pause` checks that
   a second operator inherits the exact kerf after eight seconds away
   and that one tick can only pay for one advance.
+- [Boot placement](../crates/oxel-walker/src/step.rs)
+  `a_working_stance_moves_the_foot_off_its_mark` closes the last 6 cm of
+  a stance with the rear boot already in position. A boot off by 49 mm or
+  turned by 0.56 rad still calls for a step and prevents a powered stroke.
 
 # Ground mesh guards
 

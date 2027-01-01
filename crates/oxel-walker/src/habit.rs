@@ -26,6 +26,10 @@ params! {
         pub beside: f64 = 0.17, "feet apart" [0.12..=0.4, unit::CENTIMETRE, 0.01];
         /// How far a foot of somebody who stands may be from that place.
         pub apart: f64 = 0.07, "closes the stride beyond" [0.03..=0.2, unit::CENTIMETRE, 0.01];
+        /// How close to its mark a boot must land before both hands may work.
+        pub working_gap: f64 = 0.045, "working stance tolerance" [0.015..=0.07, unit::CENTIMETRE, 0.005];
+        /// A foot moving faster than this cannot support a steady tool.
+        pub working_speed: f64 = 0.02, "working stance slip" [0.001..=0.06, "m/s", 0.001];
         /// Share of its time on the ground for which a foot is in front of the body. The
         /// heel of a walker comes down 0.3 m in front of the hips and the toes leave 0.4 m
         /// behind them at 1.3 m/s (CMU motion capture, 16_15 and 35_01).
