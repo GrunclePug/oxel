@@ -10,7 +10,6 @@ camera ground systems
 capture camera replay systems
 character asset core physics water
 chunks systems
-chunks-render chunks
 cloth bodies ground systems
 coat matter systems
 coat-render coat ground ground-render
@@ -28,7 +27,7 @@ ground-render camera chunks coat experimental ground hydro path upscale
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts camera capture chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants plants-render props props-render replay roads-render server space space-render validation-scenes vehicle vehicle-render walker whitewater window
+lab audio boat bodies bolts camera capture chunks coat coat-render divide drift ground ground-render input machine-sound planet plants plants-render props props-render replay roads-render server space space-render validation-scenes vehicle vehicle-render walker whitewater window
 landscape chunks core water
 lifeskill asset core inventory water
 machine-sound audio burn systems vehicle

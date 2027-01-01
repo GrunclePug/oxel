@@ -632,6 +632,3 @@ mod tests {
         assert!(find("nowhere").is_err() && MAPS[0].site(Some("slip")).is_err());
     }
 }
-
-#[cfg(all(test, feature = "ray-probe"))]
-mod ray_probe;

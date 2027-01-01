@@ -34,17 +34,3 @@ mod writer;
 #[cfg(feature = "disk")]
 pub use writer::{Completion, Writer};
 
-mod ray;
-pub use ray::*;
-pub mod ray_history;
-mod ray_pages;
-pub use ray_pages::{RayPages, RayPatch, RayWords};
-
-#[cfg(feature = "disk")]
-mod ray_store;
-#[cfg(feature = "disk")]
-pub use ray_store::{RayBands, RayCache};
-pub mod horizon;
-pub mod orbit;
-pub mod surface;
-pub mod travel;

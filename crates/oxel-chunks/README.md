@@ -56,4 +56,4 @@ After I/O errors close off-tick, reopen and compare the prepared receipt at that
 
 Read `at(version)` and pin its root across requests. On a gap, `walk` skips equal subtrees. For one subscription call `changes(old_root, new_root, low, high, visit)` with inclusive cube corners on one face and level. Split a seam into one box per face. Each `BandChange` gives the address, band and old and new values-object digests. An absent new digest resets the band to generated. Fetch only missing objects with `object(id)`. Pin both roots through delivery and discard a partial list on error. For a moving window, compare newly covered space against the generated root. Clients can `import_many` verified objects and `adopt` an authenticated root with partial coverage. Keep ten seconds of roots, one per minute for an hour, active readers and named saves. Between import batches, `collect` retains the head and supplied pins. Parent links alone do not retain history.
 
-See [measurements, sources and migration](MEASUREMENTS.md) and [ray queries, storage costs and the graphics probe](RAYS.md).
+See [measurements, sources and migration](MEASUREMENTS.md).

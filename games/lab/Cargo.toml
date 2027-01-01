@@ -12,7 +12,6 @@ repository.workspace = true
 default = ["pads"]
 dlss = ["oxel-ground-render/dlss"]
 pads = ["oxel-input/pads"]
-ray-probe = ["dep:oxel-chunks", "dep:oxel-chunks-render"]
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -20,8 +19,6 @@ tempfile.workspace = true
 [dependencies]
 oxel-window.workspace = true
 oxel-input.workspace = true
-oxel-chunks = { workspace = true, optional = true }
-oxel-chunks-render = { workspace = true, optional = true }
 anyhow.workspace = true
 bytemuck.workspace = true
 clap.workspace = true

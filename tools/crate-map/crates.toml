@@ -50,7 +50,6 @@ oxel-burn = "Rocket and piston engines"
 oxel-matter = "Measured rubber, cork and wood"
 
 ["Presentation"]
-oxel-chunks-render = "Trace the visible cubes of a world"
 oxel-coat-render = "Draw layers of surface material"
 oxel-machine-sound = "Engines, exhausts and tyres"
 oxel-render = "3D pixel art, lighting, shadows and effects"
