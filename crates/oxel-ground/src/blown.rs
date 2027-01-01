@@ -488,8 +488,9 @@ mod tests {
             calls.store(0, Relaxed);
             land.wind_tiles(&mut rows);
             let made = calls.load(Relaxed);
-            // One row of neighbours on each side. No slope reads the four corners.
-            assert_eq!(made, 2 * (SIDE * SIDE + 4 * SIDE));
+            // One row of neighbours on each side. No slope reads the four corners. The ground
+            // of the first tile is known since the covers above.
+            assert_eq!(made, SIDE * SIDE + 4 * SIDE);
             for row in rows {
                 assert_eq!(row.original, Some(land.untouched(row.key)));
                 for (i, cover) in row.covers.iter().enumerate() {

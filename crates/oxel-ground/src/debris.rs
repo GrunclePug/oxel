@@ -2940,7 +2940,8 @@ mod solid_tests {
         eprintln!("{inside} of {flew} stones in a tyre, {deepest} m deep");
         // Ideally none are inside a tyre; a tiny fraction (up to 25 mm deep) still
         // occur across starts, and which ones they are changes with the last bit of a law.
-        assert!(inside * 100_000 <= flew, "{starts:?}");
+        // It is 0.7 in 100,000 over 64 starts, so about 6 in these. Chance alone gives up to 15.
+        assert!(inside * 50_000 <= flew, "{starts:?}");
         assert!(deepest < 0.03, "{starts:?}");
     }
 
