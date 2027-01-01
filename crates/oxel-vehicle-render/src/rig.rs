@@ -872,6 +872,11 @@ mod tests {
         }
         impl Road for Slope {}
         let kind = &crate::MOTORCYCLE;
+        // The quickest step catches a fall: half a metre from the peg at the most. It starts and
+        // ends gently, so its peak is one and a half times the mean.
+        let build = kind.build();
+        let quick = build.rider.expect("a rider").ways.feet.reaches[1];
+        let most = 1.5 * 0.5 / quick;
         for hz in [30, 60, 144] {
             let dt = 1. / f64::from(hz);
             for grade in [-0.12, 0., 0.12] {
@@ -900,10 +905,8 @@ mod tests {
                     let now = toes(&v);
                     for (a, b) in previous.into_iter().zip(now) {
                         let speed = (a - b).length() / dt;
-                        // One that has to catch a fall comes from its peg in 0.14 s, which is as
-                        // fast as a kick, and the others take their time.
                         assert!(
-                            speed < 4.5,
+                            speed < most,
                             "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
                         );
                     }

@@ -223,15 +223,17 @@ impl Vehicle {
         .min(r.lift * self.build.body.mass * self.gravity)
         .max(press.abs());
         let ([_, up, along], _) = self.hips();
+        // They bend over the bars with all of the trunk, even where their legs are too short to
+        // lift the hips off the saddle. As far as those rise they also go ahead over the tank.
+        let [hip, down, _] = r.fold(trunk.heaves);
+        let bent = trunk.heaves - hip;
         let pose = |height: f64| {
-            let fold = r.bending(0.5 * height).min(trunk.heaves);
-            let [_, down, _] = r.fold(fold);
             let ahead = if trunk.clears > 0. {
                 height / trunk.clears
             } else {
                 trunk.heaves
             };
-            (height - down, (fold + ahead).min(trunk.heaves))
+            (height - down, (bent + ahead).min(trunk.heaves))
         };
         let fits = |height: f64| {
             let (rise, fore) = pose(height);

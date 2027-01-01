@@ -195,8 +195,13 @@ impl Vehicle {
             body.velocity[k] += share * (holds - shove[k]) * dt;
             body.displacement[k] += body.velocity[k] * dt;
         }
-        // The saddle is below them, and their arms are only so long.
-        let ends = [(1, [0., trunk.tall]), (2, [-trunk.reaches, trunk.reaches])];
+        // The saddle is below their hips, and a trunk that folds over the tank brings their
+        // middle down between the two. Their arms are only so long.
+        let [_, down, _] = r.fold(body.displacement[2].max(0.));
+        let ends = [
+            (1, [-down, trunk.tall]),
+            (2, [-trunk.reaches, trunk.reaches]),
+        ];
         for (k, [low, high]) in ends {
             let beyond = body.displacement[k] - body.displacement[k].clamp(low, high);
             if beyond == 0. {
