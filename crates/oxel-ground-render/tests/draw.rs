@@ -3604,11 +3604,9 @@ fn a_card_without_rays_draws_the_same() {
 /// Preparing a ray-traced look off-thread and applying it via `apply_prepared`
 /// and `follow_style` must draw the same picture as synchronous `follow_rays`,
 /// using the pre-compiled diffuse-bounce pipelines without recompiling on draw.
+/// One after the other: without a card each renderer with rays takes 5 GB.
 #[test]
 fn prepared_ray_style_matches_synchronous_switch() {
-    let mut sync = Stage::new();
-    let mut async_stage = Stage::new();
-    let camera = Orbit::chase(sync.world.pose());
     let settings = Settings {
         rays: true,
         picture: Picture {
@@ -3644,33 +3642,39 @@ fn prepared_ray_style_matches_synchronous_switch() {
         }]);
         s
     };
-    let mut sync_solids = box_on(&sync.gpu);
-    sync.renderer
-        .follow_rays(&sync.gpu, &mut sync_solids)
-        .expect("sync ray pipelines");
-    let prepared = async_stage
-        .renderer
-        .draft()
-        .prepare(&async_stage.gpu, Style::natural(), true)
-        .expect("prepared ray pipelines");
-    let mut solids = box_on(&async_stage.gpu);
-    let mut donor = Solids::default();
-    donor
-        .restyle(&prepared.kit(&async_stage.gpu))
-        .expect("donor solids restyle");
-    let rays = prepared.rays();
-    async_stage
-        .renderer
-        .apply_prepared(&async_stage.gpu, prepared);
-    solids.follow_style(&donor, rays);
-
-    let (mut img_sync, mut img_async) = (None, None);
-    for _ in 0..4 {
-        img_sync = Some(draw_settings(&mut sync, &camera, SIZE, settings, &mut sync_solids).0);
-        img_async = Some(draw_settings(&mut async_stage, &camera, SIZE, settings, &mut solids).0);
-    }
-    let a = img_sync.expect("sync image");
-    let b = img_async.expect("async image");
+    let fourth = |stage: &mut Stage, solids: &mut Solids| {
+        let camera = Orbit::chase(stage.world.pose());
+        for _ in 0..3 {
+            draw_settings(stage, &camera, SIZE, settings, solids);
+        }
+        draw_settings(stage, &camera, SIZE, settings, solids).0
+    };
+    let a = {
+        let mut stage = Stage::new();
+        let mut solids = box_on(&stage.gpu);
+        stage
+            .renderer
+            .follow_rays(&stage.gpu, &mut solids)
+            .expect("sync ray pipelines");
+        fourth(&mut stage, &mut solids)
+    };
+    let b = {
+        let mut stage = Stage::new();
+        let prepared = stage
+            .renderer
+            .draft()
+            .prepare(&stage.gpu, Style::natural(), true)
+            .expect("prepared ray pipelines");
+        let mut solids = box_on(&stage.gpu);
+        let mut donor = Solids::default();
+        donor
+            .restyle(&prepared.kit(&stage.gpu))
+            .expect("donor solids restyle");
+        let rays = prepared.rays();
+        stage.renderer.apply_prepared(&stage.gpu, prepared);
+        solids.follow_style(&donor, rays);
+        fourth(&mut stage, &mut solids)
+    };
     let diff = differ(&a, &b);
     assert!(
         diff < 0.5,

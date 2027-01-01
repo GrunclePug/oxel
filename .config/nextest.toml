@@ -4,6 +4,17 @@
 filter = 'binary(=preview) | (package(=oxel-demo) & binary(=client)) | binary(=rt) | binary(=frames)'
 priority = 50
 
+# Drawing without a graphics card takes gigabytes, and `make ci` runs the lints
+# beside it. On a machine of four threads and 16 GB the first of these run
+# alone, 3.5 GB each while they compare moving pictures, and the others in pairs.
+[[profile.default.overrides]]
+filter = "package(oxel-coat-render) & binary(motion)"
+threads-required = 4
+
+[[profile.default.overrides]]
+filter = "package(oxel-coat-render) | package(oxel-plants-render) | package(oxel-vehicle-render)"
+threads-required = 2
+
 # `make test-sim`: the simulation crates and the lab.
 [profile.sim]
 # These drive for minutes each. `make test-sim-full` runs them too.
@@ -38,13 +49,9 @@ filter = """(package(oxel-ground) & binary(stream)) | (package(oxel-systems) & b
 threads-required = "num-test-threads"
 retries = 3
 
-# Drawing without a graphics card takes gigabytes for each test. Two of them
-# at a time fit into a machine of four threads and 16 GB.
+# Drawing without a graphics card takes up to 7 GB for each test, most of it for
+# the compiled shaders. One at a time fits into a machine of four threads and
+# 16 GB. The fourth thread is for small tests.
 [[profile.sim.overrides]]
 filter = "package(oxel-ground-render)"
-threads-required = 2
-
-# These hold 3.5 GB each while they compare moving pictures.
-[[profile.sim.overrides]]
-filter = "package(oxel-coat-render) & binary(motion)"
-threads-required = 4
+threads-required = 3
