@@ -376,6 +376,7 @@ mod tests {
         if crate::workers::pool().is_none() {
             return;
         }
+        let _turn = crate::workers::in_turn();
         let site = Site::divide(crate::divide::Scenario::ProvingGround, 42);
         let mut map = crate::atlas::Atlas::new(site.clone());
         for i in 0..16 {

@@ -1764,20 +1764,24 @@ impl Atlas {
         if self.site.walls().is_some() {
             return;
         }
+        let Some(place) = crate::workers::Ahead::place() else {
+            return;
+        };
         let there = [0, 1].map(|k| 2 * a[k] - from[k]);
-        let mut keys = Vec::new();
-        self.resolution.around(&self.site, there, y, &mut |key, _| {
-            if !self.ids.contains_key(&key) && self.site.is_new(key) {
-                keys.push(key);
-            }
-        });
+        let mut keys: Vec<_> = self
+            .resolution
+            .window(there)
+            .filter(|key| !self.ids.contains_key(key) && self.site.is_new(*key))
+            .collect();
         if keys.is_empty() {
             return;
         }
-        keys.sort_unstable_by_key(|&key| (distance(key, a), key));
-        keys.dedup();
         let site = self.site.clone();
-        crate::workers::ahead(move || {
+        let reach = self.resolution.clone();
+        place.work(move || {
+            // A limited reach up or down asks for the height of every tile. No tick does that here.
+            keys.retain(|&key| reach.level(&site, there, y, key).is_some());
+            keys.sort_unstable_by_key(|&key| (distance(key, a), key));
             for key in keys.into_iter().filter(|&key| site.is_new(key)) {
                 site.tile(key);
             }
@@ -3445,6 +3449,82 @@ mod tests {
 
     use super::*;
     use crate::divide::Scenario;
+
+    /// Hills under a reach that ends two metres above and below, and how often the thread of
+    /// the tick and all threads asked for their ground.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hills_in_a_low_reach() -> (Atlas, impl Fn() -> [usize; 2]) {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let asked = std::sync::Arc::new([0; 2].map(AtomicUsize::new));
+        let count = asked.clone();
+        let tick = std::thread::current().id();
+        let site = Site::new(std::sync::Arc::new(move |[x, z]: [f64; 2]| {
+            let own = std::thread::current().id() == tick;
+            count[0].fetch_add(usize::from(own), Relaxed);
+            count[1].fetch_add(1, Relaxed);
+            crate::Column {
+                height: 4. * (0.2 * x).sin() * (0.3 * z).cos(),
+                ..Default::default()
+            }
+        }));
+        let mut map = Atlas::new(site);
+        let table = &mut map.resolution.table;
+        for reach in [
+            &mut table.fine,
+            &mut table.half,
+            &mut table.quarter,
+            &mut table.eighth,
+        ] {
+            (reach.above, reach.below) = (2., 2.);
+        }
+        (map, move || [0, 1].map(|k| asked[k].load(Relaxed)))
+    }
+
+    /// The tick asked for 361 heights to find out what a scout could do.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_scout_asks_for_the_heights_ahead_itself() {
+        if crate::workers::pool().is_none() {
+            return;
+        }
+        let _turn = crate::workers::in_turn();
+        let (mut map, asked) = hills_in_a_low_reach();
+        let before = asked();
+        for x in 0..5 {
+            map.look_ahead([x, 0], 0.);
+        }
+        crate::workers::caught_up();
+        let after = asked();
+        assert_eq!(after[0] - before[0], 0, "heights that the tick asked for");
+        assert!(after[1] > before[1]);
+        // The same tiles are ready as if the tick had looked for them.
+        let mut reached = std::collections::HashSet::new();
+        map.resolution.around(&map.site, [8, 0], 0., &mut |key, _| {
+            reached.insert(key);
+        });
+        let all = map.resolution.window([8, 0]).count();
+        assert!((1..all).contains(&reached.len()), "{} tiles", reached.len());
+        for key in map.resolution.window([8, 0]) {
+            assert_eq!(map.site.is_new(key), !reached.contains(&key), "{key:?}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn nobody_asks_for_heights_ahead_while_the_scout_has_no_room() {
+        let _turn = crate::workers::in_turn();
+        let (mut map, asked) = hills_in_a_low_reach();
+        let places = [(); 2].map(|()| crate::workers::Ahead::place());
+        if places.iter().any(Option::is_none) {
+            return;
+        }
+        let before = asked();
+        for x in 0..5 {
+            map.look_ahead([x, 0], 0.);
+        }
+        crate::workers::caught_up();
+        assert_eq!(asked(), before);
+    }
 
     #[test]
     fn several_observers_and_centres_need_no_pickup() {
