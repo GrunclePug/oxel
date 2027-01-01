@@ -326,6 +326,43 @@ impl Drawn {
         let [first, last] = [0, self.links.len() - 1].map(|i| self.links[i].span);
         [first[0], last[1]]
     }
+    /// Has the bar left a slot or a shaped end in the stem?
+    pub fn sawing(&self) -> bool {
+        !self.cuts.is_empty() || self.end_cuts.iter().any(|c| !c.is_empty())
+    }
+    /// Only the wood touched by the saw. The renderer can keep it while
+    /// the branches bend, and update it when the nose moves a millimetre.
+    pub fn saw_form(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut sum = std::hash::DefaultHasher::new();
+        self.looks.hash(&mut sum);
+        let mut mark = |v: f64| (v as f32).to_bits().hash(&mut sum);
+        mark(self.tree.dbh);
+        mark(self.tree.height);
+        for cuts in [&self.cuts, &self.end_cuts[0], &self.end_cuts[1]] {
+            mark(f64::from(u8::from(cuts.open)));
+            for cut in cuts.notch.into_iter().chain([cuts.back]) {
+                let Some(c) = cut else {
+                    mark(-1.);
+                    continue;
+                };
+                let [x, z] = c.way;
+                for v in [c.height, x, z, c.climbs, c.bank, c.depth, c.strap, c.kerf] {
+                    mark(v);
+                }
+                for v in c.other.unwrap_or([-1.; 2]) {
+                    mark(v);
+                }
+                for v in c.tip.unwrap_or([0.; 2]) {
+                    mark(v);
+                }
+            }
+        }
+        for b in self.breaks {
+            mark(b.map_or(-1., |b| b.long));
+        }
+        sum.finish()
+    }
     /// Another number whenever the mesh is another: something broke, or soil fell
     /// off.
     pub fn form(&self) -> u64 {
@@ -340,6 +377,9 @@ impl Drawn {
         let limbs = self.links.iter().flat_map(|l| l.reach);
         limbs.for_each(|r| add(r, 0.2));
         add(self.plate.map_or(-1., |[.., kept]| kept), 0.125);
+        if self.sawing() {
+            sum ^= self.saw_form();
+        }
         sum
     }
     /// Its triangles in metres, standing at the origin as it grew. What broke off
@@ -351,8 +391,13 @@ impl Drawn {
         let from = if grew[0] { f64::NEG_INFINITY } else { low };
         let to = if grew[1] { f64::INFINITY } else { high };
         let mut parts = mesh(&self.tree, self.looks, detail, dress);
-        let wood = (grew != [true; 2])
-            .then(|| Timber::of(&parts).between([low as f32, high as f32], self.ends));
+        let wood = if self.sawing() {
+            let bow = Bow::new(&self.tree, self.looks);
+            Some(Timber::of(&parts).cut(self, &bow, [1.; 2], detail, Default::default()))
+        } else {
+            (grew != [true; 2])
+                .then(|| Timber::of(&parts).between([low as f32, high as f32], self.ends))
+        };
         let yaw = DQuat::from_rotation_y(self.yaw);
         for part in &mut parts {
             let left = |f: &&[u32; 3]| {
@@ -393,7 +438,7 @@ impl Drawn {
             parts.extend(under);
         }
         for (end, z, up) in [(self.ends[0], low, false), (self.ends[1], high, true)] {
-            if end != Edge::Torn {
+            if end != Edge::Torn || !self.end_cuts[usize::from(up)].is_empty() {
                 continue;
             }
             let stand = Stand::new(&self.tree, self.looks);

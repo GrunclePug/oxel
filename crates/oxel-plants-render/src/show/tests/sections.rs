@@ -8,6 +8,8 @@ use oxel_plants::{
     species::{BIRCH, OAK, PINE, SPRUCE},
 };
 
+mod bar;
+
 const SUMMER: Dress = Dress {
     leaves: 1.,
     snow: 0.,

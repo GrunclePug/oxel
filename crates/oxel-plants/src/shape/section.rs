@@ -1,5 +1,7 @@
 //! Wood through which the saw passes. Keep the bark triangles that it misses, cut
 //! the others on the actual plane, and use those very edges to close the end.
+mod saw;
+
 use super::{
     mesh::{Part, ROOT, SECOND, Skin, Vertex},
     pictures::BARK,
