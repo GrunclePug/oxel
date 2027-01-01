@@ -3,8 +3,9 @@
 //! the wheels run back under them. To lean into a bend they let go of that balance and
 //! first steer the other way, which nobody has to tell them: it follows from the same
 //! law. Their weight goes forward as it pulls and back as it brakes, and near a stand
-//! they put a foot down, and a leg only bears so much. The hand controls
-//! belong to the player. A boot on the right peg can catch a wheelie.
+//! they put a foot down, and a leg only bears so much. A boot on the right
+//! peg can catch a wheelie. They squeeze the lever through a bend and
+//! always leave the throttle where the player holds it.
 use super::contact::{SHEAR, holds};
 use super::dynamics::*;
 use super::geometry::normal;
@@ -275,6 +276,7 @@ impl Vehicle {
             return false;
         }
         hands.controls = self.pedals(rider, input);
+        self.takes_lever(rider, hands.controls);
         hands.bears = self.clutch_drag(rider);
         self.feels.gas = hands.controls.throttle.max(0.);
         true
@@ -288,16 +290,9 @@ impl Vehicle {
         ground: &impl Road,
         dt: f64,
     ) -> Hands {
-        let input = hands.controls;
         let sees = self.looks(ground, dt);
-        self.walks(rider, input, ground, dt);
-        let (angle, posture, leg) = self.balance(rider, input, sees, ground, dt);
-        Hands {
-            angle,
-            posture,
-            leg,
-            ..hands
-        }
+        self.walks(rider, hands.controls, ground, dt);
+        self.balance(rider, hands, sees, ground, dt)
     }
 
     /// How fast the rear wheel would turn if it rolled, as far as the rider lets it spin before

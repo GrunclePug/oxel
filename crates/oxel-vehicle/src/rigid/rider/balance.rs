@@ -14,6 +14,7 @@ mod intent;
 mod model;
 mod pitch;
 mod support;
+mod trail;
 mod tyre;
 
 struct Ride {
@@ -153,15 +154,17 @@ impl Ride {
 
 impl Vehicle {
     /// What is felt at the two patches, the grips and seat, and the side
-    /// requested by the player, give a fork angle, posture and leg loads.
+    /// requested by the player give a fork angle, posture, leg loads
+    /// and the share of the brake lever the tyres can take.
     pub(super) fn balance(
         &mut self,
         r: &Rider,
-        input: Controls,
+        hands: Hands,
         sees: looks::Sees,
         ground: &impl Road,
         dt: f64,
-    ) -> (f64, Vec3, Leg) {
+    ) -> Hands {
+        let input = hands.controls;
         let falls = self.topples(self.gravity);
         let ride = Ride::feel(self, r, ground, dt, &falls);
         let steer = input.steer.clamp(-1., 1.);
@@ -258,7 +261,13 @@ impl Vehicle {
         let ahead = land + (rate - land) * steers;
         let course = ride.fork.course + dt * (direct + rolling * (ahead - direct));
         let angle = ride.fork.turn(self, r, course, dt);
-        (angle, posture, leg)
+        Hands {
+            angle,
+            posture,
+            leg,
+            brakes: ride.squeeze(self, r),
+            ..hands
+        }
     }
 }
 
@@ -287,7 +296,18 @@ fn zero_lock_stiffness_and_drift_remain_finite() {
     for speed in [0., 3., 17.] {
         v.velocity = scale(Z, speed);
         v.sync_wheels();
-        let (angle, body, leg) = v.balance(&r, input, looks::Sees::default(), &Flat, 1. / 240.);
+        let Hands {
+            angle,
+            posture: body,
+            leg,
+            ..
+        } = v.balance(
+            &r,
+            v.drives(input),
+            looks::Sees::default(),
+            &Flat,
+            1. / 240.,
+        );
         assert_eq!(angle, 0.);
         assert!(body.into_iter().all(f64::is_finite));
         assert!(leg.press.is_finite() && leg.catch.is_finite());

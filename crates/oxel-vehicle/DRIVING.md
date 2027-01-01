@@ -33,13 +33,16 @@ they asked for, so they do not plant a boot to undo it. In the air the
 hands line up the front tyre for landing. Moving the torso exchanges
 angular momentum with the machine until the wheels take load again.
 
-The player's throttle and brake reach the machine on the same step,
-even during a wheelie or a slide. A request to walk back stops a
-forward roll first. With a boot planted and the throttle closed, the
-rider holds the lever at a standstill and releases it at the first
-request for gas. In a shift the clutch opens and the throttle stays
-where the player holds it. The clutch can limit what a slower crank
-takes from the rear wheel without limiting its pull.
+The player's throttle reaches the machine in full on the same step,
+even during a wheelie or a slide. The brake acts on the same step.
+Straight on, the rider takes all the lever. In a bend they keep
+enough grip to steer and squeeze harder as the bike comes upright.
+A request to walk back stops a forward roll first. With a boot
+planted and the throttle closed, the rider holds the lever at a
+standstill and releases it at the first request for gas. In a shift
+the clutch opens and the throttle stays where the player holds it.
+The clutch can limit what a slower crank takes from the rear wheel
+without limiting its pull.
 B controls the rear brake. The bike has ABS as on the
 [2024 Ténéré 700](https://cdn2.yamaha-motor.eu/prod/product-assets/2024/XTZ700/Factsheets/2024-XTZ700_en.pdf).
 Its 204 kg wet mass, 689 cm³ twin, 54 kW at 9,000 rpm and suspension travel
@@ -205,6 +208,25 @@ locks. Solve for just enough pedal torque to return to the boundary,
 up to what the brake can give. Release as soon as the nose drops.
 
 ### Stops and falls
+
+The rider takes the lever in a bend, or steers into one on the brakes.
+A kick from a rut during a straight stop leaves the lever alone. For a
+bend use the bank φ above the resting balance and the roll rate p.
+The wheels must be able to catch φ + T p. Let y be g times the tangent
+of its angle of pull. With L = a + b and yaw rate r, reserve side
+forces per unit mass of (b |y| + J |r|/(M T))/L at the front and
+(a |y| + J |r|/(M T))/L at the back. This leaves room to unwind the
+yaw in a fall time whichever tyre has to do it.
+
+For brake forces Bf and Br at full lever, again per unit mass, a
+fraction u transfers u D = u h (Bf + Br)/L to the front. At each tyre
+use the largest u from zero that still fits the grip, including the
+side force Y above. Take μ from the share of grip used for steering.
+At the front use √((Bf u)² + Y²) ≤ μ (g b/L + u D).
+At the rear use Br and g a/L − u D. Take the smaller of the two
+limits. Keeping the front rolling leaves k v + X of side force
+per radian of steering. As the bike comes upright or the boots take
+over, squeeze all the way.
 
 A [bank-angle switch](https://www.veloxracing.com/downloads/manuals/Yamaha-YZF-R1-Service-2002.pdf#page=36)
 cuts ignition on a fallen machine. Here the frame must bear on the

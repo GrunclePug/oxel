@@ -68,11 +68,7 @@ impl Ride {
         let base = self.a + self.b;
         let p = self.front.grip;
         let q = self.rear.grip;
-        let decel = |w: &Wheel| {
-            w.mount.brake / (self.mass * (w.mount.tyre.radius - w.deflection).max(0.01))
-        };
-        let f = decel(&v.wheels[0]);
-        let r = decel(&v.wheels[1]);
+        let [f, r] = self.full_brakes(v);
         let h = self.high;
         let front = p * self.g * self.b;
         let rear = q * self.g * self.a;

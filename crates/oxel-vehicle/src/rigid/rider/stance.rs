@@ -60,8 +60,9 @@ pub struct Stance {
     pub(super) rear: f64,
     /// How fast the fork turns about its axis, rad/s.
     pub(in crate::rigid) fork: f64,
-    /// Retired hand lever. Keep its place in saved rows.
-    lever: f64,
+    /// How much of the lever is reserved for a bend. A bump during
+    /// a straight stop leaves the brake request alone.
+    pub(super) lever: f64,
     /// Torque requested with the boot on the right peg this step, N m.
     #[serde(skip)]
     pub(super) pedal: f64,
