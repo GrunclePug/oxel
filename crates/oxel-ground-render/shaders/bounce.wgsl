@@ -1,7 +1,7 @@
-// Same six shares of a changing shape as sun_rays.wgsl.
+// Same five shares of a changing shape as sun_rays.wgsl.
 // Cutout candidates test the actual page at the interpolated UV.
 fn mask(dice: f32) -> u32 {
-    return 129u | (2u << u32(dice*6.));
+    return 129u | (2u << u32(dice*5.));
 }
 
 struct Post { p: vec3f, colour: u32 }

@@ -1,7 +1,7 @@
 //! One image of the upper hemisphere for every shiny surface. Draw it from
 //! the eye, independently of which way the camera points.
 use crate::{
-    gpu::{FLOAT, sampler_entry, texture_entry},
+    gpu::{FLOAT, compute, group, sampler_entry, shader, texture_entry},
     meter::Meter,
     targets::{Filtered, pass},
 };
@@ -11,6 +11,7 @@ use wgpu::*;
 
 const SIDE: u32 = 1536;
 const LEVELS: u32 = 9;
+const LABEL: &str = "Diffuse sky";
 /// A turn through the image in seconds. Motion of the observer and
 /// wind are continuous even on rows that have not yet turned over.
 const PERIOD: f64 = 0.2;
@@ -49,20 +50,108 @@ pub(crate) fn layout(device: &Device) -> BindGroupLayout {
     })
 }
 
+/// Sums the light of the whole image. Built with the renderer, since the first sky comes only
+/// with the first picture.
+pub(crate) struct Sum {
+    light: BindGroupLayout,
+    integrate: ComputePipeline,
+}
+
+impl Sum {
+    pub fn new(device: &Device, frame: &BindGroupLayout) -> Self {
+        let light = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some(LABEL),
+            entries: &[
+                BindGroupLayoutEntry {
+                    visibility: ShaderStages::COMPUTE,
+                    ..texture_entry(0, FLOAT, TextureViewDimension::D2)
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let module = shader(
+            device,
+            LABEL,
+            &[
+                &crate::picture::wgsl(),
+                include_str!("../../shaders/frame.wgsl"),
+                include_str!("../../shaders/sky_light.wgsl"),
+            ],
+        );
+        let integrate = compute(
+            device,
+            &module,
+            LABEL,
+            "sky_light",
+            &[Some(frame), Some(&light)],
+        );
+        Self { light, integrate }
+    }
+}
+
 pub(crate) struct Mirror {
     pub image: Filtered,
     /// The same scene group as for land, without the image being drawn.
     pub source: BindGroup,
+    integrate: ComputePipeline,
+    sky: BindGroup,
+    received: Buffer,
     previous: Option<View>,
 }
 
 impl Mirror {
-    pub fn new(device: &Device, layout: &BindGroupLayout, source: BindGroup) -> Self {
+    pub fn new(device: &Device, layout: &BindGroupLayout, source: BindGroup, sum: &Sum) -> Self {
+        let image = Filtered::new(device, layout, [SIDE; 2], LEVELS, "Sky in mirrors");
+        let received = device.create_buffer(&BufferDescriptor {
+            label: Some(LABEL),
+            // SkyLight: five irradiances and the four vectors of the path sky.
+            size: 9 * size_of::<Vec4>() as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let sky = group(
+            device,
+            &sum.light,
+            &[
+                BindingResource::TextureView(&image.view),
+                received.as_entire_binding(),
+            ],
+        );
         Self {
-            image: Filtered::new(device, layout, [SIDE; 2], LEVELS, "Sky in mirrors"),
+            image,
             source,
+            integrate: sum.integrate.clone(),
+            sky,
+            received,
             previous: None,
         }
+    }
+
+    /// Level and vertical irradiances and the matching sky for diffuse rays.
+    pub fn irradiance(
+        &self,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        frame: &BindGroup,
+    ) -> &Buffer {
+        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some(LABEL),
+            timestamp_writes: meter.compute(LABEL),
+        });
+        pass.set_pipeline(&self.integrate);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, &self.sky, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        &self.received
     }
 
     /// Move the sky with the wind and put the eye in that moving

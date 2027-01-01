@@ -435,10 +435,39 @@ fn no_shadow_leaps_as_a_level_ends() {
     }
 }
 
-/// Reflect an off-screen needle sheet in a glossy solid panel through the
-/// deferred compute mirror pass. One third of the page is green. The rest must show red sky.
-#[test]
-fn a_mirror_sees_both_needles_and_the_gaps() {
+/// The middle of a glossy panel, with and without a sheet behind the eye.
+fn reflected_sheet(
+    away: f32,
+    make: impl FnOnce(&mut Stage) -> Level,
+) -> Option<[image::RgbaImage; 2]> {
+    reflected_panels(away, false, Grown::default(), make)
+}
+
+/// How a copy stands beside its shape. Its corners come out as high as without that.
+#[derive(Clone, Copy, Debug)]
+struct Grown {
+    size: [f32; 2],
+    /// Metres that the wind pushes its top aside.
+    bend: f32,
+    /// Whether it stands on a joint, which has the card bend it for the rays.
+    jointed: bool,
+}
+impl Default for Grown {
+    fn default() -> Self {
+        Self {
+            size: [1.; 2],
+            bend: 0.,
+            jointed: false,
+        }
+    }
+}
+
+fn reflected_panels(
+    away: f32,
+    seam: bool,
+    grown: Grown,
+    make: impl FnOnce(&mut Stage) -> Level,
+) -> Option<[image::RgbaImage; 2]> {
     struct Both<'a> {
         crowd: &'a mut Crowd,
         solids: &'a mut Solids,
@@ -462,6 +491,9 @@ fn a_mirror_sees_both_needles_and_the_gaps() {
             self.crowd.cast(gpu, cmd, scene, casters);
             self.solids.cast(gpu, cmd, scene, casters);
         }
+        fn opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
+            self.solids.opaque(pass);
+        }
         fn opaque_gbuffer(&self, pass: &mut wgpu::RenderPass<'_>) {
             self.crowd.opaque_gbuffer(pass);
             self.solids.opaque_gbuffer(pass);
@@ -476,13 +508,15 @@ fn a_mirror_sees_both_needles_and_the_gaps() {
     }
     let mut stage = Stage::new();
     if !bounce::available(&stage.gpu) {
-        return;
+        return None;
     }
     let style = Style {
         name: "Mirror".into(),
-        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }"
+        ground:
+            "fn style_ground(g:Ground)->Material { return material(vec3f(0.,1.,0.),1.,0.,g.n); }"
+                .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(1.,0.,select(0.5,0.,ray.y>=0.)); }"
             .into(),
-        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(1.,0.,0.); }".into(),
         clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f { return clear; }"
             .into(),
         air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
@@ -520,24 +554,57 @@ fn a_mirror_sees_both_needles_and_the_gaps() {
         ..Default::default()
     });
     let mirror = solids.shape(&stage.gpu, &panel, &[0, 1, 2, 0, 2, 3]);
-    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
-    solids.show([Part {
+    solids
+        .restyle(&stage.renderer.kit(&stage.gpu))
+        .expect("mirror style for the glossy panel");
+    let mut parts = vec![Part {
         key: 1,
         shape: mirror,
         at: Location::ZERO,
         turn: [0., 0., 0., 1.],
-    }]);
-    let coat = stage.needles(64);
-    let mut level = leafy(coat, 1, 4., f32::INFINITY);
+    }];
+    if seam {
+        // A second panel ends a quarter pixel to one side of the
+        // centre. Some coverage samples see it and some see past it.
+        let edge = 0.25 * probe.lens(Location::ZERO, SIZE, f64::MIN).pixel_at(2.8);
+        let half = panel.map(|mut v| {
+            v.position[0] = v.position[0].min(edge);
+            v.position[2] = 0.2 * side as f32;
+            v
+        });
+        parts.push(Part {
+            key: 2,
+            shape: solids.shape(&stage.gpu, &half, &[0, 1, 2, 0, 2, 3]),
+            at: Location::ZERO,
+            turn: [0., 0., 0., 1.],
+        });
+    }
+    solids.show(parts);
+    // Keep all the rays of the centre crop above the plain, unless
+    // the test supplies a landscape behind the eye.
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -400.,
+        ..Column::default()
+    });
+    let mut level = make(&mut stage);
+    let after = std::mem::take(&mut stage.crowd.plots);
     for v in &mut level.corners {
-        v.position = [v.arm[0], 6. + v.arm[1], 0.];
+        v.position = [v.arm[0], (6. + v.arm[1]) / grown.size[1], 0.];
     }
     let copy = Copy {
         shape: stage.crowd.shape(&stage.gpu, &[level]),
-        at: [0., 0., 5. * side as f32],
+        at: [0., 0., away * side as f32],
+        size: grown.size,
+        bend: [grown.bend, 0.],
+        joints: 0..u32::from(grown.jointed),
         ..Default::default()
     };
-    stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![]))];
+    let joint = Joint {
+        span: [0., 100.],
+        ..Joint::default()
+    };
+    let joints = if grown.jointed { vec![joint] } else { vec![] };
+    stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], joints))];
     let mut draw = |stage: &mut Stage| {
         stage.world.mesh(probe.target, 1800., 2, &mut stage.mesh);
         let lens = probe.lens(stage.mesh.anchor, SIZE, f64::MIN);
@@ -580,24 +647,446 @@ fn a_mirror_sees_both_needles_and_the_gaps() {
             .gpu
             .screenshot(&target)
             .expect("the pixels come back from the GPU");
-        let centre = image::imageops::crop_imm(&image, 270, 150, 100, 100).to_image();
+        image::imageops::crop_imm(&image, 270, 150, 100, 100).to_image()
+    };
+    for _ in 0..4 {
+        draw(&mut stage);
+    }
+    let reflected = draw(&mut stage);
+    stage.crowd.plots = after;
+    Some([reflected, draw(&mut stage)])
+}
+
+/// One third of the page is green. The gaps must show red sky.
+#[test]
+fn a_mirror_sees_both_needles_and_the_gaps() {
+    let Some(pair) = reflected_sheet(5., |stage| leafy(stage.needles(64), 1, 4., f32::INFINITY))
+    else {
+        return;
+    };
+    let [(green, sky), empty] = pair.map(|centre| {
         let green = centre.pixels().filter(|p| p[1] > p[0]).count();
         let sky = centre
             .pixels()
             .filter(|p| p[0] > 200 && p[0] > p[1].saturating_add(50))
             .count();
         (green, sky)
-    };
-    for _ in 0..4 {
-        draw(&mut stage);
-    }
-    let (green, sky) = draw(&mut stage);
+    });
     assert!(
         (2500..4200).contains(&green) && sky > 5200,
         "{green} needles, {sky} sky"
     );
-    stage.crowd.plots.clear();
-    assert_eq!(draw(&mut stage), (0, 10000));
+    assert_eq!(empty, (0, 10000));
+}
+
+/// Distant crowns still have holes, and must go away with their trees.
+#[test]
+fn a_mirror_sees_the_far_wood_behind_the_eye() {
+    let Some(pair) = reflected_sheet(160., |stage| {
+        leafy(stage.needles(64), 1, 80., f32::INFINITY)
+    }) else {
+        return;
+    };
+    let [green, empty] = pair.map(|centre| centre.pixels().filter(|p| p[1] > p[0]).count());
+    assert!(
+        (2500..4200).contains(&green),
+        "{green} needles across the valley"
+    );
+    assert_eq!(empty, 0);
+}
+
+/// Multisample coverage and the centre ray both see a green sheet.
+/// If the coverage ray misses it, a red sky line appears at the seam.
+#[test]
+fn a_mirror_keeps_the_far_wood_at_a_panel_edge() {
+    let Some([sheet, sky]) = reflected_panels(160., true, Grown::default(), |stage| {
+        let mut level = bush(stage.crowd.coat(&GREEN), 1, 80., f32::INFINITY);
+        for v in &mut level.corners {
+            v.core = true;
+        }
+        level
+    }) else {
+        return;
+    };
+    for x in 48..52 {
+        let green = |im: &image::RgbaImage| {
+            (0..im.height())
+                .filter(|&y| {
+                    let p = im.get_pixel(x, y);
+                    p[1] > p[0]
+                })
+                .count()
+        };
+        assert!(
+            green(&sheet) > 95,
+            "column {x} has {} green pixels",
+            green(&sheet)
+        );
+        assert_eq!(green(&sky), 0);
+    }
+}
+
+/// A hill a hundred metres behind the observer rises into the reflection.
+/// Once the nearby sheet is gone it must not be replaced by red sky.
+#[test]
+fn a_mirror_sees_the_hill_behind_the_eye() {
+    let Some([_, hill]) = reflected_sheet(5., |stage| {
+        stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+            height: 32. * ((z.abs() - 96.) / 20.).clamp(0., 1.),
+            ..Column::default()
+        });
+        leafy(stage.needles(64), 1, 4., f32::INFINITY)
+    }) else {
+        return;
+    };
+    let green = hill.pixels().filter(|p| p[1] > p[0]).count();
+    assert!(green > 9500, "{green} hill pixels");
+}
+
+/// Loading a wood behind the mirror must not take away the reflection
+/// of the hill, even on the first frame with more than 64 new meshes.
+#[test]
+fn a_mirror_keeps_its_hill_while_a_wood_loads() {
+    for near in [true, false] {
+        let Some([_, hill]) = reflected_sheet(5., |stage| {
+            stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+                height: 32. * ((z.abs() - 96.) / 20.).clamp(0., 1.),
+                ..Column::default()
+            });
+            let coat = stage.needles(64);
+            let forest = (0..96)
+                .map(|i| {
+                    let level = leafy(coat, 1, 4., f32::INFINITY);
+                    Copy {
+                        shape: stage.crowd.shape(&stage.gpu, &[level]),
+                        // Inside the bounce range, behind the eye and beyond
+                        // the margin of the frustum, or far across the lake.
+                        at: if near {
+                            [23., 6., -20. + (i as f32 - 48.) * 0.06]
+                        } else {
+                            [168., 0., (i as f32 - 48.) * 3.]
+                        },
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            stage
+                .crowd
+                .plots
+                .push(Arc::new(Plot::new(Location::ZERO, forest, vec![])));
+            leafy(coat, 1, 4., f32::INFINITY)
+        }) else {
+            return;
+        };
+        let green = hill.pixels().filter(|p| p[1] > p[0]).count();
+        assert!(
+            green > 9500,
+            "near {near}, {green} hill pixels during upload"
+        );
+    }
+}
+
+/// Red is the sky above the horizon. Below it a miss is pink, and
+/// a submerged object or the lakebed on its own is green.
+#[test]
+fn a_mirror_sees_water_over_a_submerged_object_and_deep_water() {
+    for deep in [false, true] {
+        let Some([_, lake]) = reflected_sheet(5., |stage| {
+            stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+                height: if deep { -100. } else { -16. },
+                water_level: Some(0.),
+                ..Column::default()
+            });
+            if !deep {
+                let mut sheet = bush(stage.crowd.coat(&GREEN), 1, 108., f32::INFINITY);
+                for v in &mut sheet.corners {
+                    v.position = [v.arm[0], v.arm[1] * 0.14, 0.];
+                    v.core = true;
+                }
+                let shape = stage.crowd.shape(&stage.gpu, &[sheet]);
+                let posts = [-288., 288.].map(|z| Copy {
+                    shape,
+                    at: [0., -8., z],
+                    ..Default::default()
+                });
+                stage
+                    .crowd
+                    .plots
+                    .push(Arc::new(Plot::new(Location::ZERO, posts.to_vec(), vec![])));
+            }
+            leafy(stage.needles(64), 1, 4., f32::INFINITY)
+        }) else {
+            return;
+        };
+        let strip = image::imageops::crop_imm(&lake, 0, 60, 100, 6);
+        let sky = strip
+            .to_image()
+            .pixels()
+            .filter(|p| p[0] > 180 && p[1] < 80 && p[2] < 80)
+            .count();
+        assert!(sky > 540, "deep {deep}, {sky} sky pixels on the water");
+    }
+}
+
+/// Only one or two rows look into a narrow inlet. Both the first
+/// part of the ray and its endpoint on the green bed are on dry land.
+#[test]
+fn a_mirror_crosses_an_inlet_between_dry_banks() {
+    let Some([_, lake]) = reflected_sheet(5., |stage| {
+        stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+            height: -4.,
+            water_level: (222. ..278.).contains(&z.abs()).then_some(0.),
+            ..Column::default()
+        });
+        leafy(stage.needles(64), 1, 4., f32::INFINITY)
+    }) else {
+        return;
+    };
+    let red = |y| {
+        lake.rows()
+            .nth(y)
+            .unwrap()
+            .filter(|p| p[0] > 180 && p[1] < 80 && p[2] < 80)
+            .count()
+    };
+    assert!(red(60) > 85, "{} sky pixels across the inlet", red(60));
+    assert!(red(65) < 10, "{} sky pixels across the bank", red(65));
+}
+
+/// A horizontal panel two millimetres below the water is not the bed.
+#[test]
+fn a_mirror_keeps_the_surface_above_a_sunken_panel() {
+    for level in [0., 4.8] {
+        let Some([_, lake]) = reflected_sheet(5., |stage| {
+            stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+                height: -4.,
+                water_level: Some(level),
+                ..Column::default()
+            });
+            let mut sheet = bush(stage.crowd.coat(&GREEN), 1, 120., f32::INFINITY);
+            for v in &mut sheet.corners {
+                v.position = [v.arm[0], 0., v.arm[1]];
+                v.core = true;
+            }
+            let shape = stage.crowd.shape(&stage.gpu, &[sheet]);
+            let panel = Copy {
+                shape,
+                at: [
+                    0.,
+                    level as f32 - 0.002,
+                    if level > 0. { -72. } else { -228. },
+                ],
+                ..Default::default()
+            };
+            stage
+                .crowd
+                .plots
+                .push(Arc::new(Plot::new(Location::ZERO, vec![panel], vec![])));
+            leafy(stage.needles(64), 1, 4., f32::INFINITY)
+        }) else {
+            return;
+        };
+        // The red sky must dominate, but a little green from the
+        // submerged panel still comes through by Fresnel transmission.
+        let sky = lake
+            .rows()
+            .skip(60)
+            .take(5)
+            .flatten()
+            .filter(|p| p[0] > 220 && p[1] > 40 && p[0] > p[1].saturating_mul(2) && p[2] < 55)
+            .count();
+        assert!(
+            sky > 450,
+            "water at {level} m, {sky} sky pixels over the panel"
+        );
+    }
+}
+
+/// The lower strip of the mirror looks down at a green bed, beyond the
+/// water chart. Flooding the bed should turn it into a mirror of the red sky.
+#[test]
+fn a_mirror_sees_the_lake_beyond_the_chart() {
+    for wet in [false, true] {
+        let Some([_, image]) = reflected_sheet(5., |stage| {
+            stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+                height: -2.,
+                water_level: wet.then_some(0.),
+                ..Column::default()
+            });
+            leafy(stage.needles(64), 1, 4., f32::INFINITY)
+        }) else {
+            return;
+        };
+        let strip = image::imageops::crop_imm(&image, 0, 58, 100, 8);
+        let red = strip.to_image().pixels().filter(|p| p[0] > p[1]).count();
+        assert!(
+            if wet { red > 750 } else { red < 50 },
+            "wet {wet}, {red} red pixels"
+        );
+    }
+}
+
+/// From dry land the chart's datum is at the focus. The water enters
+/// the ray inside the chart, although the lakebed lies well beyond it.
+#[test]
+fn a_mirror_sees_the_near_water_from_the_bank() {
+    let Some([_, lake]) = reflected_sheet(5., |stage| {
+        stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+            height: 4.2 - (z.abs() - 13.).clamp(0., 12.),
+            water_level: Some(4.),
+            ..Column::default()
+        });
+        leafy(stage.needles(64), 1, 4., f32::INFINITY)
+    }) else {
+        return;
+    };
+    let strip = image::imageops::crop_imm(&lake, 0, 66, 100, 8);
+    let red = strip.to_image().pixels().filter(|p| p[0] > p[1]).count();
+    assert!(red > 700, "{red} red pixels on the lake");
+}
+
+/// The white tint alone says nothing about the colours in the bark. Both
+/// colours must appear within each triangle, and zero relief is still solid.
+#[test]
+fn a_mirror_sees_the_texture_on_a_trunk() {
+    check_bark(1, 1);
+}
+
+#[test]
+fn a_mirror_sees_bark_even_with_full_texture_arrays() {
+    check_bark(129, 128);
+}
+
+/// A far trunk has faces some metres high. Each took the bark of one of its corners, so a
+/// birch stood in glass and water with a brown foot as high as that. Those that have grown
+/// taller than their shape had the change higher up again, and so had those that lean in the
+/// wind or stand on a joint.
+#[test]
+fn a_mirror_sees_the_bark_change_at_its_height() {
+    for size in [[1.; 2], [1., 1.25], [0.9, 0.8]] {
+        for (bend, jointed) in [(0., false), (0.8, false), (0., true)] {
+            bark_changes_at_its_height(Grown {
+                size,
+                bend,
+                jointed,
+            });
+        }
+    }
+}
+
+fn bark_changes_at_its_height(grown: Grown) {
+    let Some([image, _]) = reflected_panels(5., false, grown, |stage| {
+        let bark = |colour| Picture {
+            colour: image::RgbImage::from_pixel(64, 64, image::Rgb(colour)),
+            relief: image::RgbImage::from_pixel(64, 64, image::Rgb([128, 128, 0])),
+        };
+        let tiles = [bark([0, 255, 0]), bark([0, 0, 255])];
+        let pictures = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &tiles, &[needles(64)]);
+        stage.crowd.wear(pictures.expect("two tiles and a page"));
+        let mut level = bush(0, 1, 4., f32::INFINITY);
+        let tile = |number| oxel_ground_render::crowd::Tile {
+            number,
+            wide: 1.,
+            deep: 0.,
+        };
+        let coat = stage.crowd.coat(&Coat {
+            colours: [[1.; 3]; 2],
+            // The mirror hangs 6 m over the ground, and shows the trunk from 4 to 8 m.
+            turns: Some([5.9, 6.1]),
+            rough: 1.,
+            sheet: None,
+            skin: Some(Skin::Bark {
+                tiles: [tile(0), tile(1)],
+                moss: 0.,
+            }),
+        });
+        for v in &mut level.corners {
+            v.core = true;
+            v.coat = coat;
+            v.uv = [v.arm[0], v.arm[1]];
+        }
+        level
+    }) else {
+        return;
+    };
+    let is = |p: &image::Rgba<u8>, c: usize| p[c] > p[0].max(p[3 - c]).saturating_mul(3);
+    // The rows in which a column of the mirror shows each.
+    let mut edges = Vec::new();
+    for x in 0..image.width() {
+        let rows = |c| -> Vec<u32> {
+            let shows = |y: &u32| is(image.get_pixel(x, *y), c);
+            (0..image.height()).filter(shows).collect()
+        };
+        let [foot, stem] = [rows(1), rows(2)];
+        if foot.len() > 8 && stem.len() > 8 {
+            assert!(
+                stem.iter().max() <= foot.iter().min().map(|y| y + 2).as_ref(),
+                "column {x}: {stem:?} over {foot:?}"
+            );
+            edges.push(*foot.iter().min().expect("a foot"));
+        }
+    }
+    let columns = edges.len();
+    assert!(columns > 30, "both barks in {columns} columns: {grown:?}");
+    let [low, high] = [edges.iter().min(), edges.iter().max()].map(|y| *y.expect("an edge"));
+    // The face lies upright before the mirror, so the edge is level but for its perspective.
+    assert!(high - low < 12, "from row {low} to {high}: {grown:?}");
+    assert!(
+        (35..65).contains(&low),
+        "row {low} is not 6 m high: {grown:?}"
+    );
+}
+
+fn check_bark(tiles: usize, pages: usize) {
+    let Some([image, _]) = reflected_sheet(5., |stage| {
+        let tile = oxel_ground_render::crowd::Tile {
+            number: (tiles - 1) as u8,
+            wide: 1.,
+            deep: 0.,
+        };
+        let bark = Picture {
+            colour: image::RgbImage::from_fn(64, 64, |x, _| {
+                image::Rgb(if x < 32 { [0, 255, 0] } else { [0, 0, 255] })
+            }),
+            relief: image::RgbImage::from_pixel(64, 64, image::Rgb([128, 128, 0])),
+        };
+        let tiles: Vec<_> = (0..tiles)
+            .map(|_| Picture {
+                colour: bark.colour.clone(),
+                relief: bark.relief.clone(),
+            })
+            .collect();
+        let pages: Vec<_> = (0..pages).map(|_| needles(64)).collect();
+        let pictures = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &tiles, &pages);
+        stage
+            .crowd
+            .wear(pictures.expect("the arrays fit independently"));
+        let coat = stage.crowd.coat(&Coat {
+            colours: [[1.; 3]; 2],
+            turns: Some([0., 1.]),
+            rough: 1.,
+            sheet: None,
+            skin: Some(Skin::Bark {
+                tiles: [tile; 2],
+                moss: 0.,
+            }),
+        });
+        let mut level = bush(coat, 1, 4., f32::INFINITY);
+        for v in &mut level.corners {
+            v.core = true;
+            v.uv = [v.arm[0], v.arm[1]];
+        }
+        level
+    }) else {
+        return;
+    };
+    let [green, blue] = [1, 2].map(|channel| {
+        image
+            .pixels()
+            .filter(|p| p[channel] > p[0].max(p[3 - channel]).saturating_mul(3))
+            .count()
+    });
+    assert!(green > 3500 && blue > 3500, "{green} green, {blue} blue");
 }
 
 /// A few rays would show the shade of leaves as grain that sparkles, so with rays it is that of

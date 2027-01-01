@@ -96,6 +96,8 @@ fn build() -> Build {
             mass,
             inertia,
             brake,
+            // An estimate: the gearbox turns with the rear ones.
+            drags: if ahead { 4. } else { 10. },
             arch: 0.,
         };
         hangs(mount, place(hub), spring)

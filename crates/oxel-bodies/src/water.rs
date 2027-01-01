@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-const DENSE: f64 = 1000.;
+pub(crate) const DENSE: f64 = 1000.;
 const AREA: f64 = CELL * CELL;
 /// Cells around a body whose water it does not displace, where it finds the
 /// level that it swims in.
@@ -43,6 +43,14 @@ pub(crate) struct Swim {
     known: bool,
 }
 impl Swim {
+    /// Whether the water around it knows that it is there.
+    pub fn known(&self) -> bool {
+        self.known
+    }
+    /// From here on water has to come to it, and nobody makes room for it any more.
+    pub fn met(&mut self) {
+        self.known = true;
+    }
     /// Of a body that has another form now and displaces nothing yet.
     pub fn anew(&self) -> Self {
         Self {
@@ -81,7 +89,7 @@ impl Swim {
 }
 
 /// A thin slice of a body, from one end to the other, in its own axes from its
-/// centre of mass.
+/// solver frame.
 #[derive(Clone, Copy, Debug)]
 struct Slice {
     ends: [Vec3; 2],
@@ -194,6 +202,8 @@ pub(crate) struct Basin {
     known: Vec<(u32, Cell)>,
     /// Those with waves in this step.
     waved: Vec<u32>,
+    /// Tiles beside some body whose water moves in wider cells for now.
+    pub afar: Vec<Cell>,
     /// The waves that pass in the middle of each block of cells that this step asked for.
     /// None where that is dry.
     passing: HashMap<Cell, Option<Wave>>,
@@ -202,7 +212,9 @@ pub(crate) struct Basin {
 /// How a body stands and moves.
 #[derive(Clone, Copy)]
 pub(crate) struct Motion {
+    /// World position of the centre of mass, and its offset in the solver frame.
     pub at: Vec3,
+    local: Vec3,
     pub turn: Quat,
     pub twist: Six,
 }
@@ -210,7 +222,8 @@ impl Motion {
     pub fn of(body: &engine::RigidBody) -> Self {
         let ([x, y, z], [a, b, c]) = (body.linvel().to_array(), body.angvel().to_array());
         Self {
-            at: body.translation().to_array(),
+            at: body.center_of_mass().to_array(),
+            local: body.local_center_of_mass().to_array(),
             turn: body.rotation().to_array(),
             twist: [x, y, z, a, b, c],
         }
@@ -236,13 +249,15 @@ impl Basin {
             };
             all.clone().for_each(|swim| self.take(&swim.holds));
         }
-        for &((cell, axis), j) in waves {
-            // Bodies have looked at all water around what they displace. The rest
-            // belongs to other bubbles.
-            if anew || self.tiles.contains_key(&cell.map(|c| c.div_euclid(SIDE))) {
-                let i = self.place(cell);
-                self.spots[i as usize].wave[axis] += j;
-                self.waved.push(i);
+        if anew || !self.tiles.is_empty() {
+            for &((cell, axis), j) in waves {
+                // Bodies have looked at all water around what they displace. The rest
+                // belongs to other bubbles.
+                if anew || self.tiles.contains_key(&cell.map(|c| c.div_euclid(SIDE))) {
+                    let i = self.place(cell);
+                    self.spots[i as usize].wave[axis] += j;
+                    self.waved.push(i);
+                }
             }
         }
         for swim in all {
@@ -341,27 +356,35 @@ impl Basin {
         &mut self,
         land: &mut Land,
         origin: Location,
-        (solid, com): (&Solid, Vec3),
+        (solid, frame): (&Solid, Vec3),
         cuts: &OnceLock<Arc<Cuts>>,
         swim: &mut Swim,
-        now: Motion,
+        (now, bounds): (Motion, Option<engine::Aabb>),
         dt: f64,
     ) -> Option<Raft> {
-        let boxes = solid.parts.iter().filter(|p| p.touches).map(|p| {
-            let pose = crate::solid::pose(
-                add(now.at, rotate(now.turn, sub(p.at, com))),
-                compose(now.turn, p.turn),
-            );
-            p.shape.engine().compute_aabb(&pose)
-        });
-        let all = boxes.reduce(|a, b| engine::BoundingVolume::merged(&a, &b))?;
+        let all = bounds?;
         let (low, high) = (all.mins.to_array(), all.maxs.to_array());
         let cell = |x: f64, k: usize| (x / CELL).floor() as i64 + origin.cell[k] as i64;
         let more = RING + (dt * now.twist[0].hypot(now.twist[2]) / CELL).ceil() as i64;
         let first = [cell(low[0], 0) - more, cell(low[2], 1) - more];
         let last = [cell(high[0], 0) + more, cell(high[2], 1) + more];
         let tiles = |k: usize| (first[k] >> 4)..=(last[k] >> 4);
-        let wet = tiles(0).any(|x| tiles(1).any(|z| land.wet([x as i128, z as i128])));
+        let mut wet = false;
+        let mut afar = false;
+        for x in tiles(0).map(i128::from) {
+            for z in tiles(1).map(i128::from) {
+                wet |= land.wet([x, z]);
+                if land.wet_afar([x, z]) {
+                    afar = true;
+                    self.afar.push([x, z]);
+                }
+            }
+        }
+        if !wet && afar {
+            // It is still in the water, and keeps its place there until that is back in full
+            // detail. The lake would fall into the hole, and be thrown out of it later.
+            return None;
+        }
         if !wet {
             self.give(&swim.holds);
             *swim = Swim {
@@ -384,18 +407,28 @@ impl Basin {
                 )
             })
             .collect();
-        // The level of the open water around it.
+        // The level of the open water around it. A layer that is thin beside the deepest of it
+        // counts for less: a film on a yard is no part of the lake that the wall before it
+        // stands in. What runs down a dam under a raft is all there is.
         let film = self.motion.water_film;
         let open = |s: &&Spot| s.held == 0. && s.pool.others == 0. && s.pool.depth > film;
-        let around = spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
-        let (sum, waves, count) = around.fold((0., 0., 0), |(sum, waves, n), s| {
+        let around = || spots.iter().map(|&i| &self.spots[i as usize]).filter(open);
+        let deepest = around().fold(0., |deep: f64, s| deep.max(s.pool.depth));
+        let thin = self.motion.thin_water * deepest;
+        let (sum, waves, all) = around().fold((0., 0., 0.), |(sum, waves, all), s| {
+            let depth = s.pool.depth;
+            let counts = (depth / thin).min(1.);
             (
-                sum + s.pool.bed + s.pool.depth - s.passes.height,
-                waves + s.passes.height,
-                n + 1,
+                sum + counts * (s.pool.bed + depth - s.passes.height),
+                waves + counts * s.passes.height,
+                all + counts,
             )
         });
-        let [mean, passes] = [sum, waves].map(|sum| (count > 0).then(|| sum / f64::from(count)));
+        let [mean, passes] = if all > 0. {
+            [Some(sum / all), Some(waves / all)]
+        } else {
+            [None; 2]
+        };
         // A level that follows every wave of its own would pump energy into the body.
         // So it follows small ones hardly at all, and a flood within half a second.
         let level = match (swim.level, mean) {
@@ -423,7 +456,9 @@ impl Basin {
             }
         }
         let shift = [0, 1].map(|k| (first[k] - origin.cell[k]) as f64 + 0.5);
-        let cuts = cuts.get_or_init(|| Arc::new(Cuts::new(solid, com))).clone();
+        let cuts = cuts
+            .get_or_init(|| Arc::new(Cuts::new(solid, frame)))
+            .clone();
         // The same one for longer, so that it does not go back and forth.
         let (way, rise) = upright(now.turn);
         let way = swim
@@ -449,7 +484,10 @@ impl Basin {
         if put {
             raft.displace(self, now);
             for (i, own) in raft.own.iter().enumerate().filter(|(_, own)| **own > 0.) {
-                self.spots[raft.spots[i] as usize].pool.depth -= land.drain(raft.cell(i), *own);
+                let (cell, spot) = (raft.cell(i), &mut self.spots[raft.spots[i] as usize]);
+                // Before the world was saved it stood there too, and that water is gone.
+                let had = land.claim(cell, *own);
+                spot.pool.depth -= land.drain(cell, own - had);
             }
         }
         Some(raft)
@@ -517,8 +555,13 @@ fn less(all: &mut f64, part: f64) {
 
 impl Cuts {
     /// Twelve slices or more each way.
-    pub fn new(solid: &Solid, com: Vec3) -> Self {
-        let place = |p: &Part| (p.shape.engine(), crate::solid::pose(sub(p.at, com), p.turn));
+    pub fn new(solid: &Solid, frame: Vec3) -> Self {
+        let place = |p: &Part| {
+            (
+                p.shape.engine(),
+                crate::solid::pose(sub(p.at, frame), p.turn),
+            )
+        };
         let shapes: Vec<_> = solid
             .parts
             .iter()
@@ -619,8 +662,8 @@ impl Cuts {
         }
     }
     /// Where the slices of one way are when the body lies like this.
-    pub fn placed(&self, way: usize, turn: Quat) -> Vec<Placed> {
-        let axes = [X, Y, Z].map(|a| rotate(turn, a));
+    pub fn placed(&self, way: usize, now: Motion) -> Vec<Placed> {
+        let axes = [X, Y, Z].map(|a| rotate(now.turn, a));
         let whirl = |v: Vec3| {
             add(
                 add(scale(axes[0], v[0]), scale(axes[1], v[1])),
@@ -634,7 +677,7 @@ impl Cuts {
             let long = s.ends[1][way] - s.ends[0][way];
             // The same volume with an upright height.
             Placed {
-                low: whirl(s.ends[usize::from(rise < 0.)]),
+                low: whirl(sub(s.ends[usize::from(rise < 0.)], now.local)),
                 lean,
                 tall: long * rise.abs(),
                 area: s.area / rise.abs(),
@@ -642,6 +685,53 @@ impl Cuts {
         };
         self.ways[way].iter().map(place).collect()
     }
+}
+/// The cells that a body fills from the ground up, and the elevation of its top in each. It
+/// covers most of the cell, and what it leaves open under it is little of the water there.
+/// `level` is that of the water, and `bed` tells the ground under a cell, all from `origin`.
+pub(crate) fn tops(
+    places: &[Placed],
+    now: Motion,
+    origin: Location,
+    level: f64,
+    bed: impl Fn(Cell) -> f64,
+) -> Vec<(Cell, f64)> {
+    let mut over: BTreeMap<Cell, [f64; 3]> = BTreeMap::new();
+    for slice in places {
+        let low = now.at[1] + slice.low[1];
+        let long = (level - low).clamp(0., slice.tall);
+        if long <= 0. {
+            continue;
+        }
+        let at = add(now.at, slice.at(0.5 * long));
+        let part = |k: usize| at[2 * k] / CELL - 0.5;
+        let [i, j] = [0, 1].map(|k| part(k).floor());
+        let (a, b) = (part(0) - i, part(1) - j);
+        for (di, dj, share) in [
+            (0, 0, (1. - a) * (1. - b)),
+            (1, 0, a * (1. - b)),
+            (0, 1, (1. - a) * b),
+            (1, 1, a * b),
+        ] {
+            let cell = [
+                i as i128 + di + origin.cell[0],
+                j as i128 + dj + origin.cell[1],
+            ];
+            let area = share * slice.area / AREA;
+            let sum = over.entry(cell).or_default();
+            *sum = [
+                sum[0] + area,
+                sum[1] + area * low,
+                sum[2] + area * (low + slice.tall),
+            ];
+        }
+    }
+    over.into_iter()
+        .filter(|(_, [area, ..])| *area > 0.5)
+        .map(|(cell, [area, low, top])| (cell, low / area, top / area))
+        .filter(|&(cell, low, _)| low - bed(cell) < 0.25 * (level - bed(cell)))
+        .map(|(cell, _, top)| (cell, top))
+        .collect()
 }
 /// The axis that is closest to upright, and how close each is.
 pub(crate) fn upright(turn: Quat) -> (usize, Vec3) {
@@ -686,7 +776,7 @@ impl Raft {
         ]
     }
     fn places(&self, now: Motion) -> Vec<Placed> {
-        self.cuts.placed(self.way, now.turn)
+        self.cuts.placed(self.way, now)
     }
     /// Displace the water where the body is now.
     pub fn displace(&mut self, basin: &mut Basin, now: Motion) {

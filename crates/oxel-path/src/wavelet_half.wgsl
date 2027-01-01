@@ -1,4 +1,5 @@
-// Half-resolution power-of-two a-trous wavelet (steps 1, 2, 4 -> 2, 4, 8 full pixels)
+// Half-resolution power-of-two a-trous wavelet (steps 1, 2, 4 -> 2, 4, 8 full pixels,
+// plus actor-only step 8 -> 16 full pixels to damp 40-80 px blotches on flat panels)
 // followed by a full-resolution tight 3x3 bilateral depth/normal/actor upsample.
 @group(0) @binding(0) var incident: texture_2d<f32>;
 @group(0) @binding(1) var depth: texture_depth_2d;
@@ -20,7 +21,7 @@ fn slope(p: vec2i, z: f32, axis: vec2i, end: vec2i) -> f32 {
     return select(a, b, abs(b) < abs(a));
 }
 
-fn wave_half(hp: vec2i, step: i32, last: bool) -> vec4f {
+fn wave_half(hp: vec2i, step: i32, panel_5x5: bool, actor_only: bool) -> vec4f {
     let center = textureLoad(incident, hp, 0);
     if center.w <= 0. {
         return center;
@@ -29,6 +30,9 @@ fn wave_half(hp: vec2i, step: i32, last: bool) -> vec4f {
     let hend = vec2i(textureDimensions(incident)) - vec2i(1);
     let pixel = rep_pixel(hp, full_size);
     let guide = textureLoad(geometry, pixel, 0);
+    if actor_only && guide.w >= 0. {
+        return center;
+    }
     let n = unpack_oct(guide);
     let z = textureLoad(depth, pixel, 0);
     let base = textureLoad(paint, pixel, 0);
@@ -40,9 +44,9 @@ fn wave_half(hp: vec2i, step: i32, last: bool) -> vec4f {
     var variance = center.w * center.w;
     var weights = 1.;
     let scale = spread * z * sqrt(f32(step * 2));
-    // On actor panels the final half-res stage uses a 5x5 footprint at exact step=4
-    // (power-of-two continuation of steps 1 and 2, so no woven-grid stride gap).
-    let panel = last && guide.w < 0.;
+    // On actor panels steps 4 and 8 use a 5x5 footprint (power-of-two
+    // continuation of steps 1 and 2, so no woven-grid stride gap).
+    let panel = panel_5x5 && guide.w < 0.;
     let taps = select(8u, 24u, panel);
     let width = select(3, 5, panel);
     for (var i = 0u; i < 24u && i < taps; i++) {
@@ -61,8 +65,11 @@ fn wave_half(hp: vec2i, step: i32, last: bool) -> vec4f {
                     let dr = abs(textureLoad(paint, q, 0).w - base.w);
                     let diff = abs(dot(sample.rgb - center.rgb, vec3f(0.2126, 0.7152, 0.0722)));
                     let base_l = dot(center.rgb, vec3f(0.2126, 0.7152, 0.0722));
-                    let sigma = max(max(center.w, sample.w), select(0., 0.08 * base_l, panel));
-                    let luma_k = select(4., 12., panel);
+                    let sigma = max(
+                        max(center.w, sample.w),
+                        select(0., select(0.08, 0.06, actor_only) * base_l, panel),
+                    );
+                    let luma_k = select(4., select(12., 6., actor_only), panel);
                     let range = exp2(-diff / (luma_k * sigma) - dz / scale - dr * 5.);
                     let kernel = exp2(-select(1., 0.18, panel) * dot(vec2f(tap), vec2f(tap)));
                     let weight = kernel * range * pow(alignment, 16.);
@@ -77,13 +84,16 @@ fn wave_half(hp: vec2i, step: i32, last: bool) -> vec4f {
 }
 
 @fragment fn fine(@builtin(position) xy: vec4f) -> @location(0) vec4f {
-    return wave_half(vec2i(xy.xy), 1, false);
+    return wave_half(vec2i(xy.xy), 1, false, false);
 }
 @fragment fn medium(@builtin(position) xy: vec4f) -> @location(0) vec4f {
-    return wave_half(vec2i(xy.xy), 2, false);
+    return wave_half(vec2i(xy.xy), 2, false, false);
 }
 @fragment fn wide(@builtin(position) xy: vec4f) -> @location(0) vec4f {
-    return wave_half(vec2i(xy.xy), 4, true);
+    return wave_half(vec2i(xy.xy), 4, true, false);
+}
+@fragment fn wider(@builtin(position) xy: vec4f) -> @location(0) vec4f {
+    return wave_half(vec2i(xy.xy), 8, true, true);
 }
 
 struct Finished { @location(0) colour: vec4f, @location(1) normal: vec4f }

@@ -808,7 +808,13 @@ and moves them with their parts.
 This picture approximates the pattern a visitor sees. It cannot change
 the server's tyre loads, terrain or saved quantities. A process restart
 discards cosmetic pictures. The server saves the physical tyre coats.
-These controls and views use version 12 of PLAY and VIEW. Rebuild both
+When leaving a motorcycle, the host brakes and keeps the rider in the seat
+until the side stand locks or the machine drops. Each pose carries the
+travel of the hinge in one byte, even when the hubs are out of range.
+A walker sends the raw stick and one [run mode](src/protocol.rs) byte
+(0 walk, 1 distance, 2 sprint). The host and owner sample the ground
+before deciding the requested pace. Other mode codes are errors.
+These controls and views use version 13 of PLAY and VIEW. Rebuild both
 ends together.
 
 ### Distant vehicles
@@ -830,6 +836,18 @@ chassis. When the closest predicted distance over the next second exceeds
 from the build, with pickup spring travel in millimetres. Spin and steering
 return with the next full picture on approach. A nearby vehicle with
 missing hubs is an error. Other windows never run a second contact solver.
+
+For a fallen walker the same field carries the 19 world pivots and
+orientations from pelvis to boots, within the same predicted distance.
+A walker leading a motorcycle sends the two grips. Other walkers send
+none. A finger or toe follows its parent on the
+receiving machine. At the change of support the viewer solves the
+standing pose at its own endpoint before interpolating both skeletons.
+The [picture test](src/protocol/picture.rs) fits eight nearby falls with
+independently turning joints and no terrain changes in one compressed
+VIEW of 2,579 bytes. The [local peer](../oxel-net/src/transport/local.rs)
+allows 8 MiB. The walker decoder accepts only 0, 2 or 19 points and
+rejects orientations of nonunit length.
 
 In one compressed VIEW containing a pickup driver and one other vehicle
 110 m away, without terrain changes, the [codec test](src/protocol/distant.rs)

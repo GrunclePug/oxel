@@ -431,8 +431,9 @@ impl Graph {
     pub fn advance_to(&mut self, moment: Time) {
         self.run(moment, None);
     }
-    /// Run one tick with this closure as the guest. It may hold what cannot leave
-    /// the calling thread, so all that begins at the same moment stays there.
+    /// Run one tick with this closure as the guest. A guest can borrow state
+    /// outside the graph ports. Systems due beside it run in order on the calling
+    /// thread so that those dependencies hold too.
     pub fn advance_with(&mut self, guest: Node, run: &mut dyn FnMut(&Io, Span)) {
         assert!(
             self.entries.iter().any(|e| e.id == guest.0),

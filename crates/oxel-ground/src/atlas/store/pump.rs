@@ -569,6 +569,38 @@ impl Atlas {
         self.arrive_keys(ready, start)
     }
 
+    /// Vehicles, boats and people get their places after a world has opened, some of them in
+    /// its first tick, and with them come more tiles. No time has passed yet, so those in which
+    /// something stood in the water are read in full here too, see `attach_store`.
+    pub(in crate::atlas) fn finish_opening(&mut self) {
+        let Some(store) = (self.store.as_ref()).filter(|s| self.now <= s.opened) else {
+            return;
+        };
+        let stands = |key: &Key| {
+            let page = store.far.get(*key).and_then(|page| page.get());
+            page.is_some_and(|far| far.stands)
+        };
+        let reads = store.reads.active.iter();
+        let mut ready: Vec<_> = reads
+            .filter(|(key, read)| read.is_physical() && stands(key))
+            .map(|(key, _)| *key)
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+        ready.sort_unstable();
+        if let Err(error) = self.arrive_keys(ready, Instant::now()) {
+            let store = self.store.as_ref().expect("attached");
+            store.writer.state.lock().expect("store lock").fail(error);
+        }
+    }
+
+    /// Whether the exact ground of a tile is still being read, and a preview stands in for it.
+    pub(crate) fn previews(&self, key: Key) -> bool {
+        let read = self.store.as_ref().and_then(|s| s.reads.active.get(&key));
+        read.is_some_and(Read::is_physical)
+    }
+
     /// Synchronously install exact saved ground for the immediate placement
     /// ring around `at`. Called only outside the simulation step (e.g. Rescue,
     /// vehicle/person placement) so nothing spawns on a coarse preview.

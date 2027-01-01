@@ -106,6 +106,8 @@ pub struct Domain {
     pub(crate) truck: Vehicle,
     pub(crate) tick: Tick,
     pub(crate) forcing: Forcing,
+    /// The sun over a world without a sky of its own.
+    pub(crate) sun: oxel_coat::Sunshine,
     /// The initial values captured by the current air law, before gusts drift.
     air_law: (crate::wind::Flow, f64, i64),
     tide: bool,
@@ -286,6 +288,7 @@ impl Domain {
                 heat_transfer_wm2k: 10.,
                 ..Default::default()
             },
+            sun: oxel_coat::Sunshine::NONE,
             tide: false,
             above: None,
             counted: None,
@@ -361,6 +364,12 @@ impl Domain {
     /// ground, snow or water at a place.
     pub fn wind_at(&self, place: Location, above: f64) -> [f64; 3] {
         self.bed.debris.flow.at(place, above)
+    }
+    /// Let the sun shine from there, given as a vector of any length, with so many W/m² on a
+    /// face that looks at it. It warms and dries what vehicles wear. Snow on the ground does
+    /// not feel it. A world with a sky has the sun of that.
+    pub fn set_sun(&mut self, toward: [f64; 3], beam: f64) {
+        self.sun = crate::coats::sunshine(toward, beam);
     }
     pub fn set_weather(&mut self, rain_mps: f64, temp_c: f64, tide: bool) {
         self.tide = tide;
@@ -599,6 +608,14 @@ impl Domain {
         }
         crate::workers::inside(|| self.advance(detail, dt, controls.into(), guests));
     }
+    /// Do two things between two steps at the same time: `aside` on a worker that solves
+    /// the ground in a step, and `here` on this thread.
+    pub fn meanwhile<A: Send, B>(
+        aside: impl FnOnce() -> A + Send,
+        here: impl FnOnce() -> B,
+    ) -> (A, B) {
+        crate::workers::meanwhile(aside, here)
+    }
     /// Step independent regions on the same workers that solve their ground.
     /// Each region owns its domain and guests. This lets the workers move on
     /// to wheels or tiles in another region as soon as theirs finish, without
@@ -681,6 +698,11 @@ impl Domain {
     }
     pub fn sample(&self, p: Location) -> TerrainSample {
         self.bed.map.look(p)
+    }
+    /// Height of the ground and depth of the water on it, the same as in [`Self::sample`] to
+    /// the last bit and several times cheaper.
+    pub fn surface(&self, p: Location) -> [f64; 2] {
+        self.bed.map.surface(p)
     }
     /// One base-resolution physics cell, including dormant or generated ground.
     pub fn physics_cell(&self, cell: [i128; 2]) -> crate::GroundCell {
@@ -1800,6 +1822,7 @@ mod tread_tests {
         let mut b = Stone(Location::at_cell(512, 512), 0., [0.; 3]);
         let dt = 1. / 60.;
         world.step_among(dt, Controls::default(), None, &mut [&mut a, &mut b]);
+        world.bed.map.site.forget();
         reads.store(0, Ordering::Relaxed);
         world.step_among(dt, Controls::default(), None, &mut [&mut a, &mut b]);
         assert_eq!(reads.load(Ordering::Relaxed), 0, "rebuilt distant ground");

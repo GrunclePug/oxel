@@ -31,7 +31,7 @@ fn crosses(from: DVec3, to: DVec3, bounds: [[f64; 3]; 2]) -> bool {
 }
 
 pub(super) fn blocked(world: &Domain, report: &Report, from: Location, to: Location) -> bool {
-    blocked_over(report, None, from, to, |at| world.sample(at).height)
+    blocked_over(report, None, from, to, |at| world.surface(at)[0])
 }
 
 pub(super) fn blocked_over(

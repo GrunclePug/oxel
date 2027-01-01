@@ -378,11 +378,12 @@ impl Walked {
         self.mean(|s| spots().map(|[z, x]| self.deep(s, z, x)).sum::<f64>() / 27.)
     }
     /// From where to where a line through a footprint lies deeper than half of
-    /// the deepest.
-    fn wide(&self, line: impl Fn(f64) -> [f64; 2]) -> f64 {
+    /// the deepest, up to `reach` steps of 2 mm to either side of the middle. Who
+    /// stops puts one boot beside the other, and that print does not count.
+    fn wide(&self, reach: i32, line: impl Fn(f64) -> [f64; 2]) -> f64 {
         const STEP: f64 = 0.002;
         self.mean(|s| {
-            let depths: Vec<f64> = (-100..=100)
+            let depths: Vec<f64> = (-reach..=reach)
                 .map(|i| line(f64::from(i) * STEP))
                 .map(|[a, b]| self.deep(s, a, b))
                 .collect();
@@ -498,7 +499,7 @@ fn boots(bench: &mut Bench) {
                 .within(
                     &format!("length in {name}"),
                     "mm",
-                    1000. * walked.wide(|v| [v, 0.]),
+                    1000. * walked.wide(100, |v| [v, 0.]),
                     260.0..=315.,
                 )
                 .must();
@@ -506,7 +507,7 @@ fn boots(bench: &mut Bench) {
                 .within(
                     &format!("width at the ball in {name}"),
                     "mm",
-                    1000. * walked.wide(|v| [0.07, v]),
+                    1000. * walked.wide(50, |v| [0.07, v]),
                     95.0..=120.,
                 )
                 .must();
@@ -514,7 +515,7 @@ fn boots(bench: &mut Bench) {
                 .within(
                     &format!("width at the heel in {name}"),
                     "mm",
-                    1000. * walked.wide(|v| [-0.085, v]),
+                    1000. * walked.wide(50, |v| [-0.085, v]),
                     70.0..=98.,
                 )
                 .must();

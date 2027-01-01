@@ -385,7 +385,7 @@ pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     }
     let header = far::Header::measure(base.bed(), archive);
     saved.page.get_or_init(|| header.sample(archive));
-    bands.insert(far::BAND, postcard::to_allocvec(&header).map_err(invalid)?);
+    header.insert(&mut bands)?;
     Ok(bands)
 }
 
@@ -637,14 +637,18 @@ mod tests {
         let exact = Archive::exact(&mut t);
         let coarse = far::Far::reduce(&site.tile(t.key), &exact).land;
         coarse.clone().restore(&mut t);
-        let preview = t.data[3].env;
-        assert_eq!(preview.displacement_level_m, Some(0.25));
-        assert!(preview.displacement > 0.);
+        // The sample of a quarter does not speak for the rest of it.
+        assert!(t.data.iter().all(|c| c.env.displacement == 0.));
+        assert!(t.data.iter().all(|c| c.env.displacement_level_m.is_none()));
+        t.data[3].env.displacement = 0.5;
         t.data[3].env.displacement_level_m = Some(0.5);
         t.data[5].env.displacement = 0.125;
+        t.data[5].env.displacement_level_m = Some(0.25);
         refine(&mut t, &coarse, &exact, CellMask::default())?;
         assert_eq!(t.data[3].env.displacement_level_m, Some(0.5));
-        assert_eq!(t.data[3].env.displacement, preview.displacement);
+        assert_eq!(t.data[3].env.displacement, 0.5);
+        assert_eq!(t.data[0].env.displacement, 0.5);
+        assert_eq!(t.data[0].env.displacement_level_m, Some(0.25));
         assert_eq!(t.data[4].env.displacement_level_m, None);
         assert_eq!(t.data[5].env.displacement_level_m, Some(0.25));
         assert_eq!(t.data[5].env.displacement, 0.125);

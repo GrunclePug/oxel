@@ -24,8 +24,6 @@ struct Parcel {
 @group(2) @binding(7) var<storage,read> prev_parcels:array<Parcel>;
 
 const CROWD=32u;       // bodies per instance
-const ROUGH=60u;       // corners of the plain shape, stored first
-const FINE=240u;       // corners of the finer shape, stored after it
 const PUFF=0.25;       // of a pixel that many crumbs drawn as one may hide
 const SNOW=vec3f(0.86,0.88,0.90);
 
@@ -33,14 +31,6 @@ struct Body {
     p:vec3f,
     r:f32,
     dice:vec4f,
-}
-fn body_dice(a:u32, b:u32)->vec4f {
-    // PCG4D.
-    var v=vec4u(a,b,a^0x5bd1e995u,b+0x27d4eb2fu)*1664525u+1013904223u;
-    v+=v.yzxy*v.wxyz;
-    v=v^(v>>vec4u(16u));
-    v+=v.yzxy*v.wxyz;
-    return vec4f(v>>vec4u(8u))*(1./16777216.);
 }
 fn body_bell(u:vec4f)->vec4f {
     let r=sqrt(-2.*log(max(u.xz,vec2f(1e-7))));
@@ -113,17 +103,8 @@ fn crumb_corner_of(p:Parcel, vertex:u32, cluster:vec2u)->Corner {
     if !shown { return Corner(vec3f(0.),false,cluster.x,1.); }
     let at=shapes[vertex%corners+select(0u,ROUGH,alone)].xyz;
     let b=body_of(p,index);
-    let f=body_dice(p.tag.x*31u+7u,index);
-    let cuts=array<vec3f,4>(
-        normalize(f.xyz-vec3f(0.5)+vec3f(0.01)),normalize(f.zxy-vec3f(0.35)),
-        normalize(vec3f(0.55)-f.yzx),normalize(vec3f(0.5-f.y,f.x-0.4,0.6-f.z)));
-    var r=1.12;
-    for(var i=0;i<4;i++) {
-        let c=dot(at,cuts[i]);
-        if c>0.05 { r=min(r,(0.58+0.11*f32(i))/c); }
-    }
-    let long=1.05+0.4*f.w;
-    let local=at*r*vec3f(long,0.62+0.35*f.x,0.92+0.2*f.y)*b.r;
+    let f=body_dice(p.tag.x*STONE_ID_MUL+STONE_ID_ADD,index);
+    let local=stone_local(at,f,b.r);
     var pose=p.rotation;
     if !alone {
         let axis=normalize(b.dice.xyz-0.5+vec3f(1e-4));
@@ -190,7 +171,11 @@ struct CrumbGbufOut {
 }
 @fragment fn crumb_gbuf_fs(s:CrumbGbufOut)->GbufferOut {
     let base=CrumbOut(s.clip,s.p,s.albedo,s.wet);
-    return gbuffer_out(crumb_material(base),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    var out=gbuffer_out(crumb_material(base),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    // Crumbs are absent from the four actor samples. A negative tag
+    // would replace this crumb with the paint of an actor behind it.
+    if frame.lens.w<0. { out.normal.w=abs(out.normal.w); }
+    return out;
 }
 
 // Crumbs too small to show a shape. Each covers what its disc covers of the

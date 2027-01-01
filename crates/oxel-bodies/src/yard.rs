@@ -31,8 +31,9 @@ use std::{
 /// One body, wherever the engine keeps it.
 pub(crate) struct Entry {
     pub solid: Solid,
-    /// Its centre of mass in its own axes.
-    pub com: Vec3,
+    /// Origin of the solver frame in solid axes. Its colliders, joints, feet and
+    /// slices stay fixed in this frame as a coat moves the centre of mass.
+    pub frame: Vec3,
     pub weight: engine::MassProperties,
     pub round: f64,
     pub drag: Drag,
@@ -45,12 +46,18 @@ pub(crate) struct Entry {
     pub given: Six,
     /// The speed that it has whatever pushes it.
     pub led: Option<Six>,
+    /// Whether it stands there for good, like the wall of a quay, until somebody leads it or
+    /// lets it go. One that is led and only stops is no such thing.
+    pub fixed: bool,
     /// Gravity where it is, m/s².
     pub fall: Vec3,
     /// Seconds of its last tick, 0 if it slept.
     pub over: f64,
     pub cuts: OnceLock<Arc<Cuts>>,
     pub swim: Swim,
+    /// Of one that nothing moves: the cells that it fills up to an elevation in m, found
+    /// when it first stands in water.
+    pub tops: OnceLock<Vec<(crate::seat::Cell, f64)>>,
     /// Water that goes along with it, see [`Raft::drags`](crate::water::Raft).
     pub drags: Six,
     /// What the ground and other bodies bore in its last step, N and N m.
@@ -70,13 +77,16 @@ pub(crate) struct Entry {
     pub slept: Option<oxel_systems::Time>,
     /// Extra coat mass, first moment and second moments in the solid's axes.
     pub coat: (f64, Vec3, [f64; 6]),
+    /// Mass, centre of mass and inertia trace when the body last woke or rested.
+    pub woke_load: (f64, Vec3, f64),
 }
 impl Entry {
     pub fn new(solid: Solid) -> Self {
         let weight = solid.weight();
         let com = weight.local_com.to_array();
+        let woke_load = load_of(&weight);
         Self {
-            com,
+            frame: com,
             weight,
             round: solid.round(),
             drag: solid.drag(),
@@ -87,9 +97,11 @@ impl Entry {
             foot: Footing::default(),
             given: [0.; 6],
             led: None,
+            fixed: false,
             fall: [0.; 3],
             cuts: OnceLock::new(),
             swim: Swim::default(),
+            tops: OnceLock::new(),
             drags: [0.; 6],
             stands: [0.; 6],
             dig: None,
@@ -101,7 +113,21 @@ impl Entry {
             lain: false,
             slept: None,
             coat: (0., [0.; 3], [0.; 6]),
+            woke_load,
         }
+    }
+    /// Current mass, centre of mass and inertia trace for coat wake checks.
+    pub fn load(&self) -> (f64, Vec3, f64) {
+        load_of(&self.weight)
+    }
+    /// The present centre of mass in solid axes, including the coat.
+    pub fn com(&self) -> Vec3 {
+        self.weight.local_com.to_array()
+    }
+    pub fn solver_weight(&self) -> engine::MassProperties {
+        let mut weight = self.weight;
+        weight.local_com -= engine::Vector::from_array(self.frame);
+        weight
     }
     /// How it stands in the ground, if it does.
     pub fn root(&self) -> Option<&Root> {
@@ -113,7 +139,7 @@ impl Entry {
         self.solid.wet = was.solid.wet;
         self.bubble = was.bubble;
         self.handle = was.handle;
-        self.led = was.led;
+        (self.led, self.fixed) = (was.led, was.fixed);
         self.fall = was.fall;
         self.over = was.over;
         self.frail = was.frail;
@@ -128,7 +154,7 @@ impl Entry {
         parts.flatten().for_each(|part| {
             world.remove_collider(part);
         });
-        self.bases = seat::bases(&solid, self.com);
+        self.bases = seat::bases(&solid, self.frame);
         (self.round, self.drag) = (solid.round(), solid.drag());
         (self.foot.seat, self.dig, self.cuts) = (None, None, OnceLock::new());
         self.solid = solid.wet(self.solid.wet);
@@ -169,6 +195,9 @@ pub(crate) struct Yard {
     since: f64,
     /// Whether the water has to hear anew what is displaced.
     stirred: bool,
+    /// Tiles in which something displaces water that does not move by itself. It never sleeps
+    /// and never wakes, so no bubble names them.
+    walled: Vec<crate::seat::Cell>,
     /// How often a rod has moved.
     pub stirs: u64,
     /// Shared obstacle batch for the current tick's wheel contacts.
@@ -281,9 +310,9 @@ impl Yard {
         entry.foot.sunk = self.motion.init_sink;
         entry.foot.grip = self.motion.init_grip;
         entry.frail = frail.map(Box::new);
-        entry.led = fixed.then_some([0.; 6]);
+        (entry.led, entry.fixed) = (fixed.then_some([0.; 6]), fixed);
         entry.lain = asleep && !fixed && entry.frail.is_none();
-        let com = entry.com;
+        let com = entry.com();
         self.entries.put(slot, entry);
         let at = pose.at.translated(solid::centre([0.; 3], pose.turn, com));
         let state = Body {
@@ -334,6 +363,8 @@ impl Yard {
             .get_mut(&entry.bubble)
             .expect("new home")
             .take_in(slot, &mut entry, body, asleep);
+        // The ground does not keep which of them are walls.
+        self.stirred |= !entry.swim.holds.is_empty();
         self.entries.put(slot, entry);
     }
 
@@ -371,6 +402,10 @@ impl Yard {
                 .world
                 .remove_body(body);
         }
+    }
+    /// What a body displaces, m in each cell.
+    pub fn displaced(&self, slot: Slot) -> Option<&[(crate::seat::Cell, f64)]> {
+        self.entries.get(slot).map(|e| &*e.swim.holds)
     }
     pub fn remove(&mut self, slot: Slot) -> bool {
         if self.entries.get(slot).is_none() {
@@ -481,7 +516,7 @@ impl Yard {
         let [(ha, ca), (hb, cb)] = [a, b].map(|s| {
             self.entries
                 .get(s)
-                .map(|e| (e.handle, e.com))
+                .map(|e| (e.handle, e.frame))
                 .expect("both ends of a tie are there")
         });
         // The smaller bubble has gone into the other one, and that may have been the first.
@@ -599,14 +634,16 @@ impl Yard {
             None => bare.engine(),
         };
         let new_com = combined.local_com.to_array();
-        let shift = sub(new_com, entry.com);
+        let shift = sub(new_com, entry.com());
         entry.coat = (kg, first, second);
         entry.weight = combined;
-        entry.com = new_com;
-        entry.bases = seat::bases(&entry.solid, new_com);
-        if norm(shift) > 0. {
-            // Buoyancy slices, digging pit and seat cache are relative to the previous COM.
-            (entry.foot.seat, entry.dig, entry.cuts) = (None, None, OnceLock::new());
+        let new_load = entry.load();
+        let (woke_mass, woke_com, woke_inertia) = entry.woke_load;
+        let wake = (new_load.0 - woke_mass).abs() > 1e-3 * new_load.0.max(1e-6)
+            || norm(sub(new_load.1, woke_com)) > 1e-3
+            || (new_load.2 - woke_inertia).abs() > 1e-3 * new_load.2.max(1e-6);
+        if wake {
+            entry.woke_load = new_load;
         }
         let bubble_id = entry.bubble;
         let handle = entry.handle;
@@ -615,31 +652,34 @@ impl Yard {
             .bubbles
             .get_mut(&bubble_id)
             .expect("every body is in a bubble");
-        let wake = delta_kg > 1e-4 || norm(shift) > 1e-4 || delta_second > 1e-4;
-        let mut weight = combined;
-        weight.local_com = engine::Vector::ZERO;
+        // Changing a collider's parent pose wakes its contact partners, even
+        // for a film drying on a stationary box. Only the load moved.
+        let weight = entry.solver_weight();
+        let shifted = norm(shift) > 0.;
         let body = &mut home.world.bodies[handle];
-        if norm(shift) > 0. {
+        if shifted {
             let turn = body.rotation().to_array();
             let by = rotate(turn, shift);
-            let pos = add(body.translation().to_array(), by);
-            body.set_translation(engine::Vector::from_array(pos), wake);
             // Keep material point velocities unchanged when shifting the COM of a spinning body.
             let spin = body.angvel().to_array();
             let vel = add(body.linvel().to_array(), cross(spin, by));
             body.set_linvel(engine::Vector::from_array(vel), wake);
         }
         body.set_additional_mass_properties(weight, wake);
-        let colliders: Vec<_> = body.colliders().to_vec();
-        let shift_v = engine::Vector::from_array(shift);
-        for c in colliders {
-            if let Some(col) = home.world.colliders.get_mut(c) {
-                let mut p = *col.position_wrt_parent().unwrap_or(&engine::Pose::IDENTITY);
-                p.translation -= shift_v;
-                col.set_position_wrt_parent(p);
+        home.world.bodies[handle].recompute_mass_properties_from_colliders(&home.world.colliders);
+        if shifted {
+            // Rapier 0.36 recycles CoM-relative contact anchors for unhooked pairs when
+            // only local mass properties change. Opting shifted colliders into the hook
+            // forces fresh anchors without waking untouched sleepers.
+            let colliders: Vec<_> = home.world.bodies[handle].colliders().to_vec();
+            for ch in colliders {
+                let collider = &mut home.world.colliders[ch];
+                let hooks = collider.active_hooks();
+                if !hooks.contains(engine::ActiveHooks::MODIFY_SOLVER_CONTACTS) {
+                    collider.set_active_hooks(hooks | engine::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+                }
             }
         }
-        home.world.bodies[handle].recompute_mass_properties_from_colliders(&home.world.colliders);
         if wake {
             home.world.wake_up(handle, true);
         }
@@ -652,7 +692,9 @@ impl Yard {
         let Some(entry) = self.entries.get_mut(slot) else {
             return false;
         };
-        entry.led = twist;
+        (entry.led, entry.fixed) = (twist, false);
+        entry.tops = OnceLock::new();
+        self.stirred |= !entry.swim.holds.is_empty();
         let world = &mut self
             .bubbles
             .get_mut(&entry.bubble)
@@ -702,7 +744,7 @@ impl Yard {
         self.ties.get(link.0).is_some()
     }
     pub fn solid(&self, slot: Slot) -> Option<(&Solid, Vec3)> {
-        self.entries.get(slot).map(|e| (&e.solid, e.com))
+        self.entries.get(slot).map(|e| (&e.solid, e.com()))
     }
     pub fn rods(&self) -> impl Iterator<Item = (Slot, Arc<Rod>)> {
         let all = self.entries.iter();
@@ -714,10 +756,12 @@ impl Yard {
     pub fn slots(&self) -> impl Iterator<Item = Slot> {
         self.entries.iter().map(|e| e.0)
     }
+    /// Whether it sleeps, or stands there for good. The engine may keep such a one awake
+    /// among others that move, but nothing moves it.
     pub fn rests(&self, slot: Slot) -> bool {
-        self.entries
-            .get(slot)
-            .is_some_and(|e| self.bubbles[&e.bubble].world.bodies[e.handle].is_sleeping())
+        self.entries.get(slot).is_some_and(|e| {
+            e.fixed || self.bubbles[&e.bubble].world.bodies[e.handle].is_sleeping()
+        })
     }
     pub fn awake(&self) -> usize {
         self.entries
@@ -784,7 +828,7 @@ impl Yard {
             let [(ha, ca), (hb, cb)] = tie.ends.map(|s| {
                 self.entries
                     .get(s)
-                    .map(|e| (e.handle, e.com))
+                    .map(|e| (e.handle, e.frame))
                     .expect("both ends of a tie are there")
             });
             // Those that slept in the other bubble sleep on here.
@@ -1014,7 +1058,27 @@ pub(crate) fn system(
                     })
                     .collect(),
             );
+            let mut tops: Vec<_> = yard
+                .entries
+                .iter()
+                .filter(|(_, e)| e.fixed && !e.swim.holds.is_empty())
+                .flat_map(|(_, e)| yard.bubbles[&e.bubble].tops(e, &land))
+                .copied()
+                .collect();
+            tops.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+            tops.dedup_by_key(|top| top.0);
+            land.build(&tops);
+            yard.walled = (yard.entries.iter())
+                .filter(|(_, e)| e.led.is_some())
+                .flat_map(|(_, e)| e.swim.holds.iter().map(|(cell, _)| cell.map(|c| c >> 4)))
+                .collect();
+            yard.walled.sort_unstable();
+            yard.walled.dedup();
         }
+        if yard.bubbles.values().all(|b| b.has_all()) {
+            land.arrived();
+        }
+        held.extend_from_slice(&yard.walled);
         held.sort_unstable();
         held.dedup();
         land.hold(&held);
@@ -1178,6 +1242,10 @@ fn joint_load(joint: &engine::ImpulseJoint, dt: f64) -> (f64, f64) {
 }
 pub(crate) fn place(at: Vec3, origin: Location) -> Location {
     origin.translated(at)
+}
+fn load_of(weight: &engine::MassProperties) -> (f64, Vec3, f64) {
+    let [ix, iy, iz] = weight.principal_inertia().to_array();
+    (weight.mass(), weight.local_com.to_array(), ix + iy + iz)
 }
 
 #[cfg(test)]

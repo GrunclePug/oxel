@@ -264,6 +264,12 @@ pub struct Imprints {
     store: Store,
     #[serde(skip)]
     notes: Vec<Note>,
+    // Strongest unnumbered skid of the current and completed tick. A sole
+    // or tyre reports its own motion. This does not affect stored prints.
+    #[serde(skip)]
+    skid: Option<(Location, Contact)>,
+    #[serde(skip)]
+    slid: Option<(Location, Contact)>,
     tracks: BTreeMap<usize, Track>,
     // A joined player observes just the ends of local contacts. These are
     // never stored in a checkpoint or used to change a cell in this bed.
@@ -308,6 +314,14 @@ fn fresh_owner() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+impl crate::Domain {
+    /// The unnumbered contact with the greatest load times sliding speed
+    /// in the last tick. Always local, even when remote prints are shown.
+    pub fn sliding_contact(&self) -> Option<(Location, &Contact)> {
+        self.bed.map.imprints.slid.as_ref().map(|(at, c)| (*at, c))
+    }
+}
+
 impl Default for Imprints {
     fn default() -> Self {
         Self {
@@ -319,6 +333,8 @@ impl Default for Imprints {
             capacity: CAPACITY,
             store: Store::default(),
             notes: Vec::new(),
+            skid: None,
+            slid: None,
             tracks: BTreeMap::new(),
             observing: None,
             noted: Places::default(),
@@ -451,6 +467,8 @@ impl Imprints {
         self.forget_contacts();
     }
     fn forget_contacts(&mut self) {
+        self.skid = None;
+        self.slid = None;
         self.notes.clear();
         self.noted.clear();
         self.dropped = 0;
@@ -486,6 +504,21 @@ impl Imprints {
         at: f64,
         tread: Option<&Tread>,
     ) {
+        // The outline path has already recorded its print when paused.
+        // The bearing load and relative speed still arrive here exactly once.
+        if contact.wheel.is_none() && contact.normal[1] > 0.5 {
+            let speed_sq =
+                |c: &Contact| c.slip_speed * c.slip_speed + c.lateral_speed * c.lateral_speed;
+            let power_sq = |c: &Contact| c.normal_load * c.normal_load * speed_sq(c);
+            if speed_sq(&contact) > 0.15 * 0.15
+                && self
+                    .skid
+                    .as_ref()
+                    .is_none_or(|(_, c)| power_sq(&contact) > power_sq(c))
+            {
+                self.skid = Some((centre, contact));
+            }
+        }
         if self.paused {
             return;
         }
@@ -1334,6 +1367,7 @@ fn horizontal(f: [f64; 3]) -> [f64; 2] {
 /// The pickup prints its tread below its hubs. A guest prints below its
 /// contacts, smooth bands unless it gave them a tread. `rain` is in m/s.
 pub(crate) fn flush(map: &mut Atlas, pickup: Option<&rig::Vehicle>, time: f64, dt: f64, rain: f64) {
+    map.imprints.slid = map.imprints.skid.take();
     if !map.imprints.enabled && map.imprints.observing.is_none() {
         return;
     }

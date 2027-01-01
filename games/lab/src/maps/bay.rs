@@ -14,9 +14,9 @@ use oxel_space::{ChartGround, Relief};
 use std::{cell::RefCell, sync::LazyLock};
 
 pub const PLAN: Plan = Plan {
-    cover,
+    cover: Some(cover),
     holds: Some(holds),
-    single: Vec::new,
+    single: None,
     ground,
     far: Some(lies),
     site,

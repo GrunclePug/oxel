@@ -23,7 +23,7 @@ const SLIPS: [[f64; 3]; 11] = [
     [1., f64::INFINITY, 0.816],
 ];
 /// The same for an axle with bevel gears (from memory, 0.95 to 0.97).
-const AXLE: f64 = 0.96;
+pub const AXLE: f64 = 0.96;
 
 /// What slips between a crank and its gears while the car moves off.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -170,6 +170,17 @@ pub struct Feel {
     /// N m on the wheels up to which they let the clutch bite. What the engine has beyond
     /// that slips.
     pub bears: f64,
+    /// Wheel torque allowed to turn a slower crank, N m. This bound
+    /// applies only to drag, even if the clutch changes direction
+    /// during the implicit engine step.
+    pub drags: f64,
+    /// How fast the vehicle itself goes, in rad/s of its wheels. Somebody who feels their wheel
+    /// spin stays in the gear.
+    pub goes: f64,
+    /// The driver lifts off while the clutch is open for a shift.
+    pub lifts: bool,
+    /// Their hands are busy holding on, and the gear stays where it is.
+    pub keeps: bool,
 }
 /// Only a throttle: the driver gets what they ask for, and lets the clutch bite as it will.
 impl From<f64> for Feel {
@@ -178,6 +189,10 @@ impl From<f64> for Feel {
             gas,
             asks: gas,
             bears: f64::INFINITY,
+            goes: f64::INFINITY,
+            drags: f64::INFINITY,
+            lifts: true,
+            keeps: false,
         }
     }
 }
@@ -318,7 +333,7 @@ impl Drive {
         } else {
             lever
         };
-        self.shift(gears, lever, feel.asks, low, wheels, dt);
+        self.shift(gears, lever, feel, low, wheels, dt);
         // The road can spin the wheels up while the clutch is open. If the
         // selected gear would now drive the engine past redline, abandon
         // the shift and let the unloaded crank respond to the pedal. A
@@ -330,11 +345,11 @@ impl Drive {
                 self.missed_shifts = self.missed_shifts.wrapping_add(1);
                 self.miss_speed = self.crank - shaft;
                 self.retry = gears.takes;
-                self.shift(gears, Lever::Neutral, feel.asks, low, wheels, 0.);
+                self.shift(gears, Lever::Neutral, feel, low, wheels, 0.);
             }
         }
         let cut = self.cut(gears);
-        let gas = if cut { 0. } else { feel.gas };
+        let gas = if cut && feel.lifts { 0. } else { feel.gas };
         let ratio = if cut { 0. } else { self.ratio(gears, low) };
         let coupling = &gears.coupling;
         // It takes hold of an engine that is out, and turns it until that goes on by itself,
@@ -352,7 +367,11 @@ impl Drive {
         let kept = |torque: f64, share: f64| if torque > 0. { share } else { 1. / share };
         // What the crank gives and what comes out behind the gears.
         let lock = self.lock;
-        let bears = feel.bears / ratio.abs().max(1e-3);
+        let reduction = ratio.abs().max(1e-3);
+        let bears = feel.bears / reduction;
+        // The axle loses power even on overrun. To bound the torque at
+        // the wheel, the slower crank can take only the part that reaches it.
+        let drags = (feel.drags * AXLE).min(feel.bears) / reduction;
         let through = |crank: f64, out: f64| {
             let held = if lock > 0. {
                 lock * (coupling.grip[0] * (crank - out)).clamp(-coupling.grip[1], coupling.grip[1])
@@ -361,7 +380,8 @@ impl Drive {
             };
             let [takes, gives] = coupling.slips(crank, out);
             let all = [takes + held, gives + held * kept(held, coupling.keeps)];
-            let share = (bears / all[1].abs().max(1e-9)).min(1.);
+            let limit = if all[1] < 0. { drags } else { bears };
+            let share = (limit / all[1].abs().max(1e-9)).min(1.);
             all.map(|torque| torque * share)
         };
         let load = |crank: f64| {
@@ -400,7 +420,8 @@ impl Drive {
             at: wheels,
         }
     }
-    fn shift(&mut self, gears: &Gears, lever: Lever, gas: f64, low: bool, wheels: f64, dt: f64) {
+    fn shift(&mut self, gears: &Gears, lever: Lever, feel: Feel, low: bool, wheels: f64, dt: f64) {
+        let gas = feel.asks;
         self.since += dt.max(0.);
         let was = self.gear;
         // The low range is there to crawl: it keeps its gear, and so the engine brakes
@@ -414,6 +435,7 @@ impl Drive {
             Lever::Reverse => -1,
             // Out of neutral it takes the gear that fits at once.
             Lever::Drive if was < 1 => (1..last).find(|&g| turns(g) < up).unwrap_or(last),
+            Lever::Drive if feel.keeps => was,
             // If the turbine is already below lock speed under load,
             // choose a usable ratio now even during a previous upshift.
             Lever::Drive
@@ -425,7 +447,9 @@ impl Drive {
                 (1..was).find(|&g| turns(g) < up).unwrap_or(was)
             }
             Lever::Drive if self.since < 0.5_f64.max(2. * gears.takes) => was,
-            Lever::Drive if turns(was) > up => (was + 1).min(last),
+            Lever::Drive if turns(was).min(feel.goes * gears.ratio(was, low)) > up => {
+                (was + 1).min(last)
+            }
             Lever::Drive if turns(was) < gears.drops * up => {
                 if gas > gears.coupling.opens {
                     (1..was).find(|&g| turns(g) < up).unwrap_or(was)
@@ -466,6 +490,46 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clutch_can_limit_engine_drag_without_cutting_drive() {
+        let make = Make::v6(&crate::gas::Gas::nasa());
+        let mut gears = Gears::six(make.limit);
+        gears.coupling = Coupling::clutch(100., rpm(2400.));
+        gears.cuts = true;
+        let air = Air::default();
+        let step = |shaft: f64, drags: f64| {
+            let mut drive = Drive::running(&make, air);
+            drive.gear = 1;
+            drive.crank = rpm(2500.);
+            let feel = Feel {
+                drags,
+                keeps: true,
+                lifts: false,
+                ..Feel::from(1.)
+            };
+            let wheels = shaft / gears.ratio(1, false);
+            let pull = drive.step(
+                &make,
+                &gears,
+                Lever::Drive,
+                feel,
+                true,
+                false,
+                air,
+                wheels,
+                1. / 240.,
+            );
+            (pull, drive.crank)
+        };
+        let driven = step(rpm(1600.), f64::INFINITY);
+        assert!(driven.0.torque > 0.);
+        assert_eq!(step(rpm(1600.), 0.), driven);
+        let overrun = rpm(3200.);
+        assert!(step(overrun, f64::INFINITY).0.torque < -100.);
+        assert!((step(overrun, 40.).0.torque + 40.).abs() < 1e-9);
+        assert_eq!(step(overrun, 0.).0.torque, 0.);
+    }
 
     #[test]
     fn a_converter_makes_no_work() {
@@ -672,6 +736,10 @@ mod tests {
                 gas: 0.1,
                 asks: 0.55,
                 bears: f64::INFINITY,
+                goes: f64::INFINITY,
+                drags: f64::INFINITY,
+                lifts: true,
+                keeps: false,
             };
             for _ in 0..hz {
                 drive.step(

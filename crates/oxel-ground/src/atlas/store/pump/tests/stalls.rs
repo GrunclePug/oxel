@@ -715,6 +715,111 @@ fn a_staged_transfer_waits_for_reveal_without_repeating_measurements() -> io::Re
     measurements_during_preview(true, false)
 }
 
+fn stage_two_receivers(map: &mut Atlas, hard: usize) {
+    let bytes = tile_bytes(map);
+    let s = map.store.as_mut().unwrap();
+    s.staged_limit = 2 * bytes;
+    s.hard_limit = hard * bytes;
+    s.lock_state().next_due = Some(Instant::now() + TIMEOUT);
+    let receivers = [-1, 1].map(|x| {
+        let key = add(A, x, 0);
+        let mut p = Patch::new(key, &map.site, 0);
+        p.data[0].layer.soil[1] += 0.0625;
+        p.data[0].sync();
+        (key, Archive::exact(&mut p))
+    });
+    map.sleep_tiles(receivers.into(), false);
+    assert_eq!(store(map).staged_bytes, 2 * bytes);
+}
+
+#[test]
+fn held_transfers_count_once_toward_the_soft_limit() -> io::Result<()> {
+    for hard in [8, 3] {
+        let dir = tempfile::tempdir()?;
+        let mut map = seeded(&dir.path().join("held"), [A])?;
+        let reply = dirty_preview(&mut map, A);
+        let bytes = tile_bytes(&map);
+        let waits = store(&map).waits.load(Ordering::Relaxed);
+        stage_two_receivers(&mut map, hard);
+        let measured = store(&map).measurements.load(Ordering::Relaxed);
+
+        // The two receivers already triggered a handoff. While the writer
+        // cools down, try again at two more sheets or the hard limit.
+        map.sleep_tiles(Vec::new(), true);
+        map.sleep_tiles(vec![row(&map.site, B, 0.03125)], false);
+        if hard == 8 {
+            let s = store(&map);
+            assert_eq!(s.measurements.load(Ordering::Relaxed), measured);
+            assert_eq!(s.staged_bytes, 3 * bytes);
+            map.sleep_tiles(vec![row(&map.site, add(B, 1, 0), 0.03125)], false);
+        }
+        let s = store(&map);
+        assert_eq!(s.measurements.load(Ordering::Relaxed), measured + 1);
+        assert_eq!(
+            s.waits.load(Ordering::Relaxed),
+            waits + u64::from(hard == 3)
+        );
+        assert_eq!(s.staged_bytes, 2 * bytes);
+        assert!(!s.complete(A));
+        s.flush()?;
+        assert_eq!(cells(&s.writer.load(B)?)[19].layer.rut, 0.03125);
+        accept(reply);
+        map.flush()?;
+        assert!(store(&map).staged.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn restaging_a_receiver_keeps_its_gain_until_the_donor_arrives() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut map = seeded(&dir.path().join("restage"), [A, B])?;
+    let first = dirty_preview(&mut map, A);
+    let donor = dirty_preview(&mut map, B);
+    stage_two_receivers(&mut map, 8);
+
+    // A separate cut is still staged when this sheet receives B's soil.
+    // Relative to disk both sheets have lost soil.
+    let key = add(B, 1, 0);
+    let mut p = Patch::new(key, &map.site, 0);
+    p.data[1].layer.soil[1] -= 0.25;
+    p.data[1].sync();
+    map.sleep_tiles(vec![(key, Archive::exact(&mut p))], false);
+    assert!(store(&map).staged.contains_key(&key));
+    visit(&mut map, key);
+    map.now += REVEAL_S;
+    map.activate_around(Location::ZERO);
+    let live = &mut map.patches[map.ids[&key]];
+    assert_eq!(live.data[1].layer.soil[1], 0.25);
+    live.data[1].layer.soil[1] += 0.125;
+    live.data[1].sync();
+    live.touch_cell(map.serial, 1);
+    leave(&mut map);
+    assert!(!map.ids.contains_key(&key));
+
+    let writer = store(&map).writer.clone();
+    store(&map).lock_state().next_due = None;
+    map.drain_deferred();
+    store(&map).flush()?;
+    assert!(writer.db.read_head_cube(address(key))?.is_empty());
+    let other = [0, 30];
+    map.sleep_tiles(vec![row(&map.site, other, 0.03125)], false);
+    store(&map).flush()?;
+    let before = writer.db.head()?;
+    assert!(writer.db.read_cube(before.root, address(key))?.is_empty());
+    assert_eq!(cells(&writer.load(other)?)[19].layer.rut, 0.03125);
+
+    accept(donor);
+    map.activate_around(Location::ZERO);
+    store(&map).flush()?;
+    assert_eq!(writer.db.head()?.parent, before.root);
+    assert_eq!(cells(&writer.load(B)?)[1].layer.soil[1], 0.375);
+    assert_eq!(cells(&writer.load(key)?)[1].layer.soil[1], 0.375);
+    assert!(store(&map).staged_reversals.is_empty());
+    accept(first);
+    map.flush()
+}
+
 #[test]
 fn a_failed_read_does_not_repeat_measurements_each_step() -> io::Result<()> {
     measurements_during_preview(true, true)

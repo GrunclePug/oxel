@@ -461,12 +461,16 @@ impl Guest {
     pub fn mass(&self) -> f64 {
         1. / self.mobility[0][0].max(1e-9)
     }
-    pub fn take(&mut self, [push, moment]: [DVec3; 2]) {
-        self.got = [self.got[0] + push, self.got[1] + moment];
+    /// How the impulse changes the speed and spin of this body.
+    pub(crate) fn response(&self, [push, moment]: [DVec3; 2]) -> [DVec3; 2] {
         let j = six(push, moment);
         let change: Six =
             std::array::from_fn(|i| self.mobility[i].iter().zip(j).map(|(m, j)| m * j).sum());
-        let [v, w] = halves(&change);
+        halves(&change)
+    }
+    pub fn take(&mut self, [push, moment]: [DVec3; 2]) {
+        self.got = [self.got[0] + push, self.got[1] + moment];
+        let [v, w] = self.response([push, moment]);
         self.speed += v;
         self.spin += w;
     }

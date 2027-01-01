@@ -9,8 +9,11 @@ use super::{
 use glam::{Affine3A, Mat4, Vec3};
 use oxel_ground::{Location, Mesh, POSTS, Piece, QUADS};
 use std::{
-    collections::HashMap,
-    sync::atomic::{AtomicU64, Ordering},
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use wgpu::*;
 
@@ -40,6 +43,8 @@ pub struct Caster {
     first: u32,
     /// The same number for all copies of it.
     name: u64,
+    /// Whether rays can meet some shape of it yet.
+    built: Arc<AtomicBool>,
     /// Which corners belong together, or else every three in a row.
     faces: Option<Buffer>,
 }
@@ -92,6 +97,7 @@ impl Caster {
             corners: corners.buffer.clone(),
             stride: corners.stride as u64,
             first: corners.first,
+            built: Arc::default(),
             faces: faces.map(|f| f.0),
         }
     }
@@ -125,6 +131,8 @@ pub(crate) struct Triangles<'a> {
     pub part: u32,
     pub kept: u32,
     pub format: u32,
+    /// How many times as tall as its shape a trunk is whose corners are in their place already.
+    pub tall: f32,
 }
 
 struct Expand {
@@ -136,7 +144,11 @@ struct Expand {
 impl Expand {
     fn new(device: &Device) -> Self {
         let label = "Two sides for rays";
-        let module = shader(device, label, &[include_str!("../shaders/caster.wgsl")]);
+        let module = shader(
+            device,
+            label,
+            &[oxel_path::RAY_WORDS, include_str!("../shaders/caster.wgsl")],
+        );
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some(label),
             entries: &std::array::from_fn::<_, 4, _>(|i| BindGroupLayoutEntry {
@@ -183,7 +195,26 @@ impl Expand {
     }
 }
 
+/// A moving mesh will be requested again after it changes. Mirror-only
+/// meshes have a small, separate allowance and can arrive over several draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Build {
+    Still,
+    Moving,
+    Scenery,
+}
+
 impl Casters {
+    pub(crate) fn admit(&mut self, build: Build, count: usize) -> bool {
+        if build != Build::Scenery {
+            return self.queue.admit(count);
+        }
+        let Some(left) = self.scenery.checked_sub(count) else {
+            return false;
+        };
+        self.scenery = left;
+        true
+    }
     /// A solid with an existing storage-readable buffer of u32 indices.
     pub fn indexed(
         &mut self,
@@ -201,8 +232,9 @@ impl Casters {
             part: 0,
             kept: count,
             format: 0,
+            tall: 1.,
         };
-        self.mesh_caster(gpu, label, corners, triangles, false)
+        self.mesh_caster(gpu, label, corners, triangles, Build::Still)
     }
 
     pub(crate) fn solid(
@@ -224,8 +256,9 @@ impl Casters {
                 part: 0,
                 kept: count,
                 format: 1,
+                tall: 1.,
             },
-            false,
+            Build::Still,
         )
     }
     pub(crate) fn foliage(&mut self, device: &Device, coats: &Buffer, leaves: &TextureView) {
@@ -299,8 +332,10 @@ impl Casters {
                 72 => 3,
                 _ => 0,
             },
+            tall: 1.,
         };
-        self.coloured_caster(gpu, "Opaque parts", corners, triangles, moving, paint)
+        let build = if moving { Build::Moving } else { Build::Still };
+        self.coloured_caster(gpu, "Opaque parts", corners, triangles, build, paint)
     }
 
     pub(crate) fn mesh_caster(
@@ -309,9 +344,9 @@ impl Casters {
         label: &str,
         corners: Corners<'_>,
         triangles: Triangles<'_>,
-        moving: bool,
+        build: Build,
     ) -> Caster {
-        self.coloured_caster(gpu, label, corners, triangles, moving, None)
+        self.coloured_caster(gpu, label, corners, triangles, build, None)
     }
 
     fn coloured_caster(
@@ -320,7 +355,7 @@ impl Casters {
         label: &str,
         corners: Corners<'_>,
         triangles: Triangles<'_>,
-        moving: bool,
+        build: Build,
         body: Option<&[[f32; 3]]>,
     ) -> Caster {
         let Triangles {
@@ -331,6 +366,7 @@ impl Casters {
             part,
             kept,
             format,
+            tall,
         } = triangles;
         let device = &gpu.device;
         // The indirect path sees both windings without duplicating triangles.
@@ -338,7 +374,9 @@ impl Casters {
         let both = !self.path || !matches!(format, 1 | 4);
         let sides = if both { 2 } else { 1 };
         let len = (kept * sides).max(3);
-        let paint = if (self.path || matches!(format, 2 | 3)) && format != 0 {
+        let paint = if self.path && format == 4 && part == 1 {
+            self.expand.paint.tiled(kept / 3)
+        } else if (self.path || matches!(format, 2 | 3)) && format != 0 {
             self.expand.paint.reserve(kept / 3, part == 2, both)
         } else {
             None
@@ -357,9 +395,11 @@ impl Casters {
                 corners.stride as u32 / 4
             };
             // Selection ends in a runtime array, so even a shape without
-            // texture colours supplies one (absent) entry.
+            // texture colours supplies one (absent) entry. Crowds have none, and say there
+            // how tall they are.
+            let last = if format == 4 { tall.to_bits() } else { 0 };
             let selection = [
-                first, count, corner, part, 0, sides, material, format, stride, 0,
+                first, count, corner, part, 0, sides, material, format, stride, last,
             ];
             let mut swatches;
             let words = if let Some(palette) = body.filter(|p| !p.is_empty()) {
@@ -387,7 +427,7 @@ impl Casters {
                 count.div_ceil(3 * 64),
             ));
         }
-        let flags = if moving {
+        let flags = if build == Build::Moving {
             AccelerationStructureFlags::PREFER_FAST_BUILD
         } else {
             AccelerationStructureFlags::PREFER_FAST_TRACE
@@ -401,8 +441,10 @@ impl Casters {
             part == 2 && material != 0,
         );
         caster.paint = paint;
-        if !moving {
-            self.again(&caster);
+        match build {
+            Build::Still => self.again(&caster),
+            Build::Moving => (),
+            Build::Scenery => self.builds.push((caster.clone(), 0)),
         }
         caster
     }
@@ -414,6 +456,7 @@ pub struct Casters {
     scene: Option<BindGroup>,
     builds: Vec<(Caster, u32)>,
     pub(crate) queue: oxel_path::Builds<(Caster, u32)>,
+    scenery: usize,
     pub(crate) path: bool,
     places: Vec<(u64, TlasInstance)>,
     anchor: Location,
@@ -518,6 +561,10 @@ impl Casters {
     pub(crate) fn crown(&mut self, shape: &Caster, at: &Affine3A) {
         self.put(shape, at, 0, CROWNS);
     }
+    /// Scenery outside the range of diffuse light and sun shadows.
+    pub(crate) fn reflected(&mut self, shape: &Caster, at: &Affine3A) {
+        self.put(shape, at, 0, REFLECTED);
+    }
     /// The same for a [`moving`](Self::moving) shape that is part of something that is now
     /// at `body`.
     pub fn carry(&mut self, shape: &Caster, at: &Affine3A, body: &Affine3A) {
@@ -537,6 +584,9 @@ impl Casters {
     }
     /// Forget the last frame, but not where things were in it.
     fn begin(&mut self, anchor: Location) {
+        // At most sixteen new pairs of crown and trunk, built before
+        // this draw's top-level structure, even if the main queue is full.
+        self.scenery = 32;
         let shift = Vec3::from(self.anchor.relative_to(anchor).map(|v| v as f32));
         self.anchor = anchor;
         std::mem::swap(&mut self.was, &mut self.now);
@@ -551,9 +601,19 @@ impl Casters {
         self.moves.push(Mat4::IDENTITY);
         self.crowned = false;
     }
+    /// Put a piece of the ground in its place.
+    fn ground(&mut self, shape: &Caster, piece: &Piece, lit: bool) {
+        let [x, z] = piece.corner;
+        self.put(
+            shape,
+            &Affine3A::from_translation(Vec3::new(x, 0., z)),
+            IS_GROUND | piece.slot,
+            if lit { GROUND } else { REFLECTED },
+        );
+    }
     /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
-        let with = if self.path && mask != GROUND {
+        let with = if self.path && with & IS_GROUND == 0 {
             shape.paint.as_ref().map_or(0, |paint| paint.key())
         } else {
             with
@@ -567,7 +627,8 @@ impl Casters {
 
 /// What a ray may ask for, as in `rays.wgsl`.
 const GROUND: u8 = 1;
-const THINGS: u8 = 126;
+const THINGS: u8 = 62;
+const REFLECTED: u8 = 64;
 const CROWNS: u8 = 128;
 /// What a shape is. The bits below are for its moves, or for the number of the piece of the
 /// ground where its vertices begin.
@@ -576,7 +637,7 @@ const IS_GROUND: u32 = 1 << 23;
 pub(crate) const MOVES: usize = 1024;
 /// Rays share themselves out over so many groups, and a thing is in the way of some of them or
 /// of all.
-pub(crate) const GROUPS: u32 = 6;
+pub(crate) const GROUPS: u32 = 5;
 /// Corners of the triangles of a piece.
 const FACES: usize = 6 * QUADS * QUADS;
 
@@ -659,6 +720,25 @@ struct Turning {
 struct Laid {
     caster: Caster,
     shown: Option<Shown>,
+    /// The level and the first cell of the piece that it has the shape of.
+    place: (u32, [i128; 2]),
+    /// For how many pictures it has had an older shape than the piece.
+    late: u32,
+}
+impl Laid {
+    /// Rays may still meet the older shape, for it lies in the same place.
+    fn stands_for(&self, place: (u32, [i128; 2]), shown: &Shown) -> bool {
+        self.place == place && self.shown.is_some_and(|old| old.quarters == shown.quarters)
+    }
+}
+
+/// A piece that has to take the shape that it shows now.
+struct Turn<'a> {
+    /// Pictures in which it did not get its turn.
+    late: u32,
+    piece: &'a Piece,
+    lit: bool,
+    shown: Shown,
 }
 
 type Tuning = ([[f32; 4]; 8], crate::picture::Relief, Road);
@@ -732,7 +812,14 @@ pub(crate) struct Rays {
     ages: Vec<u32>,
     pub grass: super::crowd_floor::Grass,
     pub complete: bool,
+    /// It was complete once. From then on what has not got its turn yet keeps the shape that
+    /// it had, or is missing if it is new. The light of the whole picture would jump twice if
+    /// maps took over for a moment.
+    steady: bool,
     linked: bool,
+    /// Pieces that get their turn in one picture, instead of as many as the settings say.
+    #[cfg(test)]
+    pub few: Option<usize>,
 }
 
 impl Rays {
@@ -764,6 +851,7 @@ impl Rays {
                 scene: None,
                 builds: Vec::new(),
                 queue: Default::default(),
+                scenery: 0,
                 path: false,
                 places: Vec::new(),
                 anchor: Location::ZERO,
@@ -790,7 +878,10 @@ impl Rays {
             tuning: Default::default(),
             ages: Vec::new(),
             complete: false,
+            steady: false,
             linked: false,
+            #[cfg(test)]
+            few: None,
         };
         // A shader may not even look at one that was never built.
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
@@ -811,7 +902,26 @@ impl Rays {
     }
 
     pub fn finish_actors(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> bool {
-        self.complete &= self.casters.queue.take(&mut self.casters.builds);
+        let Casters {
+            queue,
+            builds,
+            places,
+            path,
+            ..
+        } = &mut self.casters;
+        let whole = queue.take(builds);
+        builds
+            .iter()
+            .for_each(|(c, _)| c.built.store(true, Ordering::Relaxed));
+        if self.steady && !whole {
+            let never = queue
+                .waiting()
+                .filter(|(c, _)| !c.built.load(Ordering::Relaxed));
+            let never: HashSet<u64> = never.map(|(c, _)| c.name).collect();
+            places.retain(|(name, _)| !never.contains(name));
+        }
+        self.complete = self.steady || self.complete && whole;
+        self.steady |= self.complete && *path;
         self.casters.expand.paint.prepare(&gpu.device, cmd)
     }
 
@@ -871,6 +981,18 @@ impl Rays {
             leaves: &self.paint().leaves,
             grass: lit.then_some(&self.grass.colour),
         }
+    }
+    /// For how many pictures some piece of the ground has had an older shape by now.
+    #[cfg(test)]
+    pub fn late(&self) -> u32 {
+        let laid = self.ground.iter().flatten();
+        laid.map(|l| l.late).max().unwrap_or(0)
+    }
+    /// Some pieces were never there.
+    #[cfg(test)]
+    pub fn lose(&mut self, which: impl Fn(usize) -> bool) {
+        let all = self.ground.iter_mut().enumerate();
+        all.filter(|(i, _)| which(*i)).for_each(|(_, l)| *l = None);
     }
     /// Lay all of the ground again: it has other colours.
     pub fn forget(&mut self) {
@@ -943,7 +1065,13 @@ impl Rays {
             Changes::All => ages.iter_mut().for_each(|age| *age = age.wrapping_add(1)),
         }
         self.casters.path = layer.path.samples != 0;
-        let mut budget = oxel_path::Budget::new(layer.path);
+        #[cfg_attr(not(test), expect(unused_mut, reason = "tests do with fewer"))]
+        let mut path = layer.path;
+        #[cfg(test)]
+        if let Some(few) = self.few {
+            path.patches = few;
+        }
+        let mut budget = oxel_path::Budget::new(path);
         self.anew.clear();
         let turning = self.turning.as_mut().expect("made beside the ground");
         std::mem::swap(&mut turning.pieces, &mut turning.had);
@@ -954,52 +1082,100 @@ impl Rays {
             .filter(|p| eyes.shows(p, 0.))
             .map(|p| p.reach[0])
             .fold(f32::INFINITY, f32::min);
-        for piece in mesh
-            .pieces
-            .iter()
-            .filter(|p| p.quarters != 0 && (eyes.shows(p, BESIDE) || eyes.shaded_by(p, down, low)))
-        {
+        // A mirror can show a hill anywhere in the resident terrain,
+        // including behind the eye and outside the sun's shadow frustum.
+        let mut scenery = oxel_path::Budget::new(path);
+        let place = |p: &Piece| {
+            let [x, z] = p.corner.map(f64::from);
+            (p.level, mesh.anchor.translated([x, 0., z]).cell)
+        };
+        // What has another shape by now: first the new ones, then those whose older shape may
+        // stay for a while.
+        let [mut come, mut wait] = [const { Vec::<Turn<'_>>::new() }; 2];
+        for piece in mesh.pieces.iter().filter(|p| p.quarters != 0) {
+            let lit = eyes.shows(piece, BESIDE) || eyes.shaded_by(piece, down, low);
+            if !lit && !self.casters.path {
+                continue;
+            }
             let shown = Shown::of(piece, &self.ages, layer.weather);
-            if shown.away.is_some() && shown.quarters == 0b1111 && turning.pieces.len() < TURNING {
+            if lit
+                && shown.away.is_some()
+                && shown.quarters == 0b1111
+                && turning.pieces.len() < TURNING
+            {
                 self.anew
                     .push(Placed::to(piece, count + turning.pieces.len()));
                 turning.pieces.push((piece.corner, shown));
                 continue;
             }
-            let slot = &mut self.ground[piece.slot as usize];
-            let changed = slot.as_ref().and_then(|l| l.shown) != Some(shown);
-            if changed && !budget.take() {
-                continue;
+            let slot = &self.ground[piece.slot as usize];
+            let turn = |late| Turn {
+                late,
+                piece,
+                lit,
+                shown,
+            };
+            match slot {
+                Some(laid) if laid.shown == Some(shown) => {
+                    self.casters.ground(&laid.caster, piece, lit)
+                }
+                Some(old) if self.steady && old.stands_for(place(piece), &shown) => {
+                    wait.push(turn(old.late))
+                }
+                _ => come.push(turn(0)),
             }
-            let laid = slot.get_or_insert_with(|| Laid {
-                caster: Caster::new(
-                    &gpu.device,
-                    "Piece of the ground",
-                    Corners {
-                        buffer: self.places.as_ref().expect("ground vertices"),
-                        stride: 16,
-                        first: piece.slot * POSTS as u32,
-                        count: POSTS as u32,
-                    },
-                    Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32)),
-                    AccelerationStructureFlags::PREFER_FAST_BUILD,
-                ),
-                shown: None,
-            });
-            if changed {
-                laid.shown = Some(shown);
+        }
+        let most = path.patches;
+        // A jump to another place. Rather one change to maps and back than a scene full of
+        // holes, or than thousands of shapes in one picture.
+        let holes = come.iter().filter(|turn| turn.lit).count();
+        self.steady &= !self.casters.path || holes <= 2 * most;
+        // Those that have waited longest come first, and then the finest.
+        wait.sort_by_key(|turn| std::cmp::Reverse(turn.late));
+        for (lit, allowance) in [(true, &mut budget), (false, &mut scenery)] {
+            // A part of the turns is theirs, however many new ones come in every picture.
+            let mut mine = wait.iter().filter(|turn| turn.lit == lit);
+            let first: Vec<_> = mine.by_ref().take(most.div_ceil(4)).collect();
+            let new = come.iter().filter(|turn| turn.lit == lit);
+            for (turn, stands) in (first.into_iter().map(|turn| (turn, true)))
+                .chain(new.map(|turn| (turn, false)))
+                .chain(mine.map(|turn| (turn, true)))
+            {
+                let piece = turn.piece;
+                // Light would come in where a piece is missing.
+                let gets = allowance.take() || !stands && self.steady && lit;
+                let slot = &mut self.ground[piece.slot as usize];
+                if !gets {
+                    if let Some(old) = slot.as_mut().filter(|_| stands) {
+                        old.late += 1;
+                        self.casters.ground(&old.caster, piece, lit);
+                    }
+                    continue;
+                }
+                let laid = slot.get_or_insert_with(|| Laid {
+                    caster: Caster::new(
+                        &gpu.device,
+                        "Piece of the ground",
+                        Corners {
+                            buffer: self.places.as_ref().expect("ground vertices"),
+                            stride: 16,
+                            first: piece.slot * POSTS as u32,
+                            count: POSTS as u32,
+                        },
+                        Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32)),
+                        AccelerationStructureFlags::PREFER_FAST_BUILD,
+                    ),
+                    shown: None,
+                    place: place(piece),
+                    late: 0,
+                });
+                (laid.shown, laid.place, laid.late) = (Some(turn.shown), place(piece), 0);
                 self.anew.push(Placed::to(piece, piece.slot as usize));
                 self.casters
                     .builds
                     .push((laid.caster.clone(), piece.quarters * FACES as u32));
+                self.casters.ground(&laid.caster, piece, lit);
             }
-            let [x, z] = piece.corner;
-            self.casters.put(
-                &laid.caster,
-                &Affine3A::from_translation(Vec3::new(x, 0., z)),
-                IS_GROUND | piece.slot,
-                GROUND,
-            );
         }
         self.complete = budget.complete();
         let Turning {
@@ -1214,5 +1390,56 @@ mod tests {
             gpu.wait().unwrap();
             assert_eq!(rays.held.load(Ordering::Relaxed), 0, "never freed");
         }
+    }
+
+    /// A crowd of new shapes took rays away from the whole picture until all were built, and
+    /// it flashed between two kinds of light.
+    #[test]
+    fn new_shapes_wait_for_their_turn_without_a_change_of_light() {
+        let Ok(gpu) = Gpu::new(&Instance::default(), None) else {
+            return;
+        };
+        let Some(mut rays) = Rays::new(&gpu) else {
+            return;
+        };
+        let corners: [[f32; 3]; 3] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let corners = util::DeviceExt::create_buffer_init(
+            &gpu.device,
+            &util::BufferInitDescriptor {
+                label: Some("Triangle"),
+                contents: bytemuck::cast_slice(&corners),
+                usage: BufferUsages::BLAS_INPUT | BufferUsages::STORAGE,
+            },
+        );
+        rays.casters.path = true;
+        let mut shapes = Vec::new();
+        // How many come with each picture, and how many rays meet in it.
+        for (come, meets, complete) in [(1, 1, true), (100, 65, true), (0, 101, true)] {
+            rays.casters.begin(Location::ZERO);
+            rays.casters.queue.begin(true);
+            for _ in 0..come {
+                let corners = Corners {
+                    buffer: &corners,
+                    stride: 12,
+                    first: 0,
+                    count: 3,
+                };
+                shapes.push(rays.casters.shape(&gpu, "Triangle", corners, &[0, 1, 2]));
+            }
+            // One that has a shape already may show that for a while.
+            rays.casters.again(&shapes[0]);
+            for shape in &shapes {
+                rays.casters.place(shape, &Affine3A::IDENTITY);
+            }
+            // As Rays::lay leaves it with all of the ground.
+            rays.complete = true;
+            let mut cmd = gpu.device.create_command_encoder(&Default::default());
+            rays.finish_actors(&gpu, &mut cmd);
+            assert_eq!(rays.complete, complete, "{come} shapes come");
+            rays.build(&gpu, &mut cmd);
+            gpu.queue.submit([cmd.finish()]);
+            assert_eq!(rays.names.len(), meets, "{come} shapes come");
+        }
+        gpu.wait().unwrap();
     }
 }

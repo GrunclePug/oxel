@@ -144,7 +144,7 @@ const PAGE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const SLOT_INTERVAL: Duration = Duration::from_secs(1);
 // Generated columns kept for comparison across successive edits.
 const ORIGINAL_BYTES: usize = 96 << 20;
-// Cap on retired tiles staged before merging a batch into `pending`.
+// Merge this much new staged ground while the writer is busy.
 const STAGED_BYTES: usize = 32 << 20;
 // Hard cap on uncommitted staged + pending bytes before a tick may wait
 // for the disk. At 60–80 km/h on the Divide (~25 retiring tiles/s × ~72 KiB
@@ -497,7 +497,12 @@ pub(super) struct Store {
     // or while the writer was busy or inside `SLOT_INTERVAL`.
     // They can be read immediately, but publish together with live neighbours.
     staged: KeyMap<Tile>,
+    // A replacement can hide a gain followed by a loss, or vice versa.
+    staged_reversals: KeyMap<u16>,
     staged_bytes: usize,
+    // Transfers held for a preview already triggered a merge. Only net
+    // growth triggers the next one, but all bytes count at the hard limit.
+    staged_at_merge: usize,
     staged_limit: usize,
     hard_limit: usize,
     warned_limit: bool,
@@ -512,6 +517,8 @@ pub(super) struct Store {
     deferred_live: bool,
     pub(super) candidates: Vec<usize>,
     reads: pump::Reads,
+    /// World time at which it was opened, s.
+    opened: f64,
     stats: Loading,
     waits: Arc<std::sync::atomic::AtomicU64>,
     wait_ns: std::sync::atomic::AtomicU64,
@@ -657,7 +664,9 @@ impl Store {
             air: clouds::Air::default(),
             clock,
             staged: Default::default(),
+            staged_reversals: Default::default(),
             staged_bytes: 0,
+            staged_at_merge: 0,
             staged_limit: STAGED_BYTES,
             hard_limit: HARD_PENDING_BYTES,
             warned_limit: false,
@@ -668,6 +677,7 @@ impl Store {
             deferred_live: false,
             candidates: Vec::new(),
             reads,
+            opened: f64::NEG_INFINITY,
             stats: Loading::default(),
             waits: Default::default(),
             wait_ns: Default::default(),
@@ -736,7 +746,7 @@ impl Store {
     fn movements(&self, key: Key, stocks: &crate::Inventory) -> u16 {
         let mut was = self.amounts.get(&key).copied().unwrap_or_default();
         let staged = self.staged.get(&key).map(Tile::difference);
-        let mut moves = 0;
+        let mut moves = self.staged_reversals.get(&key).copied().unwrap_or_default();
         for sheet in staged.iter().chain([stocks]) {
             let Ok(now) = balance::count(sheet) else {
                 return u16::MAX;
@@ -934,6 +944,7 @@ impl Store {
                     self.scuffs.remove(&key);
                 }
                 Self::unlink_transfer(&mut self.transfer_links, key);
+                self.staged_reversals.remove(&key);
                 // A prefetch may still be reading the previous root.
                 self.reads.preview.remove(&key);
                 state.recent.retain(|(k, _)| *k != key);
@@ -1329,12 +1340,7 @@ impl Atlas {
         }
         let ready = self.store.as_ref().expect("attached").writer_ready();
         let air_due = self.store.as_ref().expect("attached").air.due();
-        if tiles.is_empty()
-            && !ready
-            && !air_due
-            && self.store.as_ref().expect("attached").staged_bytes
-                < self.store.as_ref().expect("attached").staged_limit
-        {
+        if tiles.is_empty() && !ready && !air_due {
             if moved {
                 self.store.as_mut().expect("attached").deferred_live = true;
             }
@@ -1378,6 +1384,15 @@ impl Atlas {
         let store = self.store.as_mut().expect("attached");
         for (key, tile) in &batch {
             store.captured.remove(key);
+            // Keep both directions until publication. The replacement's
+            // net change alone can have the same sign as its donor's.
+            if store.staged.contains_key(key) {
+                let moves = store.movements(*key, &tile.difference());
+                let reversed = moves & moves.swap_bytes();
+                if reversed != 0 {
+                    store.staged_reversals.insert(*key, reversed);
+                }
+            }
             if self.climate.held(*key) {
                 store.held.insert(*key, tile.clone());
             }
@@ -1388,7 +1403,7 @@ impl Atlas {
             let staged = batch.iter().fold(store.staged_bytes, |bytes, (k, t)| {
                 bytes - store.staged.get(k).map_or(0, Tile::memory_bytes) + t.memory_bytes()
             });
-            if staged < store.staged_limit
+            if staged.saturating_sub(store.staged_at_merge) < store.staged_limit
                 && staged + store.lock_state().pending_bytes < store.hard_limit
             {
                 store.deferred_live |= moved || !batch.is_empty();
@@ -1595,6 +1610,7 @@ impl Atlas {
                     .any(|(k, t)| t.prints.is_some() && frame.contains_key(k))))
         .then_some(now);
         store.batch(batch, frame, clock);
+        store.staged_at_merge = store.staged_bytes;
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -1684,6 +1700,7 @@ impl crate::Domain {
     }
 
     fn attach_store(&mut self, mut store: Store, stop: &AtomicBool) -> io::Result<()> {
+        store.opened = self.bed.trace.time;
         let map = &mut self.bed.map;
         let fine_site = map.site.is_fine();
         let mut found = Vec::new();
@@ -1711,7 +1728,14 @@ impl crate::Domain {
                         .map(|(_, v)| v)
                 }) {
                     found.push((i, tile.clone(), None));
-                } else if t.level == 0 || fine_site {
+                } else if t.level == 0
+                    || fine_site
+                    // A wall or a boat stood in the water there. An older record does not
+                    // say so, nor how much that displaced, and a trough beside a quay would
+                    // run over the yard behind.
+                    || (store.far.get(t.key).and_then(|page| page.get()))
+                        .is_some_and(|far| far.stands)
+                {
                     to_read.push((i, t.key));
                 } else {
                     deferred.push((i, t.key, t.level));
@@ -2128,6 +2152,7 @@ fn successive_saves_compare_against_the_same_generated_ground() -> io::Result<()
         patch.data[53].env.water.depth = depth;
         let saved = Archive::exact(&mut patch);
         calls.store(0, Ordering::Relaxed);
+        site.forget();
         map.sleep_tiles(vec![(key, saved)], false);
         map.flush()?;
         if depth < 0.5 {
@@ -2160,7 +2185,7 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
     let mut patch = Patch::new([0, 0], &site, 0);
     let sheet = Archive::exact(&mut patch);
     let dir = tempfile::tempdir()?;
-    let store = Store::open(site, &dir.path().join("trail"), 7, 42, 1)?;
+    let store = Store::open(site.clone(), &dir.path().join("trail"), 7, 42, 1)?;
     let mut writing = Writing::default();
     let dirty: Vec<_> = (-512..512)
         .map(|x| {
@@ -2181,6 +2206,7 @@ fn a_long_trail_reuses_the_unchanged_start_of_each_tile() -> io::Result<()> {
         .enumerate()
     {
         calls.store(0, Ordering::Relaxed);
+        site.forget();
         store
             .writer
             .commit(group, Default::default(), None, None, &mut writing)?;
@@ -2894,11 +2920,13 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
     // Measure exact single-corner and single-tile generator cost for this site.
     let probe_calls = Arc::new(AtomicUsize::new(0));
     let probe = make(probe_calls.clone(), None);
+    probe.bed.map.site.forget();
     probe_calls.store(0, Ordering::Relaxed);
     let _ = probe.bed.map.site.initial(Location::ZERO.cell);
     let per_corner = probe_calls.swap(0, Ordering::Relaxed);
     let _ = probe.bed.map.site.tile([0, 0]);
     let per_tile = probe_calls.swap(0, Ordering::Relaxed);
+    assert!(per_corner > 0 && per_tile > 0, "nothing counts here");
     let total_tiles = near_resident.len() + outer_resident.len() + distant.len();
     let far_calls = total_tiles * 4 * per_corner;
     let expected_open_calls = far_calls + (near_resident.len() + outer_resident.len()) * per_tile;
@@ -2913,6 +2941,7 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
     for &key in &outer_resident {
         reopened.bed.map.ensure(key, 1);
     }
+    reopened.bed.map.site.forget();
     calls.store(0, Ordering::Relaxed);
     reopened.open_slot(&path, 9, 42, 1, 64 << 20)?;
     let generated = calls.load(Ordering::Relaxed);
@@ -2955,6 +2984,7 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
     for &key in near_resident.iter().chain(&outer_resident) {
         all_near.bed.map.ensure(key, 0);
     }
+    all_near.bed.map.site.forget();
     exact_calls.store(0, Ordering::Relaxed);
     all_near.open_slot(&path, 9, 42, 1, 64 << 20)?;
     let actual_exact = exact_calls.load(Ordering::Relaxed);
@@ -2985,6 +3015,7 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() -> io::Result<(
                 (key, cancelled.bed.map.patches[slot].data.to_vec())
             })
             .collect();
+        cancelled.bed.map.site.forget();
         calls.store(0, Ordering::Relaxed);
         stop.store(false, Ordering::Relaxed);
         let err = cancelled

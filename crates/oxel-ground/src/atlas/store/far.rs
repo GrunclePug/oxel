@@ -13,6 +13,13 @@ pub(super) const BAND: Band = Band {
     step: 8,
 };
 const WIDTH: i128 = BAND.step as i128;
+/// What bodies displaced in each quarter, m³, written wherever water stands. A wet record
+/// without it is an older one, and does not say whether a wall stood there. The same quantity
+/// at another step, for another quantity would put every older world aside.
+pub(super) const HELD: Band = Band {
+    quantity: BAND.quantity,
+    step: 16,
+};
 const AREA: f64 = CELL * CELL * (WIDTH * WIDTH) as f64;
 
 pub(super) struct Far {
@@ -21,6 +28,10 @@ pub(super) struct Far {
     // Water levels on the generated beds, before the mean change.
     // Derived only for a wet query. No fine columns or disk reads retained.
     levels: OnceLock<[f64; 4]>,
+    // Mean depth in metres that bodies displaced in each quarter when the tile was written.
+    held: [f64; 4],
+    /// Whether anything displaced water in it, or may have done.
+    pub(super) stands: bool,
     pub(super) land: Arc<Archive>,
 }
 
@@ -64,6 +75,11 @@ impl Volume {
         c.layer.soil = self.minerals.map(|v| v / AREA);
         c.env.water.cargo = self.cargo.map(|v| v / AREA);
         c.env.water.depth = self.water / AREA;
+        // The four columns are samples, and one that stands in a wall says nothing about the
+        // rest of its quarter. Beside the mean of the water it would be a heap of metres.
+        // `Far::fill` spreads the mean of what was displaced.
+        (c.env.displacement, c.env.previous_displacement) = (0., 0.);
+        c.env.displacement_level_m = None;
         c.env.pore_water = self.pore / AREA;
         c.env.soak = c.env.soak.min(c.env.pore_water);
         c.env.snow_depth = self.snow / AREA;
@@ -80,6 +96,19 @@ pub(super) struct Header {
     pub(super) amounts: crate::Inventory,
     has_snow: bool,
     volumes: [Volume; 4],
+    // Has a band of its own.
+    #[serde(skip)]
+    held: [f64; 4],
+    #[serde(skip)]
+    tells: bool,
+}
+
+fn held(cells: &[GroundCell]) -> [f64; 4] {
+    let mut sums = [0.; 4];
+    for (i, c) in cells.iter().enumerate() {
+        sums[quarter(i)] += c.env.displacement * CELL * CELL;
+    }
+    sums
 }
 
 impl Header {
@@ -91,7 +120,23 @@ impl Header {
             amounts: e.difference,
             has_snow: a.has_snow,
             volumes: Volume::measure(bed, &e.data),
+            held: held(&e.data),
+            tells: true,
         }
+    }
+
+    pub(super) fn insert(&self, bands: &mut bands::Bands) -> io::Result<()> {
+        bands.insert(BAND, postcard::to_allocvec(self).map_err(invalid)?);
+        if self.held != [0.; 4] || self.pools() {
+            let bytes = self.held.iter().flat_map(|v| v.to_le_bytes()).collect();
+            bands.insert(HELD, bytes);
+        }
+        Ok(())
+    }
+
+    fn pools(&self) -> bool {
+        let mut volumes = self.volumes.iter();
+        volumes.any(|v| v.water / AREA > crate::dynamics::STRIKES)
     }
 
     pub(super) fn take(bands: &mut bands::Bands) -> io::Result<Self> {
@@ -99,7 +144,17 @@ impl Header {
             .remove(&BAND)
             .ok_or_else(|| invalid("missing ground balance"))?;
         let mut input = bytes.as_slice();
-        let header: Self = crate::checkpoint::take(&mut input)?;
+        let mut header: Self = crate::checkpoint::take(&mut input)?;
+        if let Some(bytes) = bands.remove(&HELD) {
+            header.tells = true;
+            let (words, rest) = bytes.as_chunks::<8>();
+            header.held = <[[u8; 8]; 4]>::try_from(words)
+                .ok()
+                .filter(|_| rest.is_empty())
+                .map(|words| words.map(f64::from_le_bytes))
+                .filter(|held| held.iter().all(|v| v.is_finite() && *v >= 0.))
+                .ok_or_else(|| invalid("invalid displaced water"))?;
+        }
         if !input.is_empty() || header.volumes.iter().any(|v| !v.surface_change.is_finite()) {
             return Err(invalid("invalid ground balance"));
         }
@@ -112,6 +167,7 @@ impl Header {
         if self.has_snow != a.has_snow
             || self.amounts != exact.difference
             || self.volumes != Volume::measure(|i| base[i].env.water.bed, &exact.data)
+            || self.tells && self.held != held(&exact.data)
         {
             return Err(invalid(
                 "ground tile amounts disagree with regenerated site",
@@ -126,11 +182,16 @@ impl Header {
     }
 
     fn apply(&self, mut cells: [GroundCell; 4]) -> Far {
+        let stands = self.held != [0.; 4]
+            || cells.iter().any(|c| c.env.displacement > 0.)
+            || !self.tells && self.pools();
         for (v, c) in self.volumes.into_iter().zip(&mut cells) {
             v.apply(c);
         }
         Far {
             levels: OnceLock::new(),
+            held: self.held.map(|v| v / AREA),
+            stands,
             rise: self.volumes.map(|v| v.surface_change / AREA),
             land: Archive::from_columns(
                 crate::archive::Exact {
@@ -159,14 +220,36 @@ impl Far {
         cell.layer.bed += bed + self.rise[q] - cell.env.water.bed;
         cell.sync();
         let water = &mut cell.env.water;
+        let all = water.depth + self.held[q];
         // A residual film stays in the hollows of the bed. Pooling
         // it all on the lowest row would invent a ridge at each seam.
-        if water.depth <= crate::dynamics::STRIKES {
+        if all <= crate::dynamics::STRIKES {
+            if self.held[q] > 0. {
+                cell.env.displacement = self.held[q];
+                cell.env.displacement_level_m = Some(cell.env.head());
+            }
             return;
         }
-        let depth = (level() - bed).max(0.);
-        water.cargo = water.cargo.map(|v| v * (depth / water.depth));
+        let level = level();
+        let deep = (level - bed).max(0.);
+        // Which cells the bodies stood in only the whole record knows. Until that is here
+        // each has its share of them, so that the surface is level and no water is made up.
+        let part = self.held[q] / all;
+        let depth = deep * (1. - part);
+        if water.depth > 0. {
+            water.cargo = water.cargo.map(|v| v * (depth / water.depth));
+        }
         water.depth = depth;
+        cell.env.displacement = deep * part;
+        // The level counts from the bed as it was made, and the bed may have settled since.
+        let level = level + self.rise[q];
+        cell.env.displacement_level_m = (cell.env.displacement > 0.).then_some(level);
+    }
+
+    fn pools(&self) -> bool {
+        let cells = &self.land.exact.as_ref().expect("four columns").data;
+        (cells.iter().zip(self.held))
+            .any(|(c, held)| c.env.water.depth + held > crate::dynamics::STRIKES)
     }
 
     fn levels(&self, base: &[GroundCell]) -> [f64; 4] {
@@ -178,7 +261,7 @@ impl Far {
         let four = Relief::reduce(SIDE / 4, zero, zero, Some(&two));
         let eight = Relief::reduce(SIDE / 8, zero, zero, Some(&four));
         let cells = &self.land.exact.as_ref().expect("four columns").data;
-        std::array::from_fn(|i| origin + eight.level(i, cells[i].env.water.depth))
+        std::array::from_fn(|i| origin + eight.level(i, cells[i].env.water.depth + self.held[i]))
     }
 
     /// The temporary solver sheet and the edits against it must start
@@ -195,11 +278,7 @@ impl Far {
         let coarse = self.land.exact.as_ref().expect("four columns");
         let base = site.tile(key);
         let mut data = base.clone();
-        let levels = coarse
-            .data
-            .iter()
-            .any(|c| c.env.water.depth > crate::dynamics::STRIKES)
-            .then(|| self.levels.get_or_init(|| self.levels(&data)));
+        let levels = (self.pools()).then(|| self.levels.get_or_init(|| self.levels(&data)));
         for (i, cell) in data.iter_mut().enumerate() {
             let bed = cell.env.water.bed;
             let q = quarter(i);

@@ -12,7 +12,9 @@
 //! A wall is mostly thinner than a texel. So each texel gets the mean of what the
 //! outline leaves of it, and an edge that turns shows no steps.
 use super::{
-    Note, Response, Sheet, TEXEL, horizontal,
+    Note, Response, Sheet, TEXEL,
+    held::Host,
+    horizontal,
     store::{IMPRINT_TEXELS, Store, Texel},
 };
 use crate::{
@@ -353,9 +355,10 @@ pub(super) fn settle(
         let (old, [height, mark]) = store
             .below(cell, &ground)
             .map_or(([Texel::default(); N * N], [1.; 2]), |(t, s)| (*t, s));
+        let floor = -Host::of(&ground).press_depth(&ground) as f32;
         let Heights(rest) = levels.rest.entry(cell).or_insert(Heights([0.; N * N]));
         let new: [Texel; N * N] = std::array::from_fn(|t| {
-            let up = old[t].height() * height + lift[t] + rest[t];
+            let up = (old[t].height() * height + lift[t] + rest[t]).max(floor);
             let new = Texel::new(up, old[t].mark() * mark);
             // More than half a step is beyond what a texel can hold.
             rest[t] = (up - new.height()).clamp(-0.5 * Texel::STEP, 0.5 * Texel::STEP);
@@ -503,6 +506,7 @@ pub(super) fn draw(
         let shown = texels(cell, |c| levels.heights[&c] - n.centre.local[1]);
         let below = store.below(cell, &d.ground);
         let known = before.get(&cell);
+        let depth = Host::of(&d.ground).press_depth(&d.ground);
         if known.is_none() {
             d.first = Some(Box::new([0.; N * N]));
         }
@@ -515,7 +519,10 @@ pub(super) fn draw(
                     texels[t].mark() * mark,
                 );
             }
-            let top = f64::from(shown[t] + top);
+            // The rigid contact can overlap the solver surface. Only the
+            // mobile layer can take a print, even if that contact is lower.
+            let floor = f64::from(shown[t]) - depth;
+            let top = f64::from(shown[t] + top).max(floor);
             let was = match known {
                 Some(Heights(row)) => row[t],
                 None => {
@@ -528,6 +535,7 @@ pub(super) fn draw(
             let [x, z] = [t % N, t / N].map(|v| (v as f64 + 0.5) * TEXEL);
             let (mut low, mut outside) = (top, f64::INFINITY);
             for [away, under] in on.over(corner[0] + x, corner[2] + z, r.plastic) {
+                let under = under.max(floor);
                 d.deepest = d.deepest.max(top - under);
                 outside = outside.min(away - (top - under).max(0.) * flank);
                 let deep = (level - under).max(0.);

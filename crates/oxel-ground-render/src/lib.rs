@@ -16,6 +16,8 @@ pub mod crowd_floor;
 mod daylight;
 mod deck;
 mod depths;
+#[cfg(feature = "dlss")]
+mod dlss;
 mod dodge;
 mod enclosed;
 mod exposure;
@@ -70,8 +72,8 @@ pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
 pub use gpu::{
-    Compiling, DEPTH, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MIRROR, MOTION, MOTION_UNKNOWN,
-    PipelineBuild, PipelineWatch, SAMPLES, checked, motion_known, texture,
+    Compiling, DEPTH, Driver, GBUFFER, GBUFFER_TARGETS, Gpu, HDR, MIRROR, MOTION, MOTION_UNKNOWN,
+    PipelineBuild, PipelineWatch, SAMPLES, TRANSLUCENT, checked, motion_known, texture,
 };
 pub use landscape::Landscape;
 pub use lights::{LIGHTS, Light};
@@ -100,8 +102,10 @@ use gpu::*;
 pub use ground::MeshUpload;
 use oxel_ground::{
     Imprints, Mesh, Particle,
-    sky::{Lately, outlook::Clouds},
+    sky::{Lately, outlook::Clouds, wind::Flow},
+    wind_sea::WindSea,
 };
+use std::borrow::Cow;
 use targets::*;
 use wgpu::*;
 
@@ -162,10 +166,12 @@ struct PrevCamera {
 #[derive(Clone)]
 struct Layouts {
     scene: BindGroupLayout,
+    frame: BindGroupLayout,
     cloud_cells: BindGroupLayout,
     cloud_filter: BindGroupLayout,
     cascade: BindGroupLayout,
     behind: BindGroupLayout,
+    water_behind: BindGroupLayout,
     covered: BindGroupLayout,
     debug: BindGroupLayout,
     air: BindGroupLayout,
@@ -189,7 +195,9 @@ struct Pipelines {
     cloud_filter: RenderPipeline,
     clouds_full: RenderPipeline,
     clouds_over: RenderPipeline,
+    cloud_brush: RenderPipeline,
     clouds_motion: RenderPipeline,
+    resolve: RenderPipeline,
     sky: RenderPipeline,
     sky_gbuf: RenderPipeline,
     ground: RenderPipeline,
@@ -199,7 +207,10 @@ struct Pipelines {
     printed_gbuf: RenderPipeline,
     track: RenderPipeline,
     shadow: RenderPipeline,
+    shadow_printed: RenderPipeline,
     water: RenderPipeline,
+    water_half_depth: RenderPipeline,
+    water_half: RenderPipeline,
     wet_motion: RenderPipeline,
     remember: ComputePipeline,
     finish: RenderPipeline,
@@ -282,6 +293,21 @@ impl Pipelines {
             cull: Some(Face::Back),
             samples: SAMPLES,
         };
+        let over_land = |label, fragment, blend| {
+            Pipeline {
+                label,
+                layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
+                buffers: &[],
+                vertex: "full_vs",
+                fragment: Some(fragment),
+                depth: None,
+                blend: Some(blend),
+                cull: None,
+                samples: 1,
+                ..spec
+            }
+            .create(device)
+        };
         let past = [Some(&at.scene), Some(&at.past), None, posts];
         let gbuf_formats = [
             (HDR, None),
@@ -298,13 +324,40 @@ impl Pipelines {
                 water: Pipeline {
                     label: "Water",
                     depth: Some(CompareFunction::Greater),
-                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.air), posts],
+                    layouts: &[
+                        Some(&at.scene),
+                        Some(&at.water_behind),
+                        Some(&at.air),
+                        posts
+                    ],
                     vertex: "wet_vs",
                     fragment: Some("wet_fs"),
                     samples: 1,
                     ..spec
                 }
                 .create(device),
+                water_half_depth: Pipeline {
+                    label: "Water half depth",
+                    layouts: &[None, Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("wet_half_depth_fs"),
+                    depth: Some(CompareFunction::Always),
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[]),
+                water_half: Pipeline {
+                    label: "Water reflections",
+                    depth: Some(CompareFunction::Greater),
+                    layouts: &[Some(&at.scene), Some(&at.behind), None, posts],
+                    vertex: "wet_vs",
+                    fragment: Some("wet_half_fs"),
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[(TextureFormat::Rgba32Uint, None)]),
                 depths: depths::Pipelines::new(
                     device,
                     module,
@@ -422,26 +475,30 @@ impl Pipelines {
                     ..spec
                 }
                 .create(device),
-                clouds_over: Pipeline {
-                    label: "Clouds before the land",
-                    layouts: &[Some(&at.scene), Some(&at.behind), Some(&at.cloud_land)],
-                    buffers: &[],
-                    vertex: "full_vs",
-                    fragment: Some("billows_over_fs"),
-                    depth: None,
-                    blend: Some(BlendState {
+                clouds_over: over_land(
+                    "Clouds before the land",
+                    "billows_over_fs",
+                    veil_blend(BlendFactor::SrcAlpha)
+                ),
+                cloud_brush: over_land(
+                    "Brush over the clouds",
+                    "cloud_brush_fs",
+                    BlendState {
                         color: BlendComponent {
-                            src_factor: BlendFactor::One,
-                            dst_factor: BlendFactor::SrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                        // What is there says how much of the light of things spray lets through.
-                        alpha: BlendComponent {
                             src_factor: BlendFactor::Zero,
                             dst_factor: BlendFactor::One,
                             operation: BlendOperation::Add,
                         },
-                    }),
+                        alpha: BlendComponent::REPLACE,
+                    },
+                ),
+                resolve: Pipeline {
+                    label: "Sample resolve",
+                    layouts: &[Some(&at.frame), Some(&at.covered), Some(&at.behind)],
+                    buffers: &[],
+                    vertex: "full_vs",
+                    fragment: Some("resolve_fs"),
+                    depth: Some(CompareFunction::Always),
                     cull: None,
                     samples: 1,
                     ..spec
@@ -491,6 +548,17 @@ impl Pipelines {
                     ..spec
                 }
                 .create(device),
+                shadow_printed: Pipeline {
+                    label: "Terrain shadows in deep prints",
+                    depth: Some(CompareFunction::LessEqual),
+                    layouts: &[Some(&at.cascade), None, None, posts],
+                    vertex: "ground_print_shadow",
+                    fragment: Some("ground_print_shadow_fs"),
+                    cull: None,
+                    samples: 1,
+                    ..spec
+                }
+                .create_for(device, &[]),
                 remember: compute(
                     device,
                     module,
@@ -575,6 +643,7 @@ struct Billows {
     texture: Texture,
     view: TextureView,
     behind: BindGroup,
+    brush: BindGroup,
     land: BindGroup,
     targets: deck::reproject::Targets,
     history: deck::reproject::Tracker,
@@ -599,6 +668,11 @@ impl Billows {
                 &at.behind,
                 [&view, &screen.resolved.z, &targets.cur_meta],
             ),
+            brush: Layer::seen(
+                device,
+                &at.behind,
+                [&screen.opaque.view, &screen.resolved.z, &targets.cur_meta],
+            ),
             land: device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Land depth for clouds"),
                 layout: &at.cloud_land,
@@ -616,6 +690,80 @@ impl Billows {
     }
 }
 
+struct WaterBank {
+    bank: Filtered,
+    water_full: BindGroup,
+    half: Option<HalfMirrors>,
+}
+
+/// Only a half-resolution trace needs a depth pass and a copy to storage.
+struct HalfMirrors {
+    behind: BindGroup,
+    depth: TextureView,
+    colour: Texture,
+    view: TextureView,
+    buffer: Buffer,
+    row: u32,
+    water: BindGroup,
+}
+
+impl HalfMirrors {
+    fn layout([width, height]: [u32; 2], limits: &Limits) -> Option<(u32, u64)> {
+        // Each texel is one vec4u. The shader uses the same padded stride.
+        let row = (width * TextureFormat::Rgba32Uint.block_copy_size(None)?)
+            .next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+        let bytes = u64::from(row) * u64::from(height);
+        (bytes
+            <= limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size))
+        .then_some((row, bytes))
+    }
+
+    fn new(
+        device: &Device,
+        at: &Layouts,
+        opaque: &Layer,
+        bank: &Filtered,
+        size: [u32; 2],
+    ) -> Option<Self> {
+        let (row, bytes) = Self::layout(size, &device.limits())?;
+        let depth = texture(
+            device,
+            "Water half depth",
+            size,
+            DEPTH,
+            TextureUsages::RENDER_ATTACHMENT,
+        )
+        .create_view(&Default::default());
+        let colour = texture(
+            device,
+            "Water half reflections",
+            size,
+            TextureFormat::Rgba32Uint,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        );
+        let view = colour.create_view(&Default::default());
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Water half reflections buffer"),
+            size: bytes,
+            usage: BufferUsages::COPY_DST | BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let behind = opaque.with_colour(device, &at.behind, &opaque.view, &bank.view);
+        let water = opaque.with_water(device, &at.water_behind, &opaque.view, &bank.view, &buffer);
+        Some(Self {
+            behind,
+            depth,
+            colour,
+            view,
+            buffer,
+            row,
+            water,
+        })
+    }
+}
+
 /// Targets that follow the window size.
 struct Screen {
     size: [u32; 2],
@@ -627,12 +775,15 @@ struct Screen {
     /// Whether that picture is empty.
     clear: bool,
     no_clouds: TextureView,
+    no_water_half: Buffer,
+    /// Group 1 for `Water` when no shore bank is bound.
+    water_plain: BindGroup,
     /// The fine spray, and what its pass over the picture reads.
     veils: TextureView,
     veiled: BindGroup,
     billows: Option<Billows>,
-    /// Distant opaque surfaces for reflections wider than a pixel.
-    bank: Option<(Filtered, BindGroup)>,
+    /// Distant opaque surfaces for reflections wider than a pixel, plus half-res mirrors.
+    bank: Option<WaterBank>,
     /// From the first dive on.
     wet: Option<depths::Wet>,
     /// From the first cloud in the water on.
@@ -643,19 +794,47 @@ struct Screen {
     shelter: Option<shelter::Kept>,
 }
 impl Screen {
+    fn water_maps(&mut self, device: &Device, at: &Layouts, settings: &Settings, visible: bool) {
+        if settings.picture.water.look != WaterLook::Full {
+            if self.bank.is_some() {
+                self.set_bank(device, at, false);
+            }
+            return;
+        }
+        if visible && self.bank.is_none() {
+            self.set_bank(device, at, true);
+        }
+        let Some(bank) = &mut self.bank else { return };
+        // Keep the maps when the camera looks away, but release them when switched off.
+        if !settings.picture.water.half_mirrors || settings.quality < 2 || settings.view != 0 {
+            bank.half = None;
+        } else if visible && bank.half.is_none() {
+            let size = self.size.map(|n| n.div_ceil(2));
+            bank.half = HalfMirrors::new(device, at, &self.opaque, &bank.bank, size);
+        }
+    }
+
     /// Water reads two pictures through the same texture slot. Suspended
     /// bubbles and silt take the half-size level. The reflected shore starts
     /// at quarter size and gets all the coarser levels to itself.
-    fn water_maps(&mut self, device: &Device, at: &Layouts, reflect: bool) {
+    fn set_bank(&mut self, device: &Device, at: &Layouts, reflect: bool) {
         self.bank = if reflect {
             let size = self.size.map(|n| n.div_ceil(2));
             let levels = (size[0].max(size[1]).ilog2() + 1).min(9);
             let bank = Filtered::new(device, &at.cloud_filter, size, levels, "Water and shore");
             self.clouds = bank.level(0).clone();
-            let group = self
-                .opaque
-                .with_colour(device, &at.behind, &self.opaque.view, &bank.view);
-            Some((bank, group))
+            let water_full = self.opaque.with_water(
+                device,
+                &at.water_behind,
+                &self.opaque.view,
+                &bank.view,
+                &self.no_water_half,
+            );
+            Some(WaterBank {
+                bank,
+                water_full,
+                half: None,
+            })
         } else {
             self.clouds = murk::Murk::picture(device, self.size);
             None
@@ -665,12 +844,25 @@ impl Screen {
         self.opaque.group =
             self.opaque
                 .with_colour(device, &at.behind, &self.opaque.view, &self.clouds);
+        self.water_plain = self.opaque.with_water(
+            device,
+            &at.water_behind,
+            &self.opaque.view,
+            &self.clouds,
+            &self.no_water_half,
+        );
         self.clear = false;
     }
     fn new(device: &Device, at: &Layouts, size: [u32; 2]) -> Self {
         let copy = TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
         let clouds = murk::Murk::picture(device, size);
         let no_clouds = murk::Murk::picture(device, [1, 1]);
+        let no_water_half = device.create_buffer(&BufferDescriptor {
+            label: Some("Empty half water reflections"),
+            size: 16,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let veils = thrown::Thrown::picture(device, size);
         let opaque = Layer::new(device, &at.behind, size, copy, &clouds);
         let resolved = Layer::new(
@@ -679,6 +871,13 @@ impl Screen {
             size,
             copy | TextureUsages::STORAGE_BINDING,
             &no_clouds,
+        );
+        let water_plain = opaque.with_water(
+            device,
+            &at.water_behind,
+            &opaque.view,
+            &clouds,
+            &no_water_half,
         );
         Self {
             billows: None,
@@ -691,6 +890,8 @@ impl Screen {
             clouds,
             clear: false,
             no_clouds,
+            no_water_half,
+            water_plain,
             bank: None,
             wet: None,
             gathered: None,
@@ -798,6 +999,8 @@ struct BouncePipelines {
     filtered_half: oxel_path::Compiled,
     plain: oxel_path::Compiled,
     direct: oxel_path::Compiled,
+    /// Only for a card that reconstructs rays.
+    fresh_half: Option<oxel_path::Compiled>,
 }
 
 fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool, half: bool) -> oxel_path::Compiled {
@@ -848,7 +1051,7 @@ impl Draft {
         let packs = pack::texture(gpu, &style.maps)?;
         let mut layouts = self.layouts;
         layouts.scene = scene_layout(gpu, rays);
-        let prelude = style.prelude(rays);
+        let prelude = style.actor_prelude(gpu, rays);
         let (pipelines, shelter, ray_scene, bounce, mirrors) = std::thread::scope(|s| {
             fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
                 h.join()
@@ -856,24 +1059,26 @@ impl Draft {
             }
             let need_rays = rays && !self.had_rays;
             if rays {
-                gpu.compiling.expect(6 + u32::from(need_rays));
+                let fresh = 2 * u32::from(gpu.supports_ray_reconstruction());
+                gpu.compiling.expect(6 + u32::from(need_rays) + fresh);
             }
             let shelter = rays.then(|| {
-                let scene = &layouts.scene;
+                let at = &layouts;
                 s.spawn(move || {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        Ok::<_, anyhow::Error>(shelter::Shelter::new(gpu, scene))
+                        Ok::<_, anyhow::Error>(shelter::Shelter::new(gpu, at))
                     })
                 })
             });
             let mirrors = rays.then(|| {
                 let scene = &layouts.scene;
+                let terrain = &layouts.ground;
                 let style = &style;
                 s.spawn(move || {
                     gpu.compiling.one(|| {
                         gpu.loading()?;
-                        mirrors::Mirrors::new(gpu, style, scene)
+                        mirrors::Mirrors::new(gpu, style, scene, terrain)
                     })
                 })
             });
@@ -917,29 +1122,51 @@ impl Draft {
                     })
                 })
             });
+            let bounce_fresh = (rays && gpu.supports_ray_reconstruction()).then(|| {
+                s.spawn(|| {
+                    gpu.compiling.one(|| {
+                        gpu.loading()?;
+                        Ok::<_, anyhow::Error>(compile_bounce(gpu, false, false, true))
+                    })
+                })
+            });
+            #[cfg(feature = "dlss")]
+            if let Some(runtime) = gpu.dlss.as_deref().filter(|_| rays) {
+                s.spawn(move || {
+                    // The first camera tries again and tells why it fails.
+                    gpu.compiling.one(|| {
+                        gpu.loading()
+                            .and_then(|()| runtime.guides(gpu).map(drop))
+                            .ok()
+                    })
+                });
+            }
             let pipelines = compile(gpu, &style, rays, &layouts, self.format);
             let shelter = shelter.map(join).transpose();
             let mirrors = mirrors.map(join).transpose();
             let ray_scene = ray_scene.map(join).transpose();
+            let fresh_half = bounce_fresh.map(join).transpose();
             let bounce = match (
                 bounce_filtered.map(join),
                 bounce_filtered_half.map(join),
                 bounce_plain.map(join),
                 bounce_direct.map(join),
             ) {
-                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d) {
-                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct)) => {
+                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d, fresh_half) {
+                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct), Ok(fresh_half)) => {
                         Ok(Some(BouncePipelines {
                             filtered,
                             filtered_half,
                             plain,
                             direct,
+                            fresh_half,
                         }))
                     }
-                    (Err(e), _, _, _)
-                    | (_, Err(e), _, _)
-                    | (_, _, Err(e), _)
-                    | (_, _, _, Err(e)) => Err(e),
+                    (Err(e), ..)
+                    | (_, Err(e), ..)
+                    | (_, _, Err(e), ..)
+                    | (_, _, _, Err(e), _)
+                    | (.., Err(e)) => Err(e),
                 },
                 _ => Ok(None),
             };
@@ -1004,13 +1231,15 @@ pub struct Renderer {
     cloud_cells: deck::cells::Detail,
     mirror: Option<deck::mirror::Mirror>,
     cloud_mix: deck::MixPipelines,
+    sky_sum: deck::mirror::Sum,
     shroud: shroud::Shroud,
     pipelines: Pipelines,
-    resolve: RenderPipeline,
     debug: RenderPipeline,
     screen: Screen,
     prev_camera: Option<PrevCamera>,
     temporal: oxel_upscale::Temporal,
+    #[cfg(feature = "dlss")]
+    reconstruction: dlss::Reconstruction,
     phase: u32,
     targets_ready: bool,
     track_view: TextureView,
@@ -1034,7 +1263,7 @@ pub struct Renderer {
     water: Option<WaterGpu>,
     dry_water: [TextureView; 6],
     /// Fetch-limited wind waves and drifting gust field from the active simulation.
-    sea_state: Option<(oxel_ground::wind_sea::WindSea, oxel_ground::sky::wind::Flow)>,
+    sea_state: Option<(WindSea, Flow)>,
     flames: flames::Flames,
     lights: Vec<Light>,
     planet: globe::Planet,
@@ -1156,6 +1385,7 @@ impl Renderer {
             .write_buffer(&uniform, size_of::<Frame>() as u64, shown.bytes());
         let layouts = Layouts {
             scene: scene_layout(gpu, false),
+            frame: deck::reproject::frame_layout(device),
             cloud_cells: deck::cells::layout(device),
             cloud_filter: deck::mirror::layout(device),
             cascade: cascade_layout(device),
@@ -1171,6 +1401,37 @@ impl Renderer {
                     visibility: ShaderStages::VERTEX_FRAGMENT,
                     ..entry
                 }),
+            }),
+            water_behind: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Image, depth and half reflections behind water"),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..texture_entry(0, FLOAT, TextureViewDimension::D2)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..texture_entry(1, TextureSampleType::Depth, TextureViewDimension::D2)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..sampler_entry(2, SamplerBindingType::Filtering)
+                    },
+                    BindGroupLayoutEntry {
+                        visibility: ShaderStages::VERTEX_FRAGMENT,
+                        ..texture_entry(3, FLOAT, TextureViewDimension::D2)
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             }),
             covered: Coverage::layout(device),
             debug: Gbuffer::debug_layout(device),
@@ -1225,28 +1486,6 @@ impl Renderer {
                 ]
             },
         )?;
-        let reduce = shader(
-            device,
-            "Sample resolve",
-            &[
-                include_str!("../shaders/centre.wgsl"),
-                include_str!("../shaders/resolve.wgsl"),
-            ],
-        );
-        let resolve = Pipeline {
-            label: "Sample resolve",
-            shader: &reduce,
-            layouts: &[Some(&layouts.covered)],
-            buffers: &[],
-            vertex: "resolve_vs",
-            fragment: Some("resolve_fs"),
-            format: HDR,
-            depth: Some(CompareFunction::Always),
-            blend: None,
-            cull: None,
-            samples: 1,
-        }
-        .create(device);
         let debug_shader = shader(
             device,
             "G-buffer debug",
@@ -1288,9 +1527,10 @@ impl Renderer {
             let clouds = scope.spawn(|| {
                 gpu.compiling.one(|| {
                     (
-                        deck::reproject::Pipelines::new(device, &uniform),
+                        deck::reproject::Pipelines::new(device, &uniform, &layouts.frame),
                         deck::cells::group(gpu, &layouts.cloud_cells),
                         deck::MixPipelines::new(device),
+                        deck::mirror::Sum::new(device, &layouts.frame),
                     )
                 })
             });
@@ -1338,7 +1578,7 @@ impl Renderer {
                 cast,
             )
         });
-        let (cloud_reproj, cloud_cells, cloud_mix) = clouds;
+        let (cloud_reproj, cloud_cells, cloud_mix, sky_sum) = clouds;
         let (occlusion, under_pipelines, temporal) = support;
         Ok((
             Self {
@@ -1363,8 +1603,8 @@ impl Renderer {
                 cloud_cells,
                 mirror: None,
                 cloud_mix,
+                sky_sum,
                 shroud: shroud::Shroud::new(),
-                resolve,
                 debug,
                 ground: ground::Ground::new(gpu, &layouts.ground),
                 history: None,
@@ -1377,6 +1617,8 @@ impl Renderer {
                 layouts,
                 prev_camera: None,
                 temporal,
+                #[cfg(feature = "dlss")]
+                reconstruction: dlss::Reconstruction::default(),
                 phase: 0,
                 targets_ready: false,
                 track_view,
@@ -1429,6 +1671,17 @@ impl Renderer {
     }
     pub fn follows_rays(&self) -> bool {
         self.rays.is_some()
+    }
+    /// True only while this camera is using NVIDIA Ray Reconstruction.
+    pub fn reconstructs_rays(&self) -> bool {
+        #[cfg(feature = "dlss")]
+        {
+            self.reconstruction.camera().is_some()
+        }
+        #[cfg(not(feature = "dlss"))]
+        {
+            false
+        }
     }
     /// Capture the immutable layouts needed to compile a look on a background thread.
     pub fn draft(&self) -> Draft {
@@ -1495,9 +1748,9 @@ impl Renderer {
         }
         let pipelines = compile(gpu, &style, rays, &layouts, self.format)?;
         let mirrors = rays
-            .then(|| mirrors::Mirrors::new(gpu, &style, &layouts.scene))
+            .then(|| mirrors::Mirrors::new(gpu, &style, &layouts.scene, &layouts.ground))
             .transpose()?;
-        let prelude = style.prelude(rays);
+        let prelude = style.actor_prelude(gpu, rays);
         actors.restyle(&Kit {
             prelude: &prelude,
             scene: &layouts.scene,
@@ -1516,6 +1769,9 @@ impl Renderer {
                 let filtered = s.spawn(|| compile_bounce(gpu, true, true, false));
                 let filtered_half = s.spawn(|| compile_bounce(gpu, true, true, true));
                 let plain = s.spawn(|| compile_bounce(gpu, true, false, false));
+                let fresh_half = gpu
+                    .supports_ray_reconstruction()
+                    .then(|| s.spawn(|| compile_bounce(gpu, false, false, true)));
                 let direct = compile_bounce(gpu, false, false, false);
                 BouncePipelines {
                     filtered: filtered
@@ -1528,6 +1784,8 @@ impl Renderer {
                         .join()
                         .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                     direct,
+                    fresh_half: fresh_half
+                        .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))),
                 }
             }));
         } else if !rays {
@@ -1541,7 +1799,7 @@ impl Renderer {
                 self.shadows.trace(&gpu.device, &mut self.tables, false);
             }
             self.rays = if rays { rays::Rays::new(gpu) } else { None };
-            self.shelter = rays.then(|| shelter::Shelter::new(gpu, &self.layouts.scene));
+            self.shelter = rays.then(|| shelter::Shelter::new(gpu, &self.layouts));
             self.carrier = None;
             self.bodies.forget_rays();
         } else if let Some(rays) = &mut self.rays {
@@ -1648,6 +1906,7 @@ impl Renderer {
                         &gpu.device,
                         &self.layouts.cloud_filter,
                         self.plain.clone(),
+                        &self.sky_sum,
                     )
                 });
                 if let Some(clouds) = &mut self.screen.billows {
@@ -1696,11 +1955,7 @@ impl Renderer {
     }
     /// Share the simulation's fetch-limited wind waves and drifting gust field with the
     /// renderer so water geometry, ripples, lee, and cat's paws match what lifts boats.
-    pub fn wind_sea(
-        &mut self,
-        sea: &oxel_ground::wind_sea::WindSea,
-        flow: oxel_ground::sky::wind::Flow,
-    ) {
+    pub fn wind_sea(&mut self, sea: &WindSea, flow: Flow) {
         self.sea_state = Some((sea.clone(), flow));
     }
     /// Hand this to a new actor's `restyle` before the first draw.
@@ -1773,7 +2028,9 @@ impl Renderer {
         )
     }
     /// Record a frame for `output`, which has the size of the lens. A window
-    /// without any area draws nothing.
+    /// without any area draws nothing. With DLSS Ray Reconstruction, commands
+    /// up to and including reconstruction are submitted here. Submit the
+    /// remaining encoder as usual for the lens and any later overlays.
     pub fn draw(
         &mut self,
         gpu: &Gpu,
@@ -1785,13 +2042,25 @@ impl Renderer {
         if s.lens.size.contains(&0) {
             return MeshUpload::default();
         }
+        let mut s = s;
+        // Turning off ray tracing also turns off its reconstruction. Keep
+        // full resolution while the window is still preparing ray pipelines.
+        if !s.settings.rays && s.settings.picture.upscale.portable() != s.settings.picture.upscale {
+            s.settings.picture.upscale = Upscale::Off;
+        }
         let mode = s.settings.picture.upscale;
+        let dip = self.dip(&s);
+        self.meter.lap("dip");
+        #[cfg(feature = "dlss")]
+        let camera = self
+            .reconstruction
+            .prepare(gpu, &s.settings, s.lens.size, dip.above);
         if mode == Upscale::Off || s.settings.view != 0 {
             if self.temporal.reset() && !s.settings.wants_targets() {
                 self.screen.gbuffer = None;
             }
             self.phase = 0;
-            return self.draw_scene(gpu, cmd, output, s, actors);
+            return self.draw_scene(gpu, cmd, output, s, dip, actors);
         }
 
         let mut lens = s.lens.clone();
@@ -1799,10 +2068,28 @@ impl Renderer {
         settings.output_size = Some(lens.size);
         lens.size = mode.size(lens.size);
         settings.targets = true;
+        #[cfg(feature = "dlss")]
+        let camera = camera.filter(|camera| {
+            // Under water the resolve that takes over keeps the size.
+            lens.size = camera.size();
+            dip.above
+        });
+        #[cfg(feature = "dlss")]
+        if camera.is_some() {
+            // Feed unfiltered samples to RR. The native temporal filter and
+            // bounce history would denoise the same light a second time.
+            settings.picture.reuse = false;
+            settings.picture.filter = false;
+            self.temporal.reset();
+        }
         if settings.cut || self.screen.size != lens.size {
             self.phase = 0;
         }
         settings.jitter = oxel_upscale::jitter(self.phase);
+        #[cfg(feature = "dlss")]
+        if let Some(camera) = camera {
+            settings.jitter = camera.jitter(self.phase);
+        }
         self.phase = self.phase.wrapping_add(1);
         self.draw_scene(
             gpu,
@@ -1813,8 +2100,47 @@ impl Renderer {
                 settings,
                 ..s
             },
+            dip,
             actors,
         )
+    }
+
+    /// The waves of the wind on the water of a picture.
+    fn wind_waves<'a>(
+        state: &'a Option<(WindSea, Flow)>,
+        settings: &Settings,
+    ) -> Option<Cow<'a, (WindSea, Flow)>> {
+        if settings.picture.water.look == WaterLook::Off {
+            return None;
+        }
+        if let Some(state) = state {
+            return Some(Cow::Borrowed(state));
+        }
+        let w = settings.falling.wind;
+        let speed = w[0].hypot(w[1]);
+        let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
+        let sea = WindSea::new(speed, towards, 320., settings.gravity);
+        let mut flow = Flow::default();
+        if speed > 1e-4 {
+            flow.set(oxel_ground::Wind {
+                speed,
+                towards,
+                roughness: 0.003,
+            });
+            flow.pass(settings.time.max(0.));
+        }
+        Some(Cow::Owned((sea, flow)))
+    }
+
+    /// How the water lies over the lens.
+    fn dip(&self, s: &Scene<'_>) -> Dip {
+        let Some(wind_sea) = Self::wind_waves(&self.sea_state, &s.settings) else {
+            return Dip::dry();
+        };
+        let (sea, flow) = &*wind_sea;
+        let waves = Some((sea, flow, s.settings.time.max(0.)));
+        let lag = s.settings.lag_s;
+        Dip::new(s.lens, s.mesh, s.wakes, s.churns, s.swell, waves, lag)
     }
 
     fn draw_scene(
@@ -1823,6 +2149,7 @@ impl Renderer {
         cmd: &mut CommandEncoder,
         output: &TextureView,
         s: Scene<'_>,
+        dip: Dip,
         actors: &mut dyn Actors,
     ) -> MeshUpload {
         let lens = s.lens;
@@ -1851,7 +2178,9 @@ impl Renderer {
             s.settings.picture.filter = false;
         }
         let filter = reuse && s.settings.picture.filter;
-        let half_bounce = filter && s.settings.picture.half_bounce;
+        let reconstructs_rays = self.reconstructs_rays();
+        let half_bounce =
+            (filter || (reconstructs_rays && path.samples == 1)) && s.settings.picture.half_bounce;
         if path.samples == 0
             || self.bounce.as_ref().is_some_and(|b| {
                 b.reuses() != reuse || b.filter().is_some() != filter || b.half() != half_bounce
@@ -1885,7 +2214,8 @@ impl Renderer {
                 .trace(&gpu.device, &mut self.tables, crown_maps);
             self.bind(gpu);
         }
-        if s.settings.picture.upscale != Upscale::Off
+        if !reconstructs_rays
+            && s.settings.picture.upscale != Upscale::Off
             && s.settings.view == 0
             && let Some(leaves) = actors.foliage()
         {
@@ -1923,6 +2253,8 @@ impl Renderer {
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, gains, s.settings, self.style.tuning);
         let mut back = None;
+        #[cfg(feature = "dlss")]
+        let mut before = None;
         let mut prev_camera_valid = false;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();
@@ -1944,6 +2276,10 @@ impl Renderer {
                 let shift = glam::DVec3::from_array(lens.anchor.relative_to(prev.anchor));
                 let seen = prev.view_proj * glam::DMat4::from_translation(shift);
                 back = Some(seen.inverse().as_mat4());
+                #[cfg(feature = "dlss")]
+                {
+                    before = Some(seen);
+                }
                 frame.prev_view_proj = seen.as_mat4();
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
@@ -1979,9 +2315,6 @@ impl Renderer {
             } else {
                 self.water = None;
                 self.screen.wet = None;
-                if self.screen.bank.is_some() {
-                    self.screen.water_maps(&gpu.device, &self.layouts, false);
-                }
                 self.screen.gathered = None;
                 self.port = Default::default();
                 self.dry_water.clone()
@@ -1996,32 +2329,8 @@ impl Renderer {
         // `s.settings.time` is already the interpolated render timestamp (`clock.rs` subtracts
         // `lag_s` once). Only build a fallback wind sea when water rendering is enabled.
         let sea_time = s.settings.time.max(0.);
-        let fallback_sea;
-        let fallback_flow;
-        let active_sea_flow = if water_on {
-            if let Some((sea, flow)) = &self.sea_state {
-                Some((sea, flow))
-            } else {
-                let w = s.settings.falling.wind;
-                let speed = w[0].hypot(w[1]);
-                let towards = if speed > 1e-4 { w[0].atan2(w[1]) } else { 0. };
-                fallback_sea =
-                    oxel_ground::wind_sea::WindSea::new(speed, towards, 320., s.settings.gravity);
-                let mut fl = oxel_ground::sky::wind::Flow::default();
-                if speed > 1e-4 {
-                    fl.set(oxel_ground::Wind {
-                        speed,
-                        towards,
-                        roughness: 0.003,
-                    });
-                    fl.pass(sea_time);
-                }
-                fallback_flow = fl;
-                Some((&fallback_sea, &fallback_flow))
-            }
-        } else {
-            None
-        };
+        let wind_sea = Self::wind_waves(&self.sea_state, &s.settings);
+        let active_sea_flow = wind_sea.as_deref().map(|(sea, flow)| (sea, flow));
         if let Some(water) = &mut self.water {
             frame.wakes = water.wakes.update(gpu, s.wakes, lens.anchor, lag);
             frame.churns = water.churns.update(gpu, s.churns, lens.anchor);
@@ -2069,24 +2378,14 @@ impl Renderer {
         self.meter.lap("particles");
         let caustics = water_look != WaterLook::Simple;
         let swash_active = self.water.as_ref().is_some_and(|w| w.depths.swash_active());
-        let (dip, dewy, swash_corner) = if water_on {
-            let dip = Dip::new(
-                lens,
-                s.mesh,
-                s.wakes,
-                s.churns,
-                s.swell,
-                active_sea_flow.map(|(sea, flow)| (sea, flow, sea_time)),
-                lag,
-            );
-            self.meter.lap("dip");
+        let (dewy, swash_corner) = if water_on {
             self.port.see(&dip, s.settings.time);
             let dewy = dip.below || self.port.is_wet();
             let corner =
                 depths::describe(&mut frame, lens, dip, &self.port, caustics, swash_active);
-            (dip, dewy, corner)
+            (dewy, corner)
         } else {
-            (Dip::dry(), false, [0; 2])
+            (false, [0; 2])
         };
         // The reference shades the whole near field. Use maps during rasterization
         // so a deferred patch cannot leak light through a partial ray scene.
@@ -2127,6 +2426,13 @@ impl Renderer {
         }
         // From orbit the weather map already includes the high clouds.
         frame.deck[6].w *= (1. - skylight::ease(f64::from(frame.globe.y), [30e3, 80e3])) as f32;
+        let ice = frame.deck[6].w > 0. && frame.globe.x > 0.;
+        frame.table_sky.w = deck::shared_sky(
+            (frame.deck[2].w > 0.).then_some([frame.deck[3].x, frame.deck[3].y]),
+            eye.local[1],
+            ice,
+            frame.globe,
+        );
         self.planet
             .prepare(gpu, s.globe.as_ref(), lens, hole, wants_targets);
         if wants_targets && self.screen.gbuffer.is_none() {
@@ -2137,7 +2443,7 @@ impl Renderer {
                 &self.screen.resolved.z,
             ));
         }
-        self.targets_ready = wants_targets;
+        self.targets_ready = s.settings.wants_snapshot();
         let drawn_camera = PrevCamera {
             anchor: lens.anchor,
             view_proj: lens.view_proj_f64,
@@ -2203,7 +2509,7 @@ impl Renderer {
                 path,
             };
             self.meter.lap("cloud mix");
-            let end = self.meter.start_builds(gpu, cmd);
+            let end = self.meter.start_commands(gpu, cmd, "Ray scene");
             let resized = rays.resizes(s.mesh);
             rays.lay(
                 gpu,
@@ -2240,7 +2546,7 @@ impl Renderer {
             if path.samples != 0 && rays.complete {
                 frame.lens.w = -rays::REACH;
             }
-            self.meter.end_builds(cmd, end);
+            self.meter.end_commands(cmd, end);
             self.meter.lap("Ray scene");
             if sheltered {
                 let shelter = self
@@ -2264,7 +2570,7 @@ impl Renderer {
                     carried,
                     pixel: lens.pixel_at(1.),
                 };
-                finds = kept.finds(paused, rests);
+                finds = kept.finds(paused, rests, frame.table_sky.w > 0.);
                 if finds {
                     shelter.follow(gpu, kept, rays.moves(), rays.laid(), &moment);
                 }
@@ -2272,6 +2578,19 @@ impl Renderer {
         }
         let crowned = crown_maps && self.rays.as_ref().is_some_and(rays::Rays::crowned);
         frame.globe.z = f32::from(u8::from(crowned));
+        let ground = &mut self.ground;
+        ground.begin();
+        let pieces = &s.mesh.pieces[..];
+        let levels = (water_on && frame.lens.w < 0.).then(|| {
+            let pools = depths::mirror_pools(lens.eye);
+            let seen = pools
+                .map(|c| ground.see_chart(pieces, ground::View::over(c.xy(), c.xy() + 1. / c.z)));
+            if seen.iter().any(|s| !s.is_empty()) {
+                frame.mirror_pools = pools;
+            }
+            seen
+        });
+        let water_in_mirrors = frame.mirror_pools[0].z > 0.;
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         if let Some(bytes) = self.shown.turn(s.settings.picture) {
@@ -2283,6 +2602,13 @@ impl Renderer {
         // write relief depth; bare rock and relief-free styles keep hardware per-sample depth.
         const RELIEF_DEPTH_REACH: f32 = 16.;
         let deep = self.prints.deep_tiles(eye);
+        ground.prepare_print_beds(
+            gpu,
+            &self.layouts.ground,
+            pieces,
+            lens.eye,
+            !deep.is_empty(),
+        );
         let reach = (s
             .settings
             .picture
@@ -2293,9 +2619,6 @@ impl Renderer {
         let style_relief = self.style.ground.contains("ground_beyond");
         let lumps_on = s.settings.picture.ground.rough > 0.;
         let snow_weather = frame.weather[0].w > 1.;
-        let ground = &mut self.ground;
-        ground.begin();
-        let pieces = &s.mesh.pieces[..];
         let eyes = ground::View::of(&lens.view_proj);
         let [printed, plain] = ground.see_relief(pieces, eyes, |piece, has_relief| {
             style_relief
@@ -2317,7 +2640,8 @@ impl Renderer {
         } else {
             self.history = None;
         }
-        let shades = frame.light.map(|sun| ground.shade(pieces, &sun));
+        let shadows = if style_relief { deep.as_slice() } else { &[] };
+        let shades = frame.light.map(|sun| ground.shade(s.mesh, &sun, shadows));
         let charts = frame.pools.map(|c| {
             ground.see(
                 pieces,
@@ -2390,6 +2714,7 @@ impl Renderer {
         };
         let look = &self.pipelines;
         let swash = depths::SwashStep {
+            mirrors: water_in_mirrors,
             corner: swash_corner,
             time: s.settings.time,
             cut: s.settings.cut,
@@ -2405,7 +2730,14 @@ impl Renderer {
                 &look.depths,
                 &dip,
                 swash,
-                |p, k| ground.draw(p, &charts[k]),
+                |p, k| {
+                    let chart = if k < 2 {
+                        &charts[k]
+                    } else {
+                        &levels.as_ref().expect("water in mirrors")[k - 2]
+                    };
+                    ground.draw(p, chart);
+                },
             );
         }
         if frame.track.z > 0. {
@@ -2438,7 +2770,12 @@ impl Renderer {
             let mut p = pass(cmd, &mut self.meter, label, None, Some(view), true);
             p.set_bind_group(0, group, &[]);
             p.set_pipeline(&look.shadow);
-            ground.draw(&mut p, &shades[cascade]);
+            let [plain, printed] = &shades[cascade];
+            ground.draw(&mut p, plain);
+            if !printed.is_empty() {
+                p.set_pipeline(&look.shadow_printed);
+                ground.draw(&mut p, printed);
+            }
             self.bodies.shadow(&mut p, cascade, &look.bodies, &air);
             actors.shadow(&mut p, cascade);
         }
@@ -2465,12 +2802,6 @@ impl Renderer {
         self.meter.lap("shadow");
         self.bodies
             .look_up(cmd, &mut self.meter, &look.bodies, plain_light, &dark);
-        if water_on {
-            self.thrown
-                .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
-        }
-        self.haze
-            .gather(cmd, &mut self.meter, &look.haze, plain_light);
         let mut leaf_cover = None;
         let reconstruct = s.settings.picture.upscale != Upscale::Off && s.settings.view == 0;
         let print_size = if reconstruct {
@@ -2499,9 +2830,8 @@ impl Renderer {
             && lens.size[0].max(lens.size[1]) > 2
             && dip.above
             && wet_seen.as_ref().is_some_and(|seen| !seen.is_empty());
-        if rough_bank && self.screen.bank.is_none() {
-            self.screen.water_maps(&gpu.device, &self.layouts, true);
-        }
+        self.screen
+            .water_maps(&gpu.device, &self.layouts, &s.settings, rough_bank);
         let murk_empty = self.water.as_ref().is_none_or(|w| w.murk.is_empty());
         if let Some(water) = &self.water
             && (dip.below || !murk_empty)
@@ -2518,7 +2848,6 @@ impl Renderer {
         let wipe = water_on && dip.above && murk_empty && !clear;
         self.screen.clear = murk_empty && (clear || dip.above);
         let billows = self.deck.as_ref().filter(|deck| deck.shows());
-        let ice = frame.deck[6].w > 0. && frame.globe.x > 0.;
         let ice_over_land = ice && frame.globe.y > shroud::ICE_BASE - deck::NEAR as f32;
         let cloud_over_land =
             ice_over_land || billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR);
@@ -2578,6 +2907,29 @@ impl Renderer {
             self.screen.billows = None;
             None
         };
+        // The hemisphere at the eye lights nearby land and water below the
+        // cloud layer. In flight the ground can have a different sky.
+        let sky_light = self
+            .mirror
+            .as_ref()
+            .filter(|_| frame.table_sky.w > 0.)
+            .map(|mirror| {
+                let sky = mirror.irradiance(cmd, &mut self.meter, &self.cloud_reproj.frame_group);
+                cmd.copy_buffer_to_buffer(
+                    sky,
+                    0,
+                    &self.uniform,
+                    std::mem::offset_of!(Frame, ambient) as u64,
+                    5 * size_of::<glam::Vec4>() as u64,
+                );
+                sky
+            });
+        if water_on {
+            self.thrown
+                .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
+        }
+        self.haze
+            .gather(cmd, &mut self.meter, &look.haze, plain_light);
         let screen = &self.screen;
         let murky = screen.gathered.as_ref().filter(|_| !murk_empty);
         if let Some(water) = &self.water
@@ -2677,7 +3029,12 @@ impl Renderer {
                     let spare = filter.then_some(&screen.resolved.view);
                     let chart = Some(&self.tables.chart);
                     if let Some(compiled) = self.bounce_pipelines.as_ref() {
-                        let ready = if !reuse {
+                        let ready = if !reuse && half_bounce {
+                            compiled
+                                .fresh_half
+                                .as_ref()
+                                .expect("prepared with the others on such a card")
+                        } else if !reuse {
                             &compiled.direct
                         } else if half_bounce {
                             &compiled.filtered_half
@@ -2793,12 +3150,26 @@ impl Renderer {
                     &mut self.meter,
                     mirrors::Draw {
                         scene: lit,
+                        terrain: ground.group(),
                         opaque: &screen.opaque,
                         resolved: &screen.resolved,
                         gbuf,
                         normal,
                         size: lens.size,
                     },
+                );
+            }
+            #[cfg(feature = "dlss")]
+            if let Some(camera) = self.reconstruction.camera() {
+                let reflected =
+                    self.mirrors.is_some() && self.rays.as_ref().is_some_and(|r| r.complete);
+                camera.surfaces(
+                    gpu,
+                    cmd,
+                    &mut self.meter,
+                    (lens, s.settings.jitter, before),
+                    [frame.lens.w < 0., reflected],
+                    (screen, gbuf, &self.tables.reflectance),
                 );
             }
             // Partial leaves need the light behind them, including the late sky and reflections.
@@ -2915,11 +3286,13 @@ impl Renderer {
                     Some(&screen.opaque.z),
                     true,
                 );
+                p.set_bind_group(0, &self.cloud_reproj.frame_group, &[]);
+                p.set_bind_group(2, billowed, &[]);
                 if let Some((shelter, kept)) = shelter {
-                    shelter.resolve(&mut p, kept, plain_light);
+                    shelter.resolve(&mut p, kept);
                 } else {
-                    p.set_bind_group(0, &screen.covered.group, &[]);
-                    p.set_pipeline(&self.resolve);
+                    p.set_bind_group(1, &screen.covered.group, &[]);
+                    p.set_pipeline(&look.resolve);
                     p.draw(0..3, 0..1);
                 }
             }
@@ -2928,9 +3301,11 @@ impl Renderer {
             && self.rays.as_ref().is_some_and(|r| r.complete)
             && screen.gbuffer.is_some()
         {
-            {
-                // The single centre sample can fall in a millimetre-wide gap.
-                // Retain subpixel actor coverage for the same draw.
+            let bounce = self.bounce.as_mut().expect("prepared with geometry");
+            if bounce.fresh_half().is_none() {
+                // At native resolution a single centre can fall in a seam.
+                // RR already reconstructs the jittered edges. A cleared depth
+                // tells the bounce there is no second set of actor samples.
                 let mut p = pass(
                     cmd,
                     &mut self.meter,
@@ -2939,13 +3314,23 @@ impl Renderer {
                     Some(&screen.covered.depth),
                     true,
                 );
-                p.set_bind_group(0, lit, &[]);
-                actors.opaque(&mut p);
+                if !reconstructs_rays {
+                    p.set_bind_group(0, lit, &[]);
+                    actors.opaque(&mut p);
+                }
             }
-            let bounce = self.bounce.as_mut().expect("prepared with geometry");
-            bounce.illuminate(frame.sources(light.sky_dipole));
+            bounce.illuminate_sky(cmd, frame.sources(), sky_light);
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
+            } else if let Some(fresh) = bounce.fresh_half() {
+                pass(
+                    cmd,
+                    &mut self.meter,
+                    "Diffuse bounce",
+                    Some(&fresh.light),
+                    None,
+                    true,
+                )
             } else {
                 pass(
                     cmd,
@@ -2957,10 +3342,19 @@ impl Renderer {
                 )
             };
             let [w, h] = s.settings.output_size.unwrap_or(lens.size);
+            let bounce_view = frame.bounce(path.samples);
+            let bounce_view = if reconstructs_rays {
+                oxel_path::View {
+                    seed: self.phase.wrapping_mul(0x9e37_79b9),
+                    ..bounce_view
+                }
+            } else {
+                bounce_view
+            };
             bounce.frame(
                 &gpu.queue,
                 &mut p,
-                frame.bounce(path.samples),
+                bounce_view,
                 oxel_path::Motion {
                     previous: (!reset_history).then(|| frame.prev_view_proj.to_cols_array_2d()),
                     jitter: s.settings.jitter,
@@ -2971,6 +3365,17 @@ impl Renderer {
                 },
             );
             drop(p);
+            if let Some(fresh) = bounce.fresh_half() {
+                let mut p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Diffuse direct",
+                    Some(&screen.opaque.view),
+                    None,
+                    false,
+                );
+                fresh.combine(&mut p);
+            }
             if let Some(filter) = bounce.filter() {
                 for stage in filter.stages(&screen.opaque.view) {
                     let time = self.meter.pass(stage.label);
@@ -2996,12 +3401,17 @@ impl Renderer {
             self.totals = None;
         }
         self.meter.lap("opaque");
-        let water_view = if let Some((bank, group)) = screen.bank.as_ref().filter(|_| rough_bank) {
+        #[cfg(feature = "dlss")]
+        if let Some(camera) = self.reconstruction.camera() {
+            camera.before_transparency(cmd, &screen.opaque.color);
+        }
+        let water_bank = screen.bank.as_ref().filter(|_| rough_bank);
+        if let Some(wb) = water_bank {
             let mut p = pass(
                 cmd,
                 &mut self.meter,
                 "Shore in mirrors",
-                Some(bank.level(1)),
+                Some(wb.bank.level(1)),
                 None,
                 true,
             );
@@ -3010,11 +3420,9 @@ impl Renderer {
             p.set_bind_group(1, &screen.opaque.group, &[]);
             p.draw(0..3, 0..1);
             drop(p);
-            bank.filter_from(1, cmd, &mut self.meter, &look.cloud_filter, "Shore filter");
-            group
-        } else {
-            &screen.opaque.group
-        };
+            wb.bank
+                .filter_from(1, cmd, &mut self.meter, &look.cloud_filter, "Shore filter");
+        }
         if let (Some(water), Some(wet)) = (&self.water, wet.filter(|_| dip.below)) {
             // Glass stands in the water, so it is part of what lies behind it.
             screen.opaque.copy_to(cmd, &screen.resolved);
@@ -3034,8 +3442,8 @@ impl Renderer {
             water
                 .depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
-                    if let Some(seen) = &wet_seen {
-                        ground.draw_wet(p, seen, &spills);
+                    if !spills.is_empty() {
+                        ground.draw_wet(p, &spills);
                     }
                 });
             if let Some(gathered) = &screen.gathered {
@@ -3096,6 +3504,73 @@ impl Renderer {
                     true,
                 );
             }
+            let half = water_bank
+                .and_then(|bank| bank.half.as_ref())
+                .filter(|_| !spills.is_empty());
+            let water_view = if let Some(half) = half {
+                let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Water half depth"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &half.depth,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(0.),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: self.meter.pass("Water half depth"),
+                    ..Default::default()
+                });
+                p.set_pipeline(&look.water_half_depth);
+                p.set_bind_group(1, &screen.opaque.group, &[]);
+                p.draw(0..3, 0..1);
+                drop(p);
+
+                let colors = [Some(RenderPassColorAttachment {
+                    view: &half.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })];
+                let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Water reflections"),
+                    color_attachments: &colors,
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &half.depth,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: self.meter.pass("Water reflections"),
+                    ..Default::default()
+                });
+                p.set_bind_group(0, lit, &[]);
+                p.set_pipeline(&look.water_half);
+                p.set_bind_group(1, &half.behind, &[]);
+                ground.draw_wet(&mut p, &spills);
+                drop(p);
+                cmd.copy_texture_to_buffer(
+                    half.colour.as_image_copy(),
+                    TexelCopyBufferInfo {
+                        buffer: &half.buffer,
+                        layout: TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(half.row),
+                            rows_per_image: Some(half.colour.height()),
+                        },
+                    },
+                    half.colour.size(),
+                );
+                &half.water
+            } else {
+                water_bank.map_or(&screen.water_plain, |bank| &bank.water_full)
+            };
             let mut p = pass(
                 cmd,
                 &mut self.meter,
@@ -3110,11 +3585,13 @@ impl Renderer {
             // Haze ends at the solid surface behind it. Water that lies in
             // front of that covers it and brings its own.
             self.haze.draw(&mut p, &look.haze, reconstruct);
-            if let Some(seen) = &wet_seen {
+            if !spills.is_empty() {
                 p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.water);
                 p.set_bind_group(1, water_view, &[]);
-                ground.draw_wet(&mut p, seen, &spills);
+                ground.draw_wet(&mut p, &spills);
+                // What flies in front of it reads the plain picture again.
+                p.set_bind_group(1, &screen.opaque.group, &[]);
             }
             if let Some(planet) = look.globe.get() {
                 self.planet.over(&mut p, planet);
@@ -3135,6 +3612,11 @@ impl Renderer {
                 p.set_bind_group(2, &clouds.land, &[]);
                 p.set_pipeline(&look.clouds_over);
                 p.draw(0..3, 0..1);
+                if s.settings.brush.is_some() {
+                    p.set_bind_group(1, &clouds.brush, &[]);
+                    p.set_pipeline(&look.cloud_brush);
+                    p.draw(0..3, 0..1);
+                }
                 drop(p);
                 p = pass(
                     cmd,
@@ -3212,13 +3694,17 @@ impl Renderer {
             );
             p.set_bind_group(0, lit, &[]);
             if dip.above
-                && let (Some(history), Some(seen)) = (&self.history, &wet_seen)
+                && let Some(history) = &self.history
+                && !spills.is_empty()
             {
                 p.set_pipeline(&look.wet_motion);
                 history.bind(&mut p);
-                ground.draw_wet(&mut p, seen, &spills);
+                ground.draw_wet(&mut p, &spills);
             }
-            if dip.above
+            // The bounce already read opaque motion. Only a snapshot needs
+            // the plume's motion too. Keep the other draws for their depth.
+            if self.targets_ready
+                && dip.above
                 && let Some(clouds) = clouds.filter(|_| cloud_over_land)
             {
                 drop(p);
@@ -3273,29 +3759,46 @@ impl Renderer {
         let whole = if reconstruct {
             use oxel_upscale::{Guides, Input, Mask, Resolve};
             let gbuf = screen.gbuffer.as_ref().expect("temporal motion targets");
-            let colour = self.temporal.resolve(
-                &gpu.device,
-                &gpu.queue,
+            #[cfg(feature = "dlss")]
+            let rr = self.reconstruction.render(
+                gpu,
                 cmd,
-                Input {
+                &mut self.meter,
+                dlss::Frame {
+                    lens,
                     colour: &primary.view,
-                    depth: &primary.z,
-                    motion: &gbuf.motion_view,
-                    mask: leaf_cover
-                        .as_ref()
-                        .map_or(Mask::Transmittance, Mask::Subpixel),
-                    guides: Some(Guides {
-                        normal: &gbuf.normal_view,
-                        albedo_roughness: &gbuf.albedo_view,
-                    }),
+                    depth: &screen.opaque.z,
                     jitter: s.settings.jitter,
-                    render_size: lens.size,
-                    output_size: print_size,
-                    exposure: light.gained,
-                    reset: reset_history,
-                    timestamps: self.meter.compute("Reconstruct HDR"),
+                    reset: reset_history || self.phase == 1,
                 },
             );
+            #[cfg(not(feature = "dlss"))]
+            let rr = None::<TextureView>;
+            let colour = rr.as_ref().unwrap_or_else(|| {
+                self.temporal.resolve(
+                    &gpu.device,
+                    &gpu.queue,
+                    cmd,
+                    Input {
+                        colour: &primary.view,
+                        depth: &primary.z,
+                        motion: &gbuf.motion_view,
+                        mask: leaf_cover
+                            .as_ref()
+                            .map_or(Mask::Transmittance, Mask::Subpixel),
+                        guides: Some(Guides {
+                            normal: &gbuf.normal_view,
+                            albedo_roughness: &gbuf.albedo_view,
+                        }),
+                        jitter: s.settings.jitter,
+                        render_size: lens.size,
+                        output_size: print_size,
+                        exposure: light.gained,
+                        reset: reset_history,
+                        timestamps: self.meter.compute("Reconstruct HDR"),
+                    },
+                )
+            });
             let soft = dodge.map_or(&screen.no_clouds, |map| &map.maps[0]);
             reconstructed = primary.with_colour(&gpu.device, &self.layouts.behind, colour, soft);
             &reconstructed
@@ -3374,6 +3877,199 @@ mod switches {
         fn cast(&mut self, _: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, _: &mut Casters) {
             assert!(self.0);
         }
+    }
+
+    #[test]
+    fn full_water_does_not_allocate_half_mirrors() {
+        let gpu = Gpu::new(&Instance::default(), None).expect("a graphics driver");
+        let size = [97, 55];
+        let target = offscreen(&gpu.device, size);
+        let mut renderer = Renderer::new(
+            &gpu,
+            size,
+            target.format(),
+            Style::natural(),
+            Sun::default(),
+            None,
+        )
+        .unwrap();
+        let screen = &mut renderer.screen;
+        let mut settings = Settings::default();
+        settings.picture.water.half_mirrors = false;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, true);
+        assert!(screen.bank.as_ref().unwrap().half.is_none());
+        settings.picture.water.half_mirrors = true;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, true);
+        let half = screen.bank.as_ref().unwrap().half.as_ref().unwrap();
+        assert_eq!([half.colour.width(), half.colour.height()], [49, 28]);
+        assert_eq!(half.buffer.size(), 1024 * 28);
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, false);
+        assert!(screen.bank.as_ref().unwrap().half.is_some());
+        settings.picture.water.half_mirrors = false;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, false);
+        assert!(screen.bank.as_ref().unwrap().half.is_none());
+        settings.picture.water.look = WaterLook::Simple;
+        screen.water_maps(&gpu.device, &renderer.layouts, &settings, true);
+        assert!(screen.bank.is_none());
+    }
+
+    #[test]
+    fn half_mirrors_must_fit_the_whole_padded_binding() {
+        let mut limits = Limits::default();
+        assert_eq!(
+            HalfMirrors::layout([4096, 2048], &limits),
+            Some((65536, 128 << 20))
+        );
+        assert_eq!(HalfMirrors::layout([4096, 2160], &limits), None);
+        // Two unpadded rows need just 544 bytes. The copy needs 1024.
+        limits.max_storage_buffer_binding_size = 1023;
+        assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
+        limits.max_storage_buffer_binding_size = 1024;
+        assert_eq!(HalfMirrors::layout([17, 2], &limits), Some((512, 1024)));
+        limits.max_buffer_size = 1023;
+        assert_eq!(HalfMirrors::layout([17, 2], &limits), None);
+    }
+
+    /// Draw the land from high above with rays, and ask before each picture but the first, which
+    /// makes them, and after each. The last number is how many pieces the land has.
+    fn from_above(
+        pictures: usize,
+        mut before: impl FnMut(usize, &mut rays::Rays),
+        mut after: impl FnMut(usize, &rays::Rays, usize),
+    ) {
+        let gpu = Gpu::new(&Instance::default(), None).expect("a graphics driver");
+        let info = gpu.adapter.get_info();
+        if !gpu.rays || info.driver == "llvmpipe" {
+            return;
+        }
+        let size = [96, 54];
+        let target = offscreen(&gpu.device, size);
+        let format = target.format();
+        let (style, sun) = (Style::natural(), Sun::default());
+        let mut renderer = Renderer::new(&gpu, size, format, style, sun, None).unwrap();
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        world.set_weather(0., 15., false);
+        let mut mesh = Mesh::default();
+        world.mesh(Location::ZERO, 8000., 3, &mut mesh);
+        // High enough to see most of it.
+        let orbit = camera::Orbit {
+            range: 9000.,
+            pitch: 1.2,
+            ..Default::default()
+        };
+        let lens = orbit.lens(mesh.anchor, size, 0.);
+        for picture in 0..pictures {
+            if let Some(rays) = renderer.rays.as_mut() {
+                before(picture, rays);
+            }
+            let settings = Settings {
+                rays: true,
+                picture: Picture {
+                    bounce: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let scene = Scene {
+                mesh: &mesh,
+                particles: &[],
+                imprints: None,
+                foam: &[],
+                swell: None,
+                wakes: &[],
+                churns: &[],
+                flames: &[],
+                globe: None,
+                lens: &lens,
+                settings,
+            };
+            let mut cmd = gpu.device.create_command_encoder(&Default::default());
+            let view = target.create_view(&Default::default());
+            renderer.draw(&gpu, &mut cmd, &view, scene, &mut ());
+            gpu.queue.submit([cmd.finish()]);
+            gpu.wait().unwrap();
+            let rays = renderer.rays.as_ref().expect("rays");
+            after(picture, rays, mesh.pieces.len());
+        }
+    }
+
+    /// Another look lays all of the ground again, and so did a skipped picture of a mesh. That
+    /// is more than one picture has time for. Maps took over from the rays meanwhile, and the
+    /// whole picture flashed.
+    #[test]
+    fn the_light_does_not_jump_while_all_of_the_ground_is_laid_again() {
+        let most = oxel_path::Settings::default().patches;
+        let mut first = None;
+        from_above(
+            30,
+            |picture, rays| {
+                if picture % 10 == 0 {
+                    rays.forget();
+                }
+            },
+            |picture, rays, pieces| {
+                assert!(pieces > most, "{pieces} pieces");
+                if rays.complete {
+                    first.get_or_insert(picture);
+                }
+                assert_eq!(rays.complete, first.is_some(), "picture {picture}");
+                // No piece keeps an old shape for long.
+                let late = rays.late();
+                assert!(late <= pieces.div_ceil(most) as u32, "{late}");
+                let first = first.unwrap_or(picture);
+                assert!(first < 10, "complete in picture {first}");
+            },
+        );
+    }
+
+    /// Whoever drives fast meets new pieces in every picture. Those took all of the turns, and
+    /// the older ones never got another shape.
+    #[test]
+    fn pieces_that_wait_get_their_turn_among_new_ones() {
+        const FEW: usize = 128;
+        from_above(
+            60,
+            |picture, rays| {
+                rays.few = Some(FEW);
+                if picture == 20 {
+                    rays.forget();
+                }
+                if picture >= 20 {
+                    // Others in each picture, as many as have a turn.
+                    rays.lose(|i| i / FEW == picture % 3);
+                }
+            },
+            |picture, rays, pieces| {
+                let late = rays.late();
+                assert!(late <= pieces.div_ceil(FEW / 4) as u32, "{late}");
+                assert!(rays.complete || picture < 20, "picture {picture}");
+            },
+        );
+    }
+
+    /// After a jump to another place nothing is there yet. All of it at once would hold that
+    /// picture up, so maps give the light until the rays have the new place. That is one
+    /// change there and one back.
+    #[test]
+    fn a_jump_changes_the_light_once_and_back() {
+        const FEW: usize = 64;
+        let mut seen = Vec::new();
+        from_above(
+            60,
+            |picture, rays| {
+                rays.few = Some(FEW);
+                if picture == 30 {
+                    rays.lose(|_| true);
+                }
+            },
+            |_, rays, _| seen.push(rays.complete),
+        );
+        if seen.is_empty() {
+            return;
+        }
+        assert!(seen[29] && !seen[30] && seen[59], "{seen:?}");
+        let turns = seen[29..].windows(2).filter(|w| w[0] != w[1]).count();
+        assert_eq!(turns, 2, "{seen:?}");
     }
 
     #[test]
@@ -3479,6 +4175,10 @@ mod switches {
             assert_eq!(renderer.bounce.is_some(), path);
             assert_eq!(renderer.rays.as_ref().is_some_and(|r| r.grass.active), path);
             assert_eq!(renderer.screen.gbuffer.is_some(), path);
+            assert!(
+                renderer.targets().is_none(),
+                "internal bounce targets escaped"
+            );
             assert_eq!(renderer.screen.shelter.is_some(), rays && !path);
             assert_eq!(renderer.pipelines.laid.is_some(), rays);
             assert_eq!(
@@ -3493,6 +4193,7 @@ mod switches {
                 let times = renderer.meter.read(&gpu).unwrap();
                 let ran = |pass| times.iter().any(|&(label, _)| label == pass);
                 assert_eq!(ran("Clouds"), enabled);
+                assert!(!ran("Cloud motion"));
                 assert_eq!(ran("Cloud depth (MSAA)"), enabled && !path);
                 assert_eq!(ran("Diffuse bounce"), path);
                 assert_eq!(ran("Diffuse finish"), path && samples == 1);
@@ -3534,6 +4235,8 @@ mod switches {
                     gpu.queue.submit([cmd.finish()]);
                     gpu.wait().unwrap();
                     let filtered = view == 0 && samples == 1 && reuse && filter;
+                    let snapshot = view >= 3 || upscale != Upscale::Off;
+                    assert_eq!(renderer.targets().is_some(), snapshot);
                     assert_eq!(renderer.bounce.is_some(), view == 0);
                     assert_eq!(
                         renderer
@@ -3546,6 +4249,10 @@ mod switches {
                     if timed {
                         let times = renderer.meter.read(&gpu).unwrap();
                         let ran = |pass| times.iter().any(|&(label, _)| label == pass);
+                        assert_eq!(
+                            ran("Cloud motion"),
+                            snapshot && ran("Clouds before the land")
+                        );
                         assert_eq!(ran("Diffuse finish"), filtered);
                         assert_eq!(ran("Reconstruct HDR"), upscale != Upscale::Off);
                     }

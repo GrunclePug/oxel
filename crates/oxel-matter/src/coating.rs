@@ -97,6 +97,8 @@ params! {
         pub rubs: f32 = Self::PAINT.rubs, "rubs" [0.0..=2., "", 0.05];
         /// Heat that warms its skin by a degree. What takes little freezes and dries soon.
         pub warms: f32 = Self::PAINT.warms, "takes heat" [100.0..=1e6, "J/m²K", 100.];
+        /// Share of the sunlight that it turns into heat.
+        pub takes: f32 = Self::PAINT.takes, "takes up sunlight" [0.0..=1., unit::PERCENT, 0.05];
     }
 }
 params! {
@@ -132,6 +134,11 @@ params! {
         pub washes: f32 = 1., "water washes" [0.0..=10., unit::PERCENT, 0.1];
         /// How fast wet things dry.
         pub dries: f32 = 1., "things dry" [0.0..=100., unit::PERCENT, 0.5];
+        /// Air that comes to a side in the lee or to the inside of a thing, as a share of the
+        /// speed around it. The air that turns round in the wake of a blunt body is still a
+        /// fifth to two fifths as fast. An estimate: nobody has measured it over the sides of
+        /// these vehicles.
+        pub lee: f32 = 0.3, "wind behind things" [0.0..=1., unit::PERCENT, 0.05];
         /// How often what moves on a thing is worked out. More costs more, and what runs
         /// fast runs more evenly.
         pub looks: f32 = 30., "looks each second" [5.0..=240., "", 1.];
@@ -142,22 +149,26 @@ params! {
 /// paint, tyres, trim and metal. Wet clay adheres more strongly to rubber,
 /// and dry sand slides on painted steel at friction coefficients 0.44–0.49,
 /// sandy gravel on steel at 0.55, and sand on sheets of rubber at 0.63–0.82.
+///
+/// Of the sunlight, white paint takes a quarter and black nearly all, black rubber and trim
+/// more than nine tenths, and tinted glass lets most through.
 impl Base {
-    const fn new(beads: f32, sticks: f32, rubs: f32, warms: f32) -> Self {
+    const fn new(beads: f32, sticks: f32, rubs: f32, [warms, takes]: [f32; 2]) -> Self {
         Self {
             beads,
             sticks,
             rubs,
             warms,
+            takes,
         }
     }
-    pub const RUBBER: Self = Self::new(0.078, 1., 0.65, 9e3);
-    pub const PAINT: Self = Self::new(0.055, 0.55, 0.45, 3.5e3);
-    pub const STEEL: Self = Self::new(0.06, 0.55, 0.5, 1.1e4);
-    pub const PLASTIC: Self = Self::new(0.065, 0.65, 0.5, 5e3);
-    pub const GLASS: Self = Self::new(0.03, 0.55, 0.4, 8e3);
-    pub const CLOTH: Self = Self::new(0.25, 1., 0.5, 2e3);
-    pub const BARK: Self = Self::new(0.25, 1., 1., 1e4);
+    pub const RUBBER: Self = Self::new(0.078, 1., 0.65, [9e3, 0.94]);
+    pub const PAINT: Self = Self::new(0.055, 0.55, 0.45, [3.5e3, 0.6]);
+    pub const STEEL: Self = Self::new(0.06, 0.55, 0.5, [1.1e4, 0.6]);
+    pub const PLASTIC: Self = Self::new(0.065, 0.65, 0.5, [5e3, 0.92]);
+    pub const GLASS: Self = Self::new(0.03, 0.55, 0.4, [8e3, 0.3]);
+    pub const CLOTH: Self = Self::new(0.25, 1., 0.5, [2e3, 0.7]);
+    pub const BARK: Self = Self::new(0.25, 1., 1., [1e4, 0.8]);
 }
 
 /// What lies on a piece of a surface.

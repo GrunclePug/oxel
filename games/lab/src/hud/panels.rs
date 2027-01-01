@@ -103,7 +103,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let mut all = vec![(throttle, "W S"), (steer, "A D"), (brake, "Space")];
     if d.shared && craft.key == "person" {
         all.extend(craft.help.iter().filter_map(|&(label, key)| match key {
-            "F" => Some(("Pick up or drop a board", key)),
+            "F" => Some(("Take hold of a bike or board", key)),
             "T" => Some(("Cut a held board in two", key)),
             "G" => None,
             _ => Some((label, key)),
@@ -148,7 +148,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
     let out = Card::find(craft.key).is_some() && !d.sealed;
     all.retain(|line| !line.0.is_empty() && (line.1 != "E" || out));
     // Nor is there a cable or a saw for a tree where none grows.
-    if (d.map.woods)(d.site).is_none() || d.map.key == "grounds" {
+    if !(d.map.woods)(d.site).is_some_and(oxel_plants::woods::Plan::grows_trees) {
         all.retain(|line| !line.0.to_lowercase().contains("tree") && !line.0.contains("cable"));
     }
     all
@@ -406,7 +406,9 @@ impl Hud {
         // Lines of the controls move together on a low screen.
         let lines = guides.iter().map(|g| g.1.len()).max().unwrap_or(1) as f32;
         let pitch = ((screen.height() - 2. * margin - 66.) / lines).clamp(17., 23.);
-        let rows = ((screen.height() - 2. * margin - 48.) / 9.).clamp(27., 32.);
+        let show_dlss = d.dlss.is_some() && d.drawing.rays;
+        let setup_rows = if show_dlss { 11. } else { 10. };
+        let rows = ((screen.height() - 2. * margin - 48.) / setup_rows).clamp(27., 32.);
         let world = if d.craft.is_pickup() { 478. } else { 356. };
         // Scroll long panels between the view controls and the heading.
         let upper = if d.paused { 93. } else { 54. };
@@ -429,7 +431,7 @@ impl Hud {
                 )
             }
             Panel::Help => (guides[0].0, 66. + pitch * lines),
-            Panel::Setup => ("Conditions and look", 48. + 10. * rows),
+            Panel::Setup => ("Conditions and look", 48. + setup_rows * rows),
             Panel::Telemetry => ("Telemetry", (world + f32::from(timing::HEIGHT)).min(room)),
             Panel::Tyres => ("Tyre selection", 221.),
             Panel::Parameters => ("Parameters", room.min(980.)),
@@ -633,6 +635,41 @@ impl Hud {
                 if chip(ui, last, "reset all", "Restart    Shift R", false) {
                     d.reset = Some(d.bound());
                     self.panel = None;
+                }
+                if show_dlss {
+                    use oxel_ground_render::Upscale;
+                    let mode = d.picture.upscale;
+                    label(10, "DLSS RR");
+                    let mut left = x + 62.;
+                    for (caption, value, selected, width) in [
+                        ("Off", "off", mode.portable() == mode, 34.),
+                        (
+                            "Quality",
+                            "DLSS RR quality",
+                            mode == Upscale::DlssQuality,
+                            53.,
+                        ),
+                        (
+                            "Balanced",
+                            "DLSS RR balanced",
+                            mode == Upscale::DlssBalanced,
+                            64.,
+                        ),
+                        (
+                            "Performance",
+                            "DLSS RR performance",
+                            mode == Upscale::DlssPerformance,
+                            82.,
+                        ),
+                    ] {
+                        let rect = bounds(left, row(10).top(), width, row(10).height());
+                        let response = button(ui, rect, ("dlss", value), caption, selected)
+                            .on_hover_text("DLSS Ray Reconstruction denoises ray traced light and restores the picture to the window size.");
+                        if response.clicked() && !selected {
+                            d.set_in_force("picture/upscale", Value::Choice(value.into()));
+                        }
+                        left += width + 4.;
+                    }
                 }
             }
             Panel::Help => {

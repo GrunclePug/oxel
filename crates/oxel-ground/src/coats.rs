@@ -9,8 +9,8 @@ use crate::{
     skin::BANK,
 };
 use oxel_coat::{
-    Air, Bed, Cloud, Coat, Lump, Motion, Piece, PreparedDip, Puff, STUFFS, Stock, Stuff, Under,
-    dip, finish_dip, pass_hit, prepare_dip, settle, splash_hit,
+    Air, Bed, Cloud, Coat, Lump, Motion, Piece, PreparedDip, Puff, STUFFS, Stock, Stuff, Sunshine,
+    Under, dip, finish_dip, pass_hit, prepare_dip, settle, splash_hit,
 };
 use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_sky::ground::saturated;
@@ -63,10 +63,14 @@ fn eddies(friction: f64, drag: f64) -> f64 {
 #[derive(Clone, Debug)]
 pub struct Worn {
     pub coat: Coat,
+    /// Relative turn about a wheel's local X axle, in unwrapped radians.
+    /// Leave at zero for parts which turn by less than half a turn per update.
+    pub spin: f64,
     last: Option<Last>,
 }
 #[derive(Clone, Copy, Debug)]
 struct Last {
+    spin: f64,
     at: Location,
     turn: Quat,
     /// Velocity and spin, once it is known how it moves, and how both change.
@@ -75,7 +79,11 @@ struct Last {
 }
 impl Worn {
     pub fn new(coat: Coat) -> Self {
-        Self { coat, last: None }
+        Self {
+            coat,
+            spin: 0.,
+            last: None,
+        }
     }
     /// It comes to another place without a way between the two.
     pub fn moved(&mut self) {
@@ -85,15 +93,29 @@ impl Worn {
     /// How it came here from where it was `dt` seconds ago, and from where places count.
     fn came(&mut self, at: Location, turn: Quat, gravity: Vec3, dt: f64) -> (Motion, Location) {
         let old = self.last.unwrap_or(Last {
+            spin: self.spin,
             at,
             turn,
             moves: None,
             changes: [[0.; 3]; 2],
         });
         let [x, y, z, w] = old.turn;
+        let back = [-x, -y, -z, w];
+        let sweep = self.spin - old.spin;
+        let angular = if sweep == 0. {
+            way(compose(turn, back))
+        } else {
+            // Take the roll out before finding the shorter turn of the
+            // fork. Add it back along the axle halfway through that turn.
+            use oxel_systems::math::{X, increment, rotate};
+            let fork = compose(turn, oxel_systems::math::turn(X, -sweep));
+            let yaw = way(compose(fork, back));
+            let axle = rotate(increment(yaw, 0.5), rotate(old.turn, X));
+            add(yaw, scale(axle, sweep))
+        };
         let moves = [
             scale(at.relative_to(old.at), 1. / dt),
-            scale(way(compose(turn, [-x, -y, -z, w])), 1. / dt),
+            scale(angular, 1. / dt),
         ];
         let part = 1. - (-dt / KNOCK).exp();
         let changes = std::array::from_fn(|k| {
@@ -102,6 +124,7 @@ impl Worn {
             add(old.changes[k], scale(sub(new, old.changes[k]), part))
         });
         self.last = Some(Last {
+            spin: self.spin,
             at,
             turn,
             moves: self.last.map(|_| moves),
@@ -180,6 +203,17 @@ std::thread_local! {
     static WEAR_MANY_RESCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(crate) fn sunshine(toward: [f64; 3], beam: f64) -> Sunshine {
+    let long = toward.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if beam <= 0. || toward[1] <= 0. || long <= 0. {
+        return Sunshine::NONE;
+    }
+    Sunshine {
+        toward: toward.map(|v| v / long),
+        beam: beam as f32,
+    }
+}
+
 impl Domain {
     /// Give the pickup's body coat its share of this step's spray hits.
     /// Its surface and the collision hull share the pickup's body axes.
@@ -196,6 +230,21 @@ impl Domain {
     pub fn release_coat_scratch(&mut self) {
         self.bed.shed = Vec::new();
     }
+    /// Moisture of the air, 0 to 1, and the sun. Nobody asks where nothing can dry.
+    fn air_around(&self, needed: bool) -> (f32, Sunshine) {
+        let usual = Air::default().humidity;
+        if !needed {
+            return (usual, Sunshine::NONE);
+        }
+        self.outlook().map_or((usual, self.sun), |sky| {
+            let now = sky.at(self.graph().now());
+            let toward = sky.site().axes(now.light.sun);
+            (
+                (now.q[0] / saturated(now.t[0], now.pressure)) as f32,
+                sunshine(toward, now.light.beam),
+            )
+        })
+    }
     /// Run work with many parallel parts on the threads that step the worlds.
     pub fn share<R: Send>(body: impl FnOnce() -> R + Send) -> R {
         crate::workers::inside(body)
@@ -210,21 +259,12 @@ impl Domain {
         }
         let has_thrown = self.bed.debris.has_thrown();
         let has_floating = self.bed.debris.has_floating();
-        let falls = self.falling();
+        let falls = self.falling_on([None; 2]);
         let has_clouds = falls.rain > 0. || falls.snow > 0.;
-        let usual = Air::default();
-        let needs_humidity = has_clouds || items.iter().any(|(w, _, _)| !w.coat.is_empty());
-        let humidity = if needs_humidity {
-            self.outlook().map_or(usual.humidity, |sky| {
-                let now = sky.at(self.graph().now());
-                (now.q[0] / saturated(now.t[0], now.pressure)) as f32
-            })
-        } else {
-            usual.humidity
-        };
+        let needs_air = has_clouds || items.iter().any(|(w, _, _)| !w.coat.is_empty());
+        let (humidity, air_sun) = self.air_around(needs_air);
         let air_humidity = if falls.rain > 0. { 1. } else { humidity };
         let air_celsius = self.forcing.air_temp_c as f32;
-        let air_sun = self.forcing.solar_wm2 as f32;
 
         let mut shed = vec![(Location::ZERO, Vec::new()); items.len()];
         let celsius = self.forcing.air_temp_c as f32;
@@ -242,6 +282,7 @@ impl Domain {
         for (worn, at, turn) in items.iter_mut() {
             let (at, turn) = (*at, *turn);
             if let Some(old) = worn.last
+                && old.spin == worn.spin
                 && worn.coat.is_idle_clean(dt)
                 && !has_thrown
                 && !has_floating
@@ -496,9 +537,11 @@ impl Domain {
         runoff
     }
     /// The same as [`Self::act_on`] for something that is here now, whoever moved it. Call
-    /// it after each step. What turns by more than half a turn in one needs `act_on`.
+    /// it after each step. Use [`Worn::spin`] for a wheel, [`Self::act_on`] for any other
+    /// part that turns by more than half a turn in a step.
     pub fn wear(&mut self, worn: &mut Worn, at: Location, turn: Quat, dt: f64) -> Discharge {
         if let Some(old) = worn.last
+            && old.spin == worn.spin
             && worn.coat.is_idle_clean(dt)
             && !self.bed.debris.has_thrown()
             && !self.bed.debris.has_floating()
@@ -507,7 +550,7 @@ impl Domain {
             let dot_q = (0..4).map(|k| turn[k] * old.turn[k]).sum::<f64>().abs();
             let turned = 2. * (1. - dot_q * dot_q).max(0.).sqrt() * worn.coat.surface().reach;
             if shift + turned < 1e-4 {
-                let falls = self.falling();
+                let falls = self.falling_on([None; 2]);
                 if falls.rain <= 0. && falls.snow <= 0. {
                     worn.coat.rest_step(dt);
                     return Discharge::default();
@@ -545,7 +588,7 @@ impl Domain {
         }
         let at = origin.translated(motion.at);
         let has_floating = self.bed.debris.has_floating();
-        let falls = self.falling();
+        let falls = self.falling_on([None; 2]);
         let has_clouds = falls.rain > 0. || falls.snow > 0.;
         let (gravity, wind) = if has_floating || has_clouds || !coat.is_empty() {
             let gravity = {
@@ -576,21 +619,13 @@ impl Domain {
             [false, true] => &clouds[1..],
             [false, false] => &[],
         };
-        let usual = Air::default();
-        let humidity = if !coat.is_empty() || has_clouds {
-            self.outlook().map_or(usual.humidity, |sky| {
-                let now = sky.at(self.graph().now());
-                (now.q[0] / saturated(now.t[0], now.pressure)) as f32
-            })
-        } else {
-            usual.humidity
-        };
+        let (humidity, sun) = self.air_around(!coat.is_empty() || has_clouds);
         let air = Air {
             wind,
             celsius: self.forcing.air_temp_c as f32,
             // Nothing dries in the rain.
             humidity: if falls.rain > 0. { 1. } else { humidity },
-            sun: self.forcing.solar_wm2 as f32,
+            sun,
             clouds,
         };
         let mut gone = std::mem::take(&mut self.bed.shed);
@@ -1350,6 +1385,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fast_tread_keeps_the_direction_of_the_thrown_mud() {
+        use oxel_systems::math::{X, Y, rotate, turn};
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.32, 0.32], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.04,
+        ));
+        for hz in [30, 60, 144] {
+            for omega in [-120., 120.] {
+                let mut wheel = Worn::new(Coat::new(surface.clone(), oxel_coat::Base::RUBBER));
+                let dt = 1. / f64::from(hz);
+                let fork = turn(Y, 0.35);
+                let axle = rotate(fork, X);
+                let spun = |phase| compose(fork, turn(X, phase));
+                wheel.came(Location::ZERO, fork, [0.; 3], dt);
+                for n in 1..=hz {
+                    let angle = f64::from(n) * dt * omega;
+                    wheel.spin = angle;
+                    let (motion, _) = wheel.came(Location::ZERO, spun(angle), [0.; 3], dt);
+                    let forward = dot(motion.spin, axle);
+                    assert!(
+                        (forward - omega).abs() < 1e-8,
+                        "{hz} Hz, expected {omega} rad/s, got {forward}"
+                    );
+                    assert!(norm(motion.twist) < 1e-7);
+                }
+                wheel.moved();
+                let (parked, _) = wheel.came(Location::ZERO, fork, [0.; 3], dt);
+                assert!(norm(parked.spin) < 1e-9);
+            }
+        }
+    }
+
+    #[test]
     fn loose_water_outside_the_pores_goes_back_as_drops() {
         let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
         for solid in [0, 2, ICE, SNOW] {
@@ -1714,6 +1784,50 @@ mod tests {
             "second part now above the lowered waterline must not draw a film (got {:.3e} kg)",
             part1.coat.by_stuff()[WATER],
         );
+    }
+
+    /// A hundred trunks lie along a road, and mud flies at one end of it. Those at the other
+    /// end look at none of it, and the one that it hits still catches it.
+    #[test]
+    fn a_coat_out_of_reach_looks_at_no_thrown_mud() {
+        let looked = || crate::debris::stuck::LOOKED.with(|n| n.get());
+        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
+        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
+            &mesh.corners,
+            &mesh.triangles,
+            0.02,
+        ));
+        for hz in [30., 60., 144.] {
+            let dt = 1. / hz;
+            let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
+            for i in 0..18 {
+                let y = -0.14 + 0.016 * f64::from(i);
+                let mut g = Grain::new([0.5, y, 0.], [-10., 0., 0.], [0., 0., 0., 1e-6]);
+                g.moisture = 0.6;
+                world.bed.debris.throw(Location::ZERO, g);
+            }
+            let mut near = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            let mut far = Coat::new(surface.clone(), oxel_coat::Base::PAINT);
+            for _ in 0..(0.1 * hz) as usize {
+                world.bed.debris.advance_clouds_ballistic(dt);
+                let before = looked();
+                for i in 1..100 {
+                    let at = Location::new(8. * f64::from(i), 0., 0.);
+                    stick_debris(&mut world.bed.debris, &mut far, &Motion::default(), at, dt);
+                }
+                assert_eq!(looked(), before, "{hz} Hz");
+                let here = Location::ZERO;
+                stick_debris(
+                    &mut world.bed.debris,
+                    &mut near,
+                    &Motion::default(),
+                    here,
+                    dt,
+                );
+            }
+            assert!(far.is_empty() && !near.is_empty(), "{hz} Hz");
+            assert_eq!(world.bed.debris.soil_in_flight(), 0, "{hz} Hz");
+        }
     }
 
     #[test]

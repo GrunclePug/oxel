@@ -1391,6 +1391,347 @@ fn a_rough_reflection_fades_across_the_bumper() {
     );
 }
 
+/// A coloured wall filling the rough reflection cone over wind-rippled water
+/// within 12 m must keep vivid reflection colour instead of fading into sky or
+/// stepping over the silhouette on coarse march steps.
+#[test]
+fn a_close_coloured_wall_stays_vivid_over_rippled_water() {
+    let mut stage = pool(1.);
+    let camera = Orbit {
+        fov: 1.0,
+        ..view(0.18, 5.0)
+    };
+    // At z = 1.5 the reflected cone (spread ~ 0.219 rad, along ~ 3.3..4.2 m) spans
+    // +/- 0.73..0.91 m around wall_y in [0.9, 1.4], staying strictly inside [0.0, 2.6].
+    let mut solids = mark(&stage, 8., [0.0, 2.6], 1.5);
+    let reflect_row = |view_proj: glam::DMat4, anchor: Location, wall_y: f64| -> u32 {
+        // Mirrored wall point below the y = 0 water plane projects to the exact reflected row.
+        let at = Location::new(0., -wall_y, 1.5).relative_to(anchor);
+        project_px(view_proj, at.into(), SIZE)
+            .expect("reflected wall point on screen")
+            .y
+            .round()
+            .clamp(0., f64::from(SIZE[1] - 1)) as u32
+    };
+    let mean_rgb = |img: &image::RgbaImage, y0: u32, y1: u32| -> [f64; 3] {
+        let mut sum = [0.0f64; 3];
+        let mut n = 0u64;
+        for y in y0..y1 {
+            for x in 120..(SIZE[0] - 120) {
+                let p = img.get_pixel(x, y).0;
+                for c in 0..3 {
+                    sum[c] += f64::from(p[c]);
+                }
+                n += 1;
+            }
+        }
+        sum.map(|s| s / n.max(1) as f64)
+    };
+
+    // 1. Direct high-spread cone (spread.x ~ 0.219, matching wind-rippled capillary
+    //    spread at a close boat hull) against pure blue sky, compared against the
+    //    same uniform red wall at narrow spread (hidden = 0.0004).
+    let chart_for = |hidden: &'static str| Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return m.albedo;
+        }"
+        .into(),
+        water: format!(
+            "fn style_water(w:Water)->vec3f {{
+            let ray=reflect(-w.view,vec3f(0.,1.,0.));
+            return water_reflect(w.p,vec3f(0.,1.,0.),ray,{hidden},w.pixel,w.uv*frame.viewport.xy);
+        }}"
+        )
+        .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(0.,0.,1.);}".into(),
+        ..chart_style()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart_for("0.0004"), &mut solids)
+        .unwrap();
+    let (ref_img, lens) =
+        draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let y0 = reflect_row(lens.view_proj_f64, stage.mesh.anchor, 0.9);
+    let y1 = reflect_row(lens.view_proj_f64, stage.mesh.anchor, 1.4);
+    assert!(y1 > y0 + 8, "expected reflected wall band, got {y0}..{y1}");
+    let ref_rgb = mean_rgb(&ref_img, y0, y1);
+    let ref_rb = ref_rgb[0] - ref_rgb[2];
+
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart_for("0.012"), &mut solids)
+        .unwrap();
+    let (chart_img, _) = draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    let chart_rgb = mean_rgb(&chart_img, y0, y1);
+    let chart_rb = chart_rgb[0] - chart_rgb[2];
+    println!(
+        "close rippled wall chart over rows {y0}..{y1}: ref(0.0004) rgb={ref_rgb:.1?} R-B={ref_rb:.2} | rough(0.012) rgb={chart_rgb:.1?} R-B={chart_rb:.2}"
+    );
+
+    // 2. Low hull-height strip ([0.25, 0.55] at z = 2.5, camera at range 6.5) with
+    //    broad = 1.0 (hidden = 0.0008, spread ~ 0.057, well below rough_fade):
+    //    isolates `coarse = 1. - rough_fade` so coarse ray steps cannot jump over
+    //    a low silhouette at 2..3 m along the reflected ray.
+    let hull_cam = Orbit {
+        fov: 1.0,
+        ..view(0.18, 6.5)
+    };
+    let mut low_hull = mark(&stage, 8., [0.25, 0.55], 2.5);
+    stage
+        .renderer
+        .set_style(&stage.gpu, chart_for("0.0008"), &mut low_hull)
+        .unwrap();
+    let (hull_img, hull_lens) = draw_settings(
+        &mut stage,
+        &hull_cam,
+        SIZE,
+        Settings::default(),
+        &mut low_hull,
+    );
+    let hull_row = |wall_y: f64| -> u32 {
+        let at = Location::new(0., -wall_y, 2.5).relative_to(stage.mesh.anchor);
+        project_px(hull_lens.view_proj_f64, at.into(), SIZE)
+            .expect("reflected low hull on screen")
+            .y
+            .round()
+            .clamp(0., f64::from(SIZE[1] - 1)) as u32
+    };
+    let hy0 = hull_row(0.32);
+    let hy1 = hull_row(0.48);
+    assert!(
+        hy1 > hy0 + 2,
+        "expected reflected low-hull band, got {hy0}..{hy1}"
+    );
+    let hull_rgb = mean_rgb(&hull_img, hy0, hy1);
+    let hull_rb = hull_rgb[0] - hull_rgb[2];
+    println!("close low hull chart over rows {hy0}..{hy1}: rgb={hull_rgb:.1?} R-B={hull_rb:.2}");
+
+    // 3. Full Natural water shader under brisk wind (10 m/s) at full resolution.
+    stage
+        .renderer
+        .set_style(&stage.gpu, Style::natural(), &mut solids)
+        .unwrap();
+    let mut settings = Settings::default();
+    settings.picture.water.half_mirrors = false;
+    settings.time = 0.5;
+    settings.falling.wind = [0., 0.];
+    let (calm_img, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+    settings.falling.wind = [10., 0.];
+    let (wind_img, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+    let calm_rgb = mean_rgb(&calm_img, y0, y1);
+    let wind_rgb = mean_rgb(&wind_img, y0, y1);
+    let calm_rb = calm_rgb[0] - calm_rgb[2];
+    let wind_rb = wind_rgb[0] - wind_rgb[2];
+    let mut wind_diff = 0u64;
+    for y in y0..y1 {
+        for x in 120..(SIZE[0] - 120) {
+            if calm_img.get_pixel(x, y).0 != wind_img.get_pixel(x, y).0 {
+                wind_diff += 1;
+            }
+        }
+    }
+    println!(
+        "close rippled wall natural: calm rgb={calm_rgb:.1?} R-B={calm_rb:.2} | wind rgb={wind_rgb:.1?} R-B={wind_rb:.2} (diff_px={wind_diff})"
+    );
+    assert!(
+        ref_rb > 200. && chart_rb >= 0.85 * ref_rb,
+        "close high-spread reflection lost wall colour into sky/coarse steps: ref={ref_rb:.2}, rough={chart_rb:.2}"
+    );
+    // The 0.30 m strip covers the central +/-1 sigma of the 0.057 rad cone at ~2.4 m
+    // (outer tails see sky), so it must stay strongly red-dominant rather than stepping
+    // over the strip into blue sky.
+    assert!(
+        hull_rb > 50.,
+        "coarse march stepped over close low-hull silhouette: low_hull={hull_rb:.2}"
+    );
+    assert!(
+        wind_diff > 100 && calm_rb > 15. && wind_rb >= 0.55 * calm_rb,
+        "natural wind-rippled reflection faded close coloured wall: calm={calm_rb:.2}, wind={wind_rb:.2}, diff_px={wind_diff}"
+    );
+}
+
+/// Refracted rays that leave the bottom of the screen fall back to `bed_at_wide`
+/// (`style_bed`). Through clear water both bare rock (`soil = 0`) and gravel/sand
+/// beds must retain scanned texture contrast and continuous colour matching the
+/// directly visible `style_ground` bed immediately above them.
+#[test]
+fn a_submerged_bed_keeps_rock_and_soil_texture_through_clear_water() {
+    let region_stats = |img: &image::RgbaImage, y0: u32, y1: u32| -> (f64, [f64; 3]) {
+        let mut grad = 0.0f64;
+        let mut rgb = [0.0f64; 3];
+        let mut n = 0u64;
+        let lum = |x: u32, y: u32| -> f64 {
+            let p = img.get_pixel(x, y).0;
+            0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])
+        };
+        for y in y0..(y1 - 1) {
+            for x in 80..(SIZE[0] - 80 - 1) {
+                let c = lum(x, y);
+                grad += (lum(x + 1, y) - c).abs() + (lum(x, y + 1) - c).abs();
+                let p = img.get_pixel(x, y).0;
+                for ch in 0..3 {
+                    rgb[ch] += f64::from(p[ch]);
+                }
+                n += 1;
+            }
+        }
+        let inv = 1. / n.max(1) as f64;
+        (grad * inv, rgb.map(|s| s * inv))
+    };
+
+    let camera = view(0.45, 4.0);
+    let mut settings = Settings::default();
+    settings.picture.water.half_mirrors = false;
+    settings.picture.water.dissolved = 0.;
+    settings.picture.water.dust = 0.;
+
+    for (label, soil, hardness, joints) in [
+        ("bare_rock", [0.0f64; 4], 0.6f64, 0.35f64),
+        ("gravel_sand", [0.6, 0.4, 0.0, 0.0], 0.5, 0.0),
+    ] {
+        let mut stage = Stage::new();
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            height: -1.5,
+            water_level: Some(0.),
+            soil,
+            hardness,
+            joints,
+            ..Default::default()
+        });
+        let mut solids = Solids::default();
+        let (img, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+        // Upper band: refracted lookup stays inside the viewport (`visible = 1`, `style_ground`).
+        // Bottom band: Snell refraction bends below `uv.y = 1` (`visible = 0`, `style_bed`).
+        let (vis_detail, vis_rgb) = region_stats(&img, 140, 185);
+        let (bed_detail, bed_rgb) = region_stats(&img, SIZE[1] - 42, SIZE[1] - 4);
+        let max_shift = (0..3)
+            .map(|c| (bed_rgb[c] - vis_rgb[c]).abs())
+            .fold(0.0f64, f64::max);
+        println!(
+            "{label}: visible(style_ground) detail={vis_detail:.2} rgb={vis_rgb:.1?} | refracted(style_bed) detail={bed_detail:.2} rgb={bed_rgb:.1?} shift={max_shift:.2}"
+        );
+        assert!(
+            vis_detail > 2.0 && bed_detail >= 0.60 * vis_detail,
+            "{label}: submerged style_bed lost texture contrast vs style_ground: vis={vis_detail:.2}, bed={bed_detail:.2}"
+        );
+        assert!(
+            max_shift < 18.0,
+            "{label}: submerged style_bed shifted colour away from style_ground: vis={vis_rgb:.1?}, bed={bed_rgb:.1?}, shift={max_shift:.2}"
+        );
+    }
+}
+
+/// Across 2-way, 3-way, 3-way runner-up, and 4-way mineral share ties, `style_bed`
+/// must vary continuously in colour, roughness, surface normal, and cavity/sun
+/// shading rather than hard-switching scans at equal adjusted shares.
+#[test]
+fn style_bed_blends_minerals_smoothly_across_ties() {
+    let mut stage = pool(1.);
+    let camera = view(1.2, 4.0);
+    let style = Style {
+        water: "fn style_water(w:Water)->vec3f {
+            let t=w.uv.x;
+            let row=clamp(i32(floor(w.uv.y*12.)),0,11);
+            let band=row/3;
+            let out=row%3;
+            var mineral=vec4f(0.);
+            var pixel=0.2;
+            if band==0 {
+                // 2-way gravel-to-sand sweep crossing the noise-adjusted tie at label (0.1, 0, 0.1).
+                mineral=vec4f(0.01+0.98*t,0.99-0.98*t,0.,0.);
+                pixel=0.002;
+            } else if band==1 {
+                // 3-way tie sweep across gravel, sand and dirt (exact adjusted tie at t=0.5).
+                let d=0.40*(t-0.5);
+                mineral=vec4f(1./3.+d,1./3.-0.5*d,1./3.-0.5*d,0.);
+            } else if band==2 {
+                // 3-way runner-up swap: sand and dirt cross while gravel leads within the blend window.
+                let d=0.36*(t-0.5);
+                mineral=vec4f(0.38,0.31+d,0.31-d,0.);
+            } else {
+                // 4-way tie sweep across gravel, sand, dirt and mud (exact adjusted tie at t=0.5).
+                let d=0.36*(t-0.5);
+                mineral=vec4f(0.25+d,0.25-d/3.,0.25-d/3.,0.25-d/3.);
+            }
+            var g:Ground;
+            g.p=vec3f(0.1,0.,0.1);
+            g.n=vec3f(0.,1.,0.);
+            g.range=4.;
+            g.view=vec3f(0.,1.,0.);
+            g.spacing=CELL;
+            g.label=g.p;
+            g.snow_label=g.p;
+            g.mineral=mineral;
+            g.soil=1.;
+            g.dx=vec3f(0.002,0.,0.);
+            g.dy=vec3f(0.,0.,0.002);
+            g.pixel=pixel;
+            g.label_fit=1.;
+            g.snow_fit=1.;
+            let m=style_bed(g);
+            if out==0 { return m.albedo; }
+            if out==1 { return vec3f(m.roughness,0.5+0.5*m.n.x,m.open*m.sun); }
+            return vec3f(0.5+0.5*m.n.z,m.open,m.sun);
+        }"
+        .into(),
+        ..chart_style()
+    };
+    let mut solids = Solids::default();
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut solids)
+        .unwrap();
+    // Sample horizontally at 3x width so quantized smooth crossover gradients stay well below the
+    // continuity bar on both hardware and software Vulkan while a hard mineral switch still jumps
+    // across a single pixel.
+    let size = [SIZE[0] * 3, SIZE[1]];
+    let margin = size[0] / 24;
+    let (img, _) = draw_settings(&mut stage, &camera, size, Settings::default(), &mut solids);
+
+    let bands = ["2way_gravel_sand", "3way_tie", "3way_runner_up", "4way_tie"];
+    let passes = [
+        ("albedo", 0.01),
+        ("rough_normal_cavity", 0.12),
+        ("normal_z_cavity_sun", 0.005),
+    ];
+    let mut failures = Vec::new();
+    for (b_idx, band) in bands.iter().enumerate() {
+        for (p_idx, (pass, min_span_2way)) in passes.iter().enumerate() {
+            let row = (b_idx * 3 + p_idx) as u32;
+            let y = (row * 2 + 1) * size[1] / 24;
+            let mut max_jump = [0.0f64; 3];
+            let mut lo = [1.0f64; 3];
+            let mut hi = [0.0f64; 3];
+            for x in margin..(size[0] - margin - 1) {
+                let a = img.get_pixel(x, y).0.map(linear);
+                let b = img.get_pixel(x + 1, y).0.map(linear);
+                for c in 0..3 {
+                    max_jump[c] = max_jump[c].max((b[c] - a[c]).abs());
+                    lo[c] = lo[c].min(a[c]);
+                    hi[c] = hi[c].max(a[c]);
+                }
+            }
+            let worst = max_jump[0].max(max_jump[1]).max(max_jump[2]);
+            let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
+            println!(
+                "style_bed {pass:20} {band:18}: max_step={max_jump:.4?} worst={worst:.4} span={span:.4}"
+            );
+            if *band == "2way_gravel_sand" && span < *min_span_2way {
+                failures.push(format!(
+                    "style_bed {pass} {band}: expected material transition span >= {min_span_2way}, got {span:.4}"
+                ));
+            }
+            if worst >= 0.025 {
+                failures.push(format!(
+                    "style_bed {pass} {band}: discontinuous step across mineral tie: max_step={max_jump:.4?} (worst={worst:.4})"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A depth gather can round to the adjacent block before the
 /// projected coordinate crosses a texel centre. Even very close to the
 /// centre the interpolated depths must stay on the plane of the bed.
@@ -2078,4 +2419,94 @@ fn centre_depth_rejects_silhouette_next_to_sky_and_keeps_tilted_plane() {
         (plane - 0.0003).abs() < 1e-6,
         "genuine tilted plane with wide spread must resolve to centre mean 0.0003, got {plane:.6}"
     );
+}
+
+/// Half-resolution water reflections upsample cleanly across a mirrored wall
+/// (both calm and flowing/wind-rippled water) and match full-resolution tracing
+/// closely when toggled via `water.half_mirrors`.
+#[test]
+fn half_res_mirrors_match_full_res() {
+    let mut stage = pool(1.);
+    let mut solids = mark(&stage, 8., [0.2, 1.8], 2.5);
+    let camera = view(0.18, 7.);
+    stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+    let mut previous: Option<[image::RgbaImage; 2]> = None;
+    for (label, flow, wind) in [
+        ("calm", [0.0f32, 0.0], [0.0, 0.0]),
+        ("flowing", [1.8, 0.0], [0.0, 0.0]),
+        ("flowing with wind", [1.8, 0.0], [4.0, 0.0]),
+    ] {
+        let mut full_settings = Settings::default();
+        full_settings.falling.wind = wind;
+        full_settings.picture.water.half_mirrors = false;
+        let mut half_settings = full_settings;
+        half_settings.picture.water.half_mirrors = true;
+        for v in &mut stage.mesh.vertices {
+            v.flow = flow;
+        }
+        // These test edits bypass the world, which normally tells the GPU what changed.
+        stage.mesh.changed.clear();
+        stage.mesh.changed.push(0..stage.mesh.vertices.len());
+        stage.mesh.revision += 1;
+        let (full_img, _) =
+            draw_prepared(&mut stage, &camera, SIZE, full_settings, &mut solids, &[]);
+        let (half_img, _) =
+            draw_prepared(&mut stage, &camera, SIZE, half_settings, &mut solids, &[]);
+
+        let mut diff_sum = 0.0f64;
+        let mut count = 0u64;
+        let mut red_reflected = 0u64;
+        let mut differing = 0u64;
+        // Lower half of the frame looks across the pool into the reflected red wall.
+        for y in (SIZE[1] / 2)..SIZE[1] {
+            for x in 80..(SIZE[0] - 80) {
+                let f = full_img.get_pixel(x, y).0;
+                let h = half_img.get_pixel(x, y).0;
+                let mut px_diff = 0u8;
+                for c in 0..3 {
+                    let d = f[c].abs_diff(h[c]);
+                    px_diff = px_diff.max(d);
+                    diff_sum += f64::from(d);
+                }
+                if px_diff > 0 {
+                    differing += 1;
+                }
+                count += 3;
+                if i32::from(h[0]) > i32::from(h[2]) + 20 {
+                    red_reflected += 1;
+                }
+            }
+        }
+        let mae = diff_sum / count as f64;
+        println!(
+            "{label} half vs full water reflection MAE={mae:.3}/255, red={red_reflected}, diff_px={differing}"
+        );
+        assert!(
+            red_reflected > 500,
+            "{label}: expected reflected red wall in water, got only {red_reflected} red pixels"
+        );
+        if flow[0] > 0. {
+            assert!(
+                differing > 100,
+                "{label}: expected half-res pass to execute rather than falling back identically everywhere (diff_px={differing})"
+            );
+        }
+        assert!(
+            mae < 3.0,
+            "{label}: half-resolution water mirrors diverged from full resolution: MAE={mae:.3}/255"
+        );
+        // Change only the current, then only the wind. Both resolutions must
+        // respond to each change even if they happen to agree with each other.
+        if let Some([full, half]) = &previous {
+            for (quality, a, b) in [("full", full, &full_img), ("half", half, &half_img)] {
+                let (change, _) = region_diff(a, b, 80..SIZE[0] - 80, SIZE[1] / 2..SIZE[1]);
+                println!("{label}, {quality}: water changed by {change:.3}/255");
+                assert!(
+                    change > 1.,
+                    "{label}, {quality}: water changed by {change:.3}/255"
+                );
+            }
+        }
+        previous = Some([full_img, half_img]);
+    }
 }

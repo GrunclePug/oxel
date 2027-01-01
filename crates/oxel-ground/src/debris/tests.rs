@@ -1071,8 +1071,852 @@ fn what_lies_on_snow_lies_on_its_surface() {
     for _ in 0..60 {
         lump.lie(&w.bed.map, DT);
     }
+    let (bottom, _) =
+        crate::stone::vertical_span(lump.seen.id, lump.seen.solid_radius, lump.seen.orientation);
+    let expected = bottom * (1. - Laid::EMBED_SHARE);
     let over = lump.seen.position.local[1] - top;
-    assert!((over - 0.01).abs() < 1e-3, "{over} m above the snow");
+    assert!(
+        (over - expected).abs() < 1e-3,
+        "{over} m above the snow (expected {expected})"
+    );
+}
+
+#[test]
+fn landed_stones_rest_on_their_drawn_bottom_without_hovering() {
+    use glam::{EulerRot, Quat};
+    let hard = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Asphalt,
+        depth: 0.,
+        ..Default::default()
+    });
+    let loose = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Gravel,
+        depth: 0.2,
+        ..Default::default()
+    });
+    let thin = Domain::on_test_bed(crate::TestBed {
+        material: crate::Material::Gravel,
+        depth: 0.001,
+        ..Default::default()
+    });
+    let turns = [
+        [0., 0., 0., 1.],
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_4)
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+            .to_array()
+            .map(f64::from),
+        Quat::from_euler(EulerRot::XYZ, 0.9, -0.7, 1.4)
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_z(std::f32::consts::PI)
+            .to_array()
+            .map(f64::from),
+    ];
+    let sizes = [0.03_f32, 0.005, 0.015, 0.05];
+    let ids = [137_u32, 0, 1, 7, 42];
+    let mut max_hard_gap = f64::NEG_INFINITY;
+    let mut max_loose_gap = f64::NEG_INFINITY;
+    for &radius in &sizes {
+        for &id in &ids {
+            for &orientation in &turns {
+                let (bottom, _) = crate::stone::vertical_span(id, radius, orientation);
+                let mut at_hard = hard.bed.origin.translated([3., 0., 3.]);
+                let bed_hard = hard.bed.map.height(at_hard);
+                at_hard.local[1] = bed_hard + f64::from(radius);
+                let mut on_hard = Laid::new(Particle {
+                    id,
+                    position: at_hard,
+                    orientation,
+                    solid_radius: radius,
+                    solid_count: 1.,
+                    ..Default::default()
+                });
+                let mut at_loose = loose.bed.origin.translated([3., 0., 3.]);
+                let bed_loose = loose.bed.map.height(at_loose);
+                at_loose.local[1] = bed_loose + f64::from(radius);
+                let mut on_loose = Laid::new(Particle {
+                    id,
+                    position: at_loose,
+                    orientation,
+                    solid_radius: radius,
+                    solid_count: 1.,
+                    ..Default::default()
+                });
+                for _ in 0..30 {
+                    on_hard.lie(&hard.bed.map, DT);
+                    on_loose.lie(&loose.bed.map, DT);
+                }
+                let gap_hard = crate::stone::lowest_corner_y(
+                    on_hard.seen.position.local[1],
+                    id,
+                    radius,
+                    orientation,
+                ) - bed_hard;
+                let gap_loose = crate::stone::lowest_corner_y(
+                    on_loose.seen.position.local[1],
+                    id,
+                    radius,
+                    orientation,
+                ) - bed_loose;
+                max_hard_gap = max_hard_gap.max(gap_hard);
+                max_loose_gap = max_loose_gap.max(gap_loose);
+                assert!(
+                    gap_hard.abs() < 1e-4,
+                    "stone id={id} r={radius} hovered {:.2} mm over flat hard ground (bottom={:.2} mm)",
+                    gap_hard * 1e3,
+                    bottom * 1e3,
+                );
+                assert!(
+                    (-0.4 * bottom..=-0.1 * bottom).contains(&gap_loose),
+                    "stone id={id} r={radius} sat {:.2} mm relative to flat loose gravel (bottom={:.2} mm)",
+                    gap_loose * 1e3,
+                    bottom * 1e3,
+                );
+            }
+        }
+    }
+    // Thin loose cover must clamp embedding so the stone never sinks below the loose layer.
+    let (thin_bottom, _) = crate::stone::vertical_span(7, 0.03, turns[0]);
+    let mut at_thin = thin.bed.origin.translated([3., 0., 3.]);
+    let bed_thin = thin.bed.map.height(at_thin);
+    at_thin.local[1] = bed_thin + 0.03;
+    let mut on_thin = Laid::new(Particle {
+        id: 7,
+        position: at_thin,
+        orientation: turns[0],
+        solid_radius: 0.03,
+        solid_count: 1.,
+        ..Default::default()
+    });
+    for _ in 0..30 {
+        on_thin.lie(&thin.bed.map, DT);
+    }
+    let gap_thin =
+        crate::stone::lowest_corner_y(on_thin.seen.position.local[1], 7, 0.03, turns[0]) - bed_thin;
+    assert!(
+        (gap_thin + 0.001).abs() < 1e-4 && thin_bottom * 0.25 > 0.001,
+        "thin loose cover embed {:.3} mm should clamp to -1.000 mm",
+        gap_thin * 1e3,
+    );
+    // Round-tripping through serde skips cached bed/span fields; reloading must keep loose embed.
+    let saved = postcard::to_allocvec(&on_thin).unwrap();
+    let mut loaded: Laid = postcard::from_bytes(&saved).unwrap();
+    loaded.lie(&thin.bed.map, DT);
+    let gap_loaded =
+        crate::stone::lowest_corner_y(loaded.seen.position.local[1], 7, 0.03, turns[0]) - bed_thin;
+    assert!(
+        (gap_loaded - gap_thin).abs() < 1e-6,
+        "reloaded stone shifted by {:.3} mm",
+        (gap_loaded - gap_thin) * 1e3,
+    );
+    eprintln!(
+        "landed stones: max hard gap {:.3} mm, max loose gap {:.3} mm",
+        max_hard_gap * 1e3,
+        max_loose_gap * 1e3,
+    );
+}
+
+/// Independent check of minimum vertical clearance between all 240 drawn `FINE` mesh corners
+/// (reconstructed directly from `shapes()`, PCG4D, cut planes, axial scale and `upright`) and
+/// `map.height` under each corner's world XZ position.
+fn min_drawn_corner_clearance(laid: &Laid, map: &crate::atlas::Atlas) -> f64 {
+    use glam::{Quat, Vec3};
+    let mesh = crate::stone::shapes();
+    let fine = &mesh[crate::stone::ROUGH as usize..];
+    let a = laid.seen.id.wrapping_mul(31).wrapping_add(7);
+    let b = 0_u32;
+    let mut v = [a, b, a ^ 0x5bd1_e995, b.wrapping_add(0x27d4_eb2f)];
+    for x in &mut v {
+        *x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    }
+    let mix = |v: &mut [u32; 4]| {
+        let yzxy = [v[1], v[2], v[0], v[1]];
+        let wxyz = [v[3], v[0], v[1], v[2]];
+        for i in 0..4 {
+            v[i] = v[i].wrapping_add(yzxy[i].wrapping_mul(wxyz[i]));
+        }
+    };
+    mix(&mut v);
+    for x in &mut v {
+        *x ^= *x >> 16;
+    }
+    mix(&mut v);
+    let f = v.map(|x| (x >> 8) as f32 / 16_777_216.);
+    let cuts = [
+        (Vec3::new(f[0], f[1], f[2]) - Vec3::splat(0.5) + Vec3::splat(0.01)).normalize(),
+        (Vec3::new(f[2], f[0], f[1]) - Vec3::splat(0.35)).normalize(),
+        (Vec3::splat(0.55) - Vec3::new(f[1], f[2], f[0])).normalize(),
+        Vec3::new(0.5 - f[1], f[0] - 0.4, 0.6 - f[2]).normalize(),
+    ];
+    let scale = Vec3::new(1.05 + 0.4 * f[3], 0.62 + 0.35 * f[0], 0.92 + 0.2 * f[1])
+        * laid.seen.solid_radius;
+    let q = crate::stone::upright(Quat::from_array(laid.seen.orientation.map(|c| c as f32)));
+    let p = laid.seen.position;
+    let mut min_gap = f64::INFINITY;
+    for &[x, y, z, _] in fine {
+        let at = Vec3::new(x, y, z);
+        let mut r = 1.12_f32;
+        for (i, &cut) in cuts.iter().enumerate() {
+            let c = at.dot(cut);
+            if c > 0.05 {
+                r = r.min((0.58 + 0.11 * i as f32) / c);
+            }
+        }
+        let world = q * (at * r * scale);
+        let corner_y = p.local[1] + f64::from(world.y);
+        let ground_y = map.height(p.translated([f64::from(world.x), 0., f64::from(world.z)]));
+        min_gap = min_gap.min(corner_y - ground_y);
+    }
+    min_gap
+}
+
+/// Independent check of minimum vertical clearance over the entire drawn `FINE` triangle mesh
+/// (vertices, edges including grid-line crossings, and triangle interiors including cell-centre
+/// grid vertices) against `map.height`, without reusing `Laid`'s support implementation.
+fn min_drawn_mesh_clearance(laid: &Laid, map: &crate::atlas::Atlas) -> f64 {
+    use glam::{Quat, Vec3};
+    let mesh = crate::stone::shapes();
+    let fine = &mesh[crate::stone::ROUGH as usize..];
+    let a = laid.seen.id.wrapping_mul(31).wrapping_add(7);
+    let b = 0_u32;
+    let mut v = [a, b, a ^ 0x5bd1_e995, b.wrapping_add(0x27d4_eb2f)];
+    for x in &mut v {
+        *x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    }
+    let mix = |v: &mut [u32; 4]| {
+        let yzxy = [v[1], v[2], v[0], v[1]];
+        let wxyz = [v[3], v[0], v[1], v[2]];
+        for i in 0..4 {
+            v[i] = v[i].wrapping_add(yzxy[i].wrapping_mul(wxyz[i]));
+        }
+    };
+    mix(&mut v);
+    for x in &mut v {
+        *x ^= *x >> 16;
+    }
+    mix(&mut v);
+    let f = v.map(|x| (x >> 8) as f32 / 16_777_216.);
+    let cuts = [
+        (Vec3::new(f[0], f[1], f[2]) - Vec3::splat(0.5) + Vec3::splat(0.01)).normalize(),
+        (Vec3::new(f[2], f[0], f[1]) - Vec3::splat(0.35)).normalize(),
+        (Vec3::splat(0.55) - Vec3::new(f[1], f[2], f[0])).normalize(),
+        Vec3::new(0.5 - f[1], f[0] - 0.4, 0.6 - f[2]).normalize(),
+    ];
+    let scale = Vec3::new(1.05 + 0.4 * f[3], 0.62 + 0.35 * f[0], 0.92 + 0.2 * f[1])
+        * laid.seen.solid_radius;
+    let q = crate::stone::upright(Quat::from_array(laid.seen.orientation.map(|c| c as f32)));
+    let corner = |[x, y, z, _]: [f32; 4]| {
+        let at = Vec3::new(x, y, z);
+        let mut r = 1.12_f32;
+        for (i, &cut) in cuts.iter().enumerate() {
+            let c = at.dot(cut);
+            if c > 0.05 {
+                r = r.min((0.58 + 0.11 * i as f32) / c);
+            }
+        }
+        q * (at * r * scale)
+    };
+    let p = laid.seen.position;
+    let base = crate::atlas::lower(p);
+    let mut min_gap = f64::INFINITY;
+    let mut sample_pt = |dx: f64, dy: f64, dz: f64| {
+        let ground_y = map.height(p.translated([dx, 0., dz]));
+        min_gap = min_gap.min(p.local[1] + dy - ground_y);
+    };
+    for tri in fine.as_chunks::<3>().0 {
+        let pts = [corner(tri[0]), corner(tri[1]), corner(tri[2])];
+        // Dense barycentric sampling over vertices, edges, and triangle interior.
+        const N: usize = 8;
+        for i in 0..=N {
+            for j in 0..=(N - i) {
+                let k = N - i - j;
+                let (wi, wj, wk) = (
+                    i as f64 / N as f64,
+                    j as f64 / N as f64,
+                    k as f64 / N as f64,
+                );
+                let dx =
+                    wi * f64::from(pts[0].x) + wj * f64::from(pts[1].x) + wk * f64::from(pts[2].x);
+                let dy =
+                    wi * f64::from(pts[0].y) + wj * f64::from(pts[1].y) + wk * f64::from(pts[2].y);
+                let dz =
+                    wi * f64::from(pts[0].z) + wj * f64::from(pts[1].z) + wk * f64::from(pts[2].z);
+                sample_pt(dx, dy, dz);
+            }
+        }
+        // Exact edge intersections with cell-centre grid lines and dense interior edge samples.
+        for [e0, e1] in [[pts[0], pts[1]], [pts[1], pts[2]], [pts[2], pts[0]]] {
+            const EDGE_N: usize = 64;
+            for step in 1..EDGE_N {
+                let t = step as f64 / EDGE_N as f64;
+                sample_pt(
+                    f64::from(e0.x) + t * f64::from(e1.x - e0.x),
+                    f64::from(e0.y) + t * f64::from(e1.y - e0.y),
+                    f64::from(e0.z) + t * f64::from(e1.z - e0.z),
+                );
+            }
+            let (ua, va) = (
+                (base.local[0] + f64::from(e0.x)) / crate::CELL,
+                (base.local[2] + f64::from(e0.z)) / crate::CELL,
+            );
+            let (ub, vb) = (
+                (base.local[0] + f64::from(e1.x)) / crate::CELL,
+                (base.local[2] + f64::from(e1.z)) / crate::CELL,
+            );
+            let x_lo = ua.min(ub).ceil() as i128;
+            let x_hi = ua.max(ub).floor() as i128;
+            for kx in x_lo..=x_hi {
+                let line = kx as f64;
+                if (ub - ua).abs() > 1e-12 {
+                    let t = (line - ua) / (ub - ua);
+                    if (0. ..=1.).contains(&t) {
+                        let dx = f64::from(e0.x) + t * f64::from(e1.x - e0.x);
+                        let dy = f64::from(e0.y) + t * f64::from(e1.y - e0.y);
+                        let dz = f64::from(e0.z) + t * f64::from(e1.z - e0.z);
+                        sample_pt(dx, dy, dz);
+                    }
+                }
+            }
+            let z_lo = va.min(vb).ceil() as i128;
+            let z_hi = va.max(vb).floor() as i128;
+            for kz in z_lo..=z_hi {
+                let line = kz as f64;
+                if (vb - va).abs() > 1e-12 {
+                    let t = (line - va) / (vb - va);
+                    if (0. ..=1.).contains(&t) {
+                        let dx = f64::from(e0.x) + t * f64::from(e1.x - e0.x);
+                        let dy = f64::from(e0.y) + t * f64::from(e1.y - e0.y);
+                        let dz = f64::from(e0.z) + t * f64::from(e1.z - e0.z);
+                        sample_pt(dx, dy, dz);
+                    }
+                }
+            }
+        }
+        // Exact cell-centre grid vertices inside the triangle's XZ projection.
+        let (ax, az) = (f64::from(pts[0].x), f64::from(pts[0].z));
+        let (bx, bz) = (f64::from(pts[1].x), f64::from(pts[1].z));
+        let (cx, cz) = (f64::from(pts[2].x), f64::from(pts[2].z));
+        let det = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+        if det.abs() > 1e-12 {
+            let u_min = ((base.local[0] + ax.min(bx).min(cx)) / crate::CELL).ceil() as i128;
+            let u_max = ((base.local[0] + ax.max(bx).max(cx)) / crate::CELL).floor() as i128;
+            let v_min = ((base.local[2] + az.min(bz).min(cz)) / crate::CELL).ceil() as i128;
+            let v_max = ((base.local[2] + az.max(bz).max(cz)) / crate::CELL).floor() as i128;
+            for gx in u_min..=u_max {
+                for gz in v_min..=v_max {
+                    let px = gx as f64 * crate::CELL - base.local[0];
+                    let pz = gz as f64 * crate::CELL - base.local[2];
+                    let w1 = ((px - ax) * (cz - az) - (cx - ax) * (pz - az)) / det;
+                    let w2 = ((bx - ax) * (pz - az) - (px - ax) * (bz - az)) / det;
+                    let w0 = 1. - w1 - w2;
+                    if w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9 {
+                        let dy = w0 * f64::from(pts[0].y)
+                            + w1 * f64::from(pts[1].y)
+                            + w2 * f64::from(pts[2].y);
+                        sample_pt(px, dy, pz);
+                    }
+                }
+            }
+        }
+    }
+    min_gap
+}
+
+#[test]
+fn landed_stones_rest_on_sloped_and_seamed_beds() {
+    use glam::{EulerRot, Quat};
+    struct Surface<F: Fn(f64, f64) -> f64 + Send + Sync> {
+        height: F,
+        asphalt: f64,
+        gravel: f64,
+    }
+    impl<F: Fn(f64, f64) -> f64 + Send + Sync> crate::Geology for Surface<F> {
+        fn column(&self, cell: [i128; 2]) -> crate::Column {
+            let x = (cell[0] as f64 + 0.5) * crate::CELL;
+            let z = (cell[1] as f64 + 0.5) * crate::CELL;
+            crate::Column {
+                height: (self.height)(x, z),
+                soil: [self.gravel, 0., 0., 0.],
+                asphalt: self.asphalt,
+                ..Default::default()
+            }
+        }
+    }
+    let settle_at =
+        |map: &crate::atlas::Atlas, at: Location, id: u32, radius: f32, orientation: [f64; 4]| {
+            let mut p = at;
+            p.local[1] = map.height(p) + f64::from(radius);
+            let mut stone = Laid::new(Particle {
+                id,
+                position: p,
+                orientation,
+                solid_radius: radius,
+                solid_count: 1.,
+                ..Default::default()
+            });
+            for _ in 0..30 {
+                stone.lie(map, DT);
+            }
+            stone
+        };
+
+    // The same 30 mm stone used to float on one slope and sink into the opposite slope.
+    let rot_285 = Quat::from_rotation_x(285_f32.to_radians())
+        .to_array()
+        .map(f64::from);
+    for gx in [0.25_f64, -0.25] {
+        let mut w = Domain::new_empty(Surface {
+            height: move |x, _| gx * x,
+            asphalt: 1.,
+            gravel: 0.,
+        });
+        let here = Location::new(1.0, 0., 1.0);
+        w.step_empty(DT, here);
+        let stone = settle_at(&w.bed.map, here, 7, 0.03, rot_285);
+        let gap = min_drawn_corner_clearance(&stone, &w.bed.map);
+        assert!(
+            gap.abs() < 1e-4,
+            "stone id=7 r=0.03 rx=285deg on gx={gx:+.2} paved grade had clearance {:+.3} mm",
+            gap * 1e3,
+        );
+    }
+
+    // Multiple grades (X, Z, diagonal), sizes, IDs and orientations on paved ground.
+    let turns = [
+        rot_285,
+        [0., 0., 0., 1.],
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_3)
+            .to_array()
+            .map(f64::from),
+        Quat::from_euler(EulerRot::XYZ, 0.9, -0.7, 1.4)
+            .to_array()
+            .map(f64::from),
+    ];
+    for [gx, gz] in [
+        [0.25, 0.],
+        [-0.25, 0.],
+        [0., 0.25],
+        [0., -0.25],
+        [0.2, -0.2],
+    ] {
+        let mut w = Domain::new_empty(Surface {
+            height: move |x, z| gx * x + gz * z,
+            asphalt: 1.,
+            gravel: 0.,
+        });
+        let here = Location::new(1.0, 0., 1.0);
+        w.step_empty(DT, here);
+        for &radius in &[0.015_f32, 0.03, 0.05] {
+            for &id in &[7_u32, 137, 42] {
+                for &orientation in &turns {
+                    let stone = settle_at(&w.bed.map, here, id, radius, orientation);
+                    let gap = min_drawn_corner_clearance(&stone, &w.bed.map);
+                    assert!(
+                        gap.abs() < 1e-4,
+                        "paved slope ({gx:+.2},{gz:+.2}) id={id} r={radius} clearance {:+.3} mm",
+                        gap * 1e3,
+                    );
+                }
+            }
+        }
+    }
+
+    // Sloped loose gravel keeps proportional embedding relative to the sloped surface.
+    let mut gravel_slope = Domain::new_empty(Surface {
+        height: |x, _| 0.25 * x,
+        asphalt: 0.,
+        gravel: 0.2,
+    });
+    let here = Location::new(1.0, 0., 1.0);
+    gravel_slope.step_empty(DT, here);
+    let (bottom7, _) = crate::stone::vertical_span(7, 0.03, rot_285);
+    let loose_stone = settle_at(&gravel_slope.bed.map, here, 7, 0.03, rot_285);
+    let loose_gap = min_drawn_corner_clearance(&loose_stone, &gravel_slope.bed.map);
+    assert!(
+        (-0.4 * bottom7..=-0.1 * bottom7).contains(&loose_gap),
+        "sloped loose gravel clearance {:+.3} mm (bottom={:.3} mm)",
+        loose_gap * 1e3,
+        bottom7 * 1e3,
+    );
+
+    // Physical contact across a tile seam, a ridge kink, and a valley kink.
+    let tile_seam_x = 16. * crate::CELL;
+    for (label, sign) in [("tile_slope", 0_i8), ("ridge_seam", -1), ("valley_seam", 1)] {
+        let mut w = Domain::new_empty(Surface {
+            height: move |x, _| match sign {
+                0 => 0.25 * (x - tile_seam_x),
+                -1 => -0.25 * (x - tile_seam_x).abs(),
+                _ => 0.25 * (x - tile_seam_x).abs(),
+            },
+            asphalt: 1.,
+            gravel: 0.,
+        });
+        let seam = Location::new(tile_seam_x, 0., 5.5 * crate::CELL);
+        w.step_empty(DT, seam);
+        for &orientation in &turns {
+            let stone = settle_at(&w.bed.map, seam, 7, 0.03, orientation);
+            let gap = min_drawn_mesh_clearance(&stone, &w.bed.map);
+            assert!(
+                gap.abs() < 1e-4,
+                "{label} stone id=7 r=0.03 mesh clearance {:+.3} mm",
+                gap * 1e3,
+            );
+        }
+    }
+}
+
+#[test]
+fn landed_stones_clear_ridges_peaks_and_twisted_beds() {
+    use glam::Quat;
+    struct Surface<F: Fn(f64, f64) -> f64 + Send + Sync> {
+        height: F,
+        asphalt: f64,
+        gravel: f64,
+    }
+    impl<F: Fn(f64, f64) -> f64 + Send + Sync> crate::Geology for Surface<F> {
+        fn column(&self, cell: [i128; 2]) -> crate::Column {
+            let x = (cell[0] as f64 + 0.5) * crate::CELL;
+            let z = (cell[1] as f64 + 0.5) * crate::CELL;
+            crate::Column {
+                height: (self.height)(x, z),
+                soil: [self.gravel, 0., 0., 0.],
+                asphalt: self.asphalt,
+                ..Default::default()
+            }
+        }
+    }
+    let settle_at =
+        |map: &crate::atlas::Atlas, at: Location, id: u32, radius: f32, orientation: [f64; 4]| {
+            let mut p = at;
+            p.local[1] = map.height(p) + f64::from(radius);
+            let mut stone = Laid::new(Particle {
+                id,
+                position: p,
+                orientation,
+                solid_radius: radius,
+                solid_count: 1.,
+                ..Default::default()
+            });
+            for _ in 0..30 {
+                stone.lie(map, DT);
+            }
+            stone
+        };
+
+    // Finding C8 exact repro: ID 7, r=30 mm, 30 deg about X, centred 3 mm east of a
+    // cell-centred paved ridge with 25% grades.
+    let rot_30 = Quat::from_rotation_x(30_f32.to_radians())
+        .to_array()
+        .map(f64::from);
+    let ridge_x = 15.5 * crate::CELL; // cell 15 centre, right on the tile 0 / tile 1 seam
+    let mut ridge = Domain::new_empty(Surface {
+        height: move |x, _| -0.25 * (x - ridge_x).abs(),
+        asphalt: 1.,
+        gravel: 0.,
+    });
+    let at_c8 = Location::new(ridge_x + 0.003, 0., 5.5 * crate::CELL);
+    ridge.step_empty(DT, at_c8);
+    let stone_c8 = settle_at(&ridge.bed.map, at_c8, 7, 0.03, rot_30);
+    let corner_gap = min_drawn_corner_clearance(&stone_c8, &ridge.bed.map);
+    let mesh_gap = min_drawn_mesh_clearance(&stone_c8, &ridge.bed.map);
+    eprintln!(
+        "ridge C8 id=7 r=30mm rx=30deg +3mm: corner={:+.5} mm mesh={:+.5} mm",
+        corner_gap * 1e3,
+        mesh_gap * 1e3,
+    );
+    assert!(
+        mesh_gap.abs() < 1e-4,
+        "C8 ridge id=7 r=0.03 rx=30deg +3mm cut {:+.3} mm (corner {:+.3} mm)",
+        mesh_gap * 1e3,
+        corner_gap * 1e3,
+    );
+
+    // Multiple offsets and orientations across X-ridge (tile seam) and Z-ridge.
+    let turns = [
+        rot_30,
+        [0., 0., 0., 1.],
+        Quat::from_rotation_x(285_f32.to_radians())
+            .to_array()
+            .map(f64::from),
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)
+            .to_array()
+            .map(f64::from),
+    ];
+    for offset in [-0.012, -0.003, 0., 0.003, 0.012] {
+        let p = Location::new(ridge_x + offset, 0., 5.5 * crate::CELL);
+        for &orientation in &turns {
+            let stone = settle_at(&ridge.bed.map, p, 7, 0.03, orientation);
+            let gap = min_drawn_mesh_clearance(&stone, &ridge.bed.map);
+            assert!(
+                gap.abs() < 1e-4,
+                "X-ridge offset={offset:+.3} mesh clearance {:+.3} mm",
+                gap * 1e3,
+            );
+        }
+    }
+    let ridge_z = 16.5 * crate::CELL;
+    let mut z_ridge = Domain::new_empty(Surface {
+        height: move |_, z| -0.25 * (z - ridge_z).abs(),
+        asphalt: 1.,
+        gravel: 0.,
+    });
+    let at_z = Location::new(5.5 * crate::CELL, 0., ridge_z - 0.004);
+    z_ridge.step_empty(DT, at_z);
+    for &orientation in &turns {
+        let stone = settle_at(&z_ridge.bed.map, at_z, 7, 0.03, orientation);
+        let gap = min_drawn_mesh_clearance(&stone, &z_ridge.bed.map);
+        assert!(
+            gap.abs() < 1e-4,
+            "Z-ridge mesh clearance {:+.3} mm",
+            gap * 1e3,
+        );
+    }
+
+    // 4-way cell-centre pyramid peak poking into the interior of a bottom drawn triangle.
+    let (peak_x, peak_z) = (15.5 * crate::CELL, 15.5 * crate::CELL);
+    let mut peak = Domain::new_empty(Surface {
+        height: move |x, z| -0.3 * ((x - peak_x).abs() + (z - peak_z).abs()),
+        asphalt: 1.,
+        gravel: 0.,
+    });
+    let at_peak = Location::new(peak_x + 0.002, 0., peak_z - 0.002);
+    peak.step_empty(DT, at_peak);
+    for &id in &[7_u32, 42, 137] {
+        for &orientation in &turns {
+            let stone = settle_at(&peak.bed.map, at_peak, id, 0.03, orientation);
+            let gap = min_drawn_mesh_clearance(&stone, &peak.bed.map);
+            assert!(
+                gap.abs() < 1e-4,
+                "pyramid peak id={id} mesh clearance {:+.3} mm",
+                gap * 1e3,
+            );
+        }
+    }
+
+    // Twisted bilinear saddle inside a single quad (no internal grid lines crossed):
+    // H(u, v) rises along the u+v=1 diagonal, arching upward under a diagonal mesh edge.
+    struct Saddle;
+    impl crate::Geology for Saddle {
+        fn column(&self, cell: [i128; 2]) -> crate::Column {
+            let h = if (cell[0] + cell[1]) & 1 == 0 {
+                0.
+            } else {
+                0.08
+            };
+            crate::Column {
+                height: h,
+                asphalt: 1.,
+                ..Default::default()
+            }
+        }
+    }
+    let mut saddle = Domain::new_empty(Saddle);
+    let at_saddle = Location::new(5. * crate::CELL, 0., 5. * crate::CELL);
+    saddle.step_empty(DT, at_saddle);
+    for &orientation in &turns {
+        let stone = settle_at(&saddle.bed.map, at_saddle, 7, 0.03, orientation);
+        let gap = min_drawn_mesh_clearance(&stone, &saddle.bed.map);
+        assert!(
+            gap.abs() < 1e-4,
+            "twisted saddle quad mesh clearance {:+.3} mm",
+            gap * 1e3,
+        );
+    }
+
+    // Loose gravel on a ridge preserves deliberate soft-soil embedding relative to the crest.
+    let mut gravel_ridge = Domain::new_empty(Surface {
+        height: move |x, _| -0.25 * (x - ridge_x).abs(),
+        asphalt: 0.,
+        gravel: 0.2,
+    });
+    gravel_ridge.step_empty(DT, at_c8);
+    let (bottom7, _) = crate::stone::vertical_span(7, 0.03, rot_30);
+    let gravel_stone = settle_at(&gravel_ridge.bed.map, at_c8, 7, 0.03, rot_30);
+    let gravel_gap = min_drawn_mesh_clearance(&gravel_stone, &gravel_ridge.bed.map);
+    assert!(
+        (-0.4 * bottom7..=-0.1 * bottom7).contains(&gravel_gap),
+        "gravel ridge clearance {:+.3} mm (bottom={:.3} mm)",
+        gravel_gap * 1e3,
+        bottom7 * 1e3,
+    );
+
+    // Wide stone (> 3 cells across) on a paved saddle 4*(x-cx)*(z-cz) clamped to +/-0.45 m:
+    // exercises the spilled stencil path (id=7, r=0.120 m, rx=120 deg, centred on a cell centre).
+    let (cx, cz) = (5.5 * crate::CELL, 5.5 * crate::CELL);
+    let mut wide_saddle = Domain::new_empty(Surface {
+        height: move |x, z| 4. * (x - cx).clamp(-0.45, 0.45) * (z - cz).clamp(-0.45, 0.45),
+        asphalt: 1.,
+        gravel: 0.,
+    });
+    let at_wide = Location::new(cx, 0., cz);
+    wide_saddle.step_empty(DT, at_wide);
+    let rot_120 = Quat::from_rotation_x(120_f32.to_radians())
+        .to_array()
+        .map(f64::from);
+    let wide_stone = settle_at(&wide_saddle.bed.map, at_wide, 7, 0.12, rot_120);
+    let wide_gap = min_drawn_mesh_clearance(&wide_stone, &wide_saddle.bed.map);
+    eprintln!(
+        "wide saddle id=7 r=120mm rx=120deg: center_y={:+.8} m mesh_clearance={:+.5} mm",
+        wide_stone.seen.position.local[1],
+        wide_gap * 1e3,
+    );
+    assert!(
+        wide_gap.abs() < 1e-4,
+        "wide saddle id=7 r=0.12 rx=120deg cut {:+.3} mm (center_y={:.8} m)",
+        wide_gap * 1e3,
+        wide_stone.seen.position.local[1],
+    );
+
+    // Direct-read path (> 256 stencil cells, r=1.5 m) on the same saddle keeps exact clearance.
+    let mut direct_stone = Laid::new(Particle {
+        id: 7,
+        position: Location::new(cx, wide_saddle.bed.map.height(at_wide) + 1.5, cz),
+        orientation: rot_120,
+        solid_radius: 1.5,
+        solid_count: 1.,
+        ..Default::default()
+    });
+    for _ in 0..90 {
+        direct_stone.lie(&wide_saddle.bed.map, DT);
+    }
+    let direct_gap = min_drawn_mesh_clearance(&direct_stone, &wide_saddle.bed.map);
+    assert!(
+        direct_gap.abs() < 2e-4,
+        "direct-path giant stone on saddle had clearance {:+.3} mm",
+        direct_gap * 1e3,
+    );
+}
+
+#[test]
+fn cached_stone_reprobes_when_grade_changes_at_fixed_centre_height() {
+    use glam::Quat;
+    struct FlatLoose;
+    impl crate::Geology for FlatLoose {
+        fn column(&self, _cell: [i128; 2]) -> crate::Column {
+            crate::Column {
+                height: 0.5,
+                asphalt: 1.,
+                ..Default::default()
+            }
+        }
+    }
+    let rot_285 = Quat::from_rotation_x(285_f32.to_radians())
+        .to_array()
+        .map(f64::from);
+
+    // Subcase A: Stone cached at the midpoint of one live quad; tilting west/east corners
+    // symmetrically keeps map.height(p) unchanged while grade changes from 0% to +25%.
+    let mut w = Domain::new_empty(FlatLoose);
+    let mid = Location::new(5. * crate::CELL, 0., 5. * crate::CELL);
+    w.step_empty(DT, mid);
+    let bed_before = w.bed.map.height(mid);
+    let mut p = mid;
+    p.local[1] = bed_before + 0.03;
+    let mut stone = Laid::new(Particle {
+        id: 7,
+        position: p,
+        orientation: rot_285,
+        solid_radius: 0.03,
+        solid_count: 1.,
+        ..Default::default()
+    });
+    for _ in 0..10 {
+        stone.lie(&w.bed.map, DT);
+    }
+    assert!(stone.bed_state.is_some());
+    assert!(min_drawn_corner_clearance(&stone, &w.bed.map).abs() < 1e-4);
+    let y_flat = stone.seen.position.local[1];
+    w.bed.debris.laid.push(stone);
+
+    let (t, _) = w.bed.map.index(mid.cell).expect("live tile");
+    w.bed.map.serial += 1;
+    let serial = w.bed.map.serial;
+    for z in 0..16_usize {
+        for x in 0..16_usize {
+            let cell = &mut w.bed.map.patches[t].data[z * 16 + x];
+            let delta = (x as f64 - 4.5) * 0.25 * crate::CELL;
+            cell.layer.bed += delta;
+            cell.sync();
+        }
+    }
+    w.bed.map.patches[t].touch(serial);
+    assert!(
+        (w.bed.map.height(mid) - bed_before).abs() < 1e-12,
+        "centre height must stay unchanged for tilt test"
+    );
+    for _ in 0..16 {
+        w.step_empty(DT, mid);
+    }
+    let tilted = &w.bed.debris.laid[0];
+    let gap_a = min_drawn_corner_clearance(tilted, &w.bed.map);
+    assert!(
+        (tilted.seen.position.local[1] - y_flat).abs() > 0.002,
+        "cached stone did not adjust to grade change at fixed centre height"
+    );
+    assert!(
+        gap_a.abs() < 1e-4,
+        "cached stone after interior grade tilt had clearance {:+.3} mm",
+        gap_a * 1e3,
+    );
+
+    // Subcase B: Stone cached 5 mm west of cell 15's centre so its centre quad [14..=15] lies
+    // wholly in tile 0, while its east drawn corners overhang into quad [15..=16] (tile 1).
+    // Editing ONLY tile 1 keeps tile 0 and map.height(p) untouched; invalidation must cover tile 1.
+    let mut w2 = Domain::new_empty(FlatLoose);
+    let edge = Location::new(15.5 * crate::CELL - 0.005, 0., 5.5 * crate::CELL);
+    w2.step_empty(DT, edge);
+    let bed_edge = w2.bed.map.height(edge);
+    let mut p2 = edge;
+    p2.local[1] = bed_edge + 0.03;
+    let mut edge_stone = Laid::new(Particle {
+        id: 7,
+        position: p2,
+        orientation: [0., 0., 0., 1.],
+        solid_radius: 0.03,
+        solid_count: 1.,
+        ..Default::default()
+    });
+    for _ in 0..10 {
+        edge_stone.lie(&w2.bed.map, DT);
+    }
+    assert!(edge_stone.bed_state.is_some());
+    assert!(min_drawn_corner_clearance(&edge_stone, &w2.bed.map).abs() < 1e-4);
+    let y_edge_flat = edge_stone.seen.position.local[1];
+    w2.bed.debris.laid.push(edge_stone);
+
+    let (t1, _) = w2.bed.map.index([16, 5]).expect("live neighbour tile 1");
+    w2.bed.map.serial += 1;
+    let serial2 = w2.bed.map.serial;
+    for cell in &mut *w2.bed.map.patches[t1].data {
+        cell.layer.bed += 0.1;
+        cell.sync();
+    }
+    w2.bed.map.patches[t1].touch(serial2);
+    assert!(
+        (w2.bed.map.height(edge) - bed_edge).abs() < 1e-12,
+        "tile-0 centre height must stay unchanged when only tile 1 is edited"
+    );
+    for _ in 0..16 {
+        w2.step_empty(DT, edge);
+    }
+    let after_seam = &w2.bed.debris.laid[0];
+    let gap_b = min_drawn_corner_clearance(after_seam, &w2.bed.map);
+    assert!(
+        after_seam.seen.position.local[1] > y_edge_flat + 0.001,
+        "cross-seam stone ignored neighbour tile 1 edit: y {} vs {}",
+        after_seam.seen.position.local[1],
+        y_edge_flat,
+    );
+    assert!(
+        gap_b.abs() < 1e-4,
+        "cross-seam cached stone after neighbour tile edit had clearance {:+.3} mm",
+        gap_b * 1e3,
+    );
 }
 
 #[test]

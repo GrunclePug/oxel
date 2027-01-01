@@ -64,16 +64,23 @@ impl Atlas {
     }
 
     #[inline]
-    pub(super) fn road_index(&self, key: Key) -> Option<usize> {
-        if let Some(r) = self.road() {
+    pub(crate) fn road_index(&self, key: Key) -> Option<usize> {
+        let found = if let Some(r) = self.road() {
             let x = key[0] - r.centre[0] + REACH;
             let z = key[1] - r.centre[1] + REACH;
             if (0..WIDTH as i128).contains(&x) && (0..WIDTH as i128).contains(&z) {
                 let i = r.tiles[z as usize * WIDTH + x as usize];
-                return (i != usize::MAX).then_some(i);
+                (i != usize::MAX).then_some(i)
+            } else {
+                self.ids.get(&key).copied()
             }
+        } else {
+            self.ids.get(&key).copied()
+        };
+        if found.is_none() {
+            self.note_outside();
         }
-        self.ids.get(&key).copied()
+        found
     }
 
     pub(crate) fn wet_around(&self, key: Key) -> bool {

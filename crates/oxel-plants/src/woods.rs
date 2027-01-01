@@ -101,15 +101,18 @@ impl Place {
     }
 }
 
+/// Function returning individually placed trees with their positions and yaws in radians.
+pub type SingleTrees = fn() -> Vec<(Tree, Location, f64)>;
+
 /// What grows on a map.
 #[derive(Clone, Copy)]
 pub struct Plan {
     /// By itself, the same in every game.
-    pub cover: fn(Location) -> Option<Cover>,
+    pub cover: Option<fn(Location) -> Option<Cover>>,
     /// Whether a tree finds a hold right there, where `cover` only knows the land around.
     pub holds: Option<fn(Location) -> bool>,
     /// One by one, with the way each is turned.
-    pub single: fn() -> Vec<(Tree, Location, f64)>,
+    pub single: Option<SingleTrees>,
     /// Elevation of the soil before anybody touched it.
     pub ground: fn(Location) -> f64,
     /// The same within a hand's breadth, for eyes that are far away.
@@ -118,8 +121,17 @@ pub struct Plan {
     pub site: fn(Location) -> Site,
 }
 impl Plan {
+    /// Whether this plan grows any trees, either as groves or placed singles.
+    pub fn grows_trees(&self) -> bool {
+        self.cover.is_some() || self.single.is_some()
+    }
+    /// Placed single trees, if any.
+    pub fn single_trees(&self) -> Vec<(Tree, Location, f64)> {
+        self.single.map_or_else(Vec::new, |f| f())
+    }
     pub fn grove(&self, lush: Lush) -> Grove {
-        let grove = Grove::new(SEED, self.cover).turned(lush);
+        let cover = self.cover.unwrap_or(|_| None);
+        let grove = Grove::new(SEED, cover).turned(lush);
         match self.holds {
             Some(holds) => grove.where_it_holds(holds),
             None => grove,
@@ -273,12 +285,28 @@ pub struct SawTarget {
     pub radius: f64,
     pub dbh: f64,
 }
+/// Where the bits come down: on the ground or on water.
+struct Land<'a>(&'a Domain);
+impl Under for Land<'_> {
+    fn height(&self, at: Location) -> f64 {
+        let [height, water] = self.0.surface(at);
+        height + water.max(0.)
+    }
+    fn normal(&self, at: Location) -> DVec3 {
+        let s = self.0.sample(at);
+        if s.water > 0.02 {
+            DVec3::Y
+        } else {
+            DVec3::from_array(s.normal)
+        }
+    }
+}
 
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
         let forest = Forest::join(world);
         forest.settle(world, plan.grove(Lush::default()));
-        for (tree, at, yaw) in (plan.single)() {
+        for (tree, at, yaw) in plan.single_trees() {
             forest.plant(world, tree, at, yaw);
         }
         Self::with_forest(forest, plan)
@@ -488,17 +516,7 @@ impl Woods {
         let wind = DVec3::from_array(air.at(self.bits.origin, 2., now).wind);
         let gravity = pulls(world, self.bits.origin);
         self.bits
-            .step(dt, wind, blasts, gravity, &self.flies, |at| {
-                let s = world.sample(at);
-                Under {
-                    height: s.height + s.water.max(0.),
-                    normal: if s.water > 0.02 {
-                        DVec3::Y
-                    } else {
-                        DVec3::from_array(s.normal)
-                    },
-                }
-            });
+            .step(dt, wind, blasts, gravity, &self.flies, &Land(world));
         // One that no frame shows any more.
         let mut free = self.flown.iter_mut().filter(|f| Arc::strong_count(f) == 1);
         let mut other = Arc::default();

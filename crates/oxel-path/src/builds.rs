@@ -49,6 +49,11 @@ impl<T> Builds<T> {
         }
     }
 
+    /// What has not got its turn.
+    pub fn waiting(&self) -> impl Iterator<Item = &T> {
+        self.waiting.iter().map(|(_, job)| job)
+    }
+
     pub fn take(&mut self, into: &mut Vec<T>) -> bool {
         let n = self.waiting.len();
         let count = if self.bounded { n.min(PER_DRAW) } else { n };

@@ -4,7 +4,7 @@ mod spill;
 
 use super::gpu::*;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
 use oxel_ground::{Mesh, POSTS, Piece, QUADS, Vertex};
 use std::ops::Range;
 use wgpu::*;
@@ -101,16 +101,28 @@ pub(crate) fn placed_layout() -> VertexBufferLayout<'static> {
 pub(crate) fn layout(device: &Device) -> BindGroupLayout {
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("Vertices of the ground"),
-        entries: &[BindGroupLayoutEntry {
-            binding: 0,
-            visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
+        entries: &[
+            BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            BindGroupLayoutEntry {
+                binding: 1,
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
     })
 }
 
@@ -197,6 +209,19 @@ impl Seen {
     }
 }
 
+/// Visible water pieces split into fully-wet instanced batches (drawn with static `corners`)
+/// and partially-wet pieces (one instance each, drawn with per-cell `wet_corners`).
+#[derive(Clone)]
+pub(crate) struct WetSeen {
+    pub(super) full: Seen,
+    pub(super) partial: Range<u32>,
+}
+impl WetSeen {
+    pub fn is_empty(&self) -> bool {
+        self.full.is_empty() && self.partial.is_empty()
+    }
+}
+
 /// Which picture of which world something holds.
 #[derive(Default)]
 pub(crate) struct Last(Option<(u64, u64, usize)>);
@@ -222,15 +247,25 @@ impl Last {
 
 pub(crate) struct Ground {
     posts: Stream,
+    print_beds: Stream,
+    bed_bins: Vec<Vec<Placed>>,
+    bed_bytes: Vec<[u32; 4]>,
     placed: Stream,
     corners: Buffer,
+    wet_corners: Stream,
     group: BindGroup,
     previous: Last,
     /// Room for the pieces of all passes of a frame, and for those of one.
     room: Vec<Placed>,
     picked: Vec<u32>,
-    /// Per-slot wetness bit for conservative LOD-morph parent checks.
-    wet_slots: Vec<bool>,
+    /// Per-slot 16x16 wet-cell bitmask (bit `x` of row `z` set iff any corner of cell `(x, z)`
+    /// has `water > 0.`).
+    wet_cells: Vec<[u16; QUADS]>,
+    /// Reusable scratch lists for `see_wet` so frames do not allocate.
+    wet_full_scratch: Vec<(usize, u32)>,
+    wet_partial_scratch: Vec<(usize, [u16; QUADS])>,
+    /// Packed `u16` triangle indices for partially-wet pieces of the current frame.
+    wet_indices: Vec<u16>,
     /// Per-slot loose soil or snow bit so bare rock keeps hardware per-sample MSAA depth.
     relief_slots: Vec<bool>,
     spills: spill::Spills,
@@ -244,6 +279,127 @@ fn slot_has_relief(vertices: &[Vertex], slot: usize) -> bool {
     chunk
         .iter()
         .any(|v| v.soil.iter().any(|&s| s > 0.) || v.snow > 0. || v.coverage[1] > 0)
+}
+
+/// Per-cell wetness mask for one slot: bit `x` of row `z` is set iff at least one of the four
+/// corners `(x, z)`, `(x+1, z)`, `(x, z+1)`, `(x+1, z+1)` has positive water depth.
+pub(super) fn slot_wet_cells(vertices: &[Vertex], slot: usize) -> [u16; QUADS] {
+    const SIDE: usize = QUADS + 1;
+    let first = slot * POSTS;
+    let Some(chunk) = vertices.get(first..first + POSTS) else {
+        return [0; QUADS];
+    };
+    let mut row_v = [0u32; SIDE];
+    for (z, rv) in row_v.iter_mut().enumerate() {
+        let base = z * SIDE;
+        let mut bits = 0u32;
+        for x in 0..SIDE {
+            if chunk[base + x].water > 0. {
+                bits |= 1u32 << x;
+            }
+        }
+        *rv = bits;
+    }
+    let mut cells = [0u16; QUADS];
+    for z in 0..QUADS {
+        let v = row_v[z] | row_v[z + 1];
+        cells[z] = ((v | (v >> 1)) & 0xFFFF) as u16;
+    }
+    cells
+}
+
+/// Expand 8 parent cell bits to 16 child cell bits (parent cell `k` covers child cells `2k, 2k+1`).
+fn spread_u8_to_u16(b: u8) -> u16 {
+    let mut v = u16::from(b);
+    v = (v | (v << 4)) & 0x0F0F;
+    v = (v | (v << 2)) & 0x3333;
+    v = (v | (v << 1)) & 0x5555;
+    v | (v << 1)
+}
+
+/// Expand a 4-bit quarter mask (`q = qx | (qz << 1)`) into a 16x16 cell mask.
+pub(super) fn full_quarter_rows(qmask: u32) -> [u16; QUADS] {
+    let lo = match qmask & 0b11 {
+        0b00 => 0x0000,
+        0b01 => 0x00FF,
+        0b10 => 0xFF00,
+        _ => 0xFFFF,
+    };
+    let hi = match (qmask >> 2) & 0b11 {
+        0b00 => 0x0000,
+        0b01 => 0x00FF,
+        0b10 => 0xFF00,
+        _ => 0xFFFF,
+    };
+    let mut rows = [0u16; QUADS];
+    rows[..HALF].fill(lo);
+    rows[HALF..].fill(hi);
+    rows
+}
+
+/// Exact set of cells of `p` that can produce interpolated water depth `> 0`, accounting for
+/// LOD morphing into `p.parent`, `sides` edge stitching, `p.rim`, and `p.quarters`.
+pub(super) fn effective_wet_cells(wet_cells: &[[u16; QUADS]], p: &Piece) -> [u16; QUADS] {
+    let mut rows = wet_cells
+        .get(p.slot as usize)
+        .copied()
+        .unwrap_or([0; QUADS]);
+    if let Some((parent, [ox, oz])) = p.parent
+        && let Some(parent_rows) = wet_cells.get(parent as usize)
+    {
+        let ox = ox as usize;
+        let oz = oz as usize;
+        for (cz, row) in rows.iter_mut().enumerate() {
+            let pbits = ((parent_rows[oz + (cz >> 1)] >> ox) & 0xFF) as u8;
+            *row |= spread_u8_to_u16(pbits);
+        }
+    }
+    let [[x0, x1], [z0, z1]] = p.rim;
+    let x_mask = if x0 >= x1 {
+        0u16
+    } else {
+        let width = (x1 - x0).min(QUADS as u32);
+        (((1u32 << width) - 1) << x0) as u16
+    };
+    let q_rows = full_quarter_rows(p.quarters);
+    for (cz, (row, q_mask)) in rows.iter_mut().zip(q_rows).enumerate() {
+        if (cz as u32) < z0 || (cz as u32) >= z1 {
+            *row = 0;
+        } else {
+            *row &= x_mask & q_mask;
+        }
+    }
+    rows
+}
+
+/// Returns `(any_wet, full_wet)` 4-bit quarter masks for `rows`.
+pub(super) fn quarter_masks(rows: &[u16; QUADS]) -> (u32, u32) {
+    let mut any_q = 0u32;
+    let mut full_q = 0u32;
+    for q in 0..4usize {
+        let shift = (q & 1) * HALF;
+        let z0 = (q >> 1) * HALF;
+        let mut or_bits = 0u8;
+        let mut and_bits = 0xFFu8;
+        for &row in &rows[z0..z0 + HALF] {
+            let half = ((row >> shift) & 0xFF) as u8;
+            or_bits |= half;
+            and_bits &= half;
+        }
+        if or_bits != 0 {
+            any_q |= 1u32 << q;
+        }
+        if and_bits == 0xFF {
+            full_q |= 1u32 << q;
+        }
+    }
+    (any_q, full_q)
+}
+
+fn wet_in_chart(cells: &[[u16; QUADS]], piece: &Piece) -> bool {
+    effective_wet_cells(cells, piece)
+        .iter()
+        .any(|row| *row != 0)
 }
 
 impl Ground {
@@ -269,20 +425,102 @@ impl Ground {
             },
         );
         let posts = Stream::new(device, "Vertices of the ground", BufferUsages::STORAGE);
-        let group = group(device, layout, &[posts.buffer.as_entire_binding()]);
+        let print_beds = Stream::new(device, "Drawn bed under deep prints", BufferUsages::STORAGE);
+        let group = group(
+            device,
+            layout,
+            &[
+                posts.buffer.as_entire_binding(),
+                print_beds.buffer.as_entire_binding(),
+            ],
+        );
         Self {
             posts,
+            print_beds,
+            bed_bins: Vec::new(),
+            bed_bytes: Vec::new(),
             placed: Stream::new(device, "Pieces of the ground", BufferUsages::VERTEX),
             corners,
+            wet_corners: Stream::new(
+                device,
+                "Wet triangles of partial pieces",
+                BufferUsages::INDEX,
+            ),
             group,
             previous: Last::default(),
             room: Vec::new(),
             picked: Vec::new(),
-            wet_slots: Vec::new(),
+            wet_cells: Vec::new(),
+            wet_full_scratch: Vec::new(),
+            wet_partial_scratch: Vec::new(),
+            wet_indices: Vec::new(),
             relief_slots: Vec::new(),
             spills: spill::Spills::default(),
         }
     }
+    /// Index the same pieces the eye draws, including the next piece when a
+    /// ray crosses an edge. Each bin covers half a print tile.
+    pub fn prepare_print_beds(
+        &mut self,
+        gpu: &Gpu,
+        layout: &BindGroupLayout,
+        pieces: &[Piece],
+        eye: Vec3,
+        needed: bool,
+    ) {
+        const SIDE: usize = 32;
+        const BIN: f32 = 1.125;
+        let low = (eye.xz() / BIN).floor() - Vec2::splat((SIDE / 2) as f32);
+        if !needed {
+            if !self.bed_bytes.is_empty() {
+                self.bed_bytes.clear();
+                self.print_beds.write(gpu, &[0; 16]);
+            }
+            return;
+        }
+        self.bed_bins.resize_with(SIDE * SIDE, Vec::new);
+        self.bed_bins.iter_mut().for_each(Vec::clear);
+        // One without quarters lies under finer ones and shows nothing.
+        for p in pieces.iter().filter(|p| p.quarters != 0) {
+            let corner = Vec2::from_array(p.corner);
+            let first = corner + p.step * Vec2::new(p.rim[0][0] as f32, p.rim[1][0] as f32);
+            let last = corner + p.step * Vec2::new(p.rim[0][1] as f32, p.rim[1][1] as f32);
+            let lo = (first / BIN - low)
+                .floor()
+                .clamp(Vec2::ZERO, Vec2::splat(SIDE as f32));
+            let hi = (last / BIN - low)
+                .ceil()
+                .clamp(Vec2::ZERO, Vec2::splat(SIDE as f32));
+            let mut placed = Placed::of(p);
+            placed.ids[3] |= p.quarters << 20;
+            for z in lo.y as usize..hi.y as usize {
+                for x in lo.x as usize..hi.x as usize {
+                    self.bed_bins[z * SIDE + x].push(placed);
+                }
+            }
+        }
+        self.bed_bytes.clear();
+        self.bed_bytes.resize(1 + SIDE * SIDE, [0; 4]);
+        self.bed_bytes[0] = [(low.x * BIN).to_bits(), (low.y * BIN).to_bits(), 1, 0];
+        for (i, bin) in self.bed_bins.iter().enumerate() {
+            let first = self.bed_bytes.len() as u32;
+            self.bed_bytes[1 + i] = [first, bin.len() as u32, 0, 0];
+            self.bed_bytes.extend_from_slice(bytemuck::cast_slice(bin));
+        }
+        let bytes = bytemuck::cast_slice(&self.bed_bytes);
+        if self.print_beds.reserve(&gpu.device, bytes.len()) {
+            self.group = group(
+                &gpu.device,
+                layout,
+                &[
+                    self.posts.buffer.as_entire_binding(),
+                    self.print_beds.buffer.as_entire_binding(),
+                ],
+            );
+        }
+        self.print_beds.write(gpu, bytes);
+    }
+
     /// Take all vertices again.
     pub fn reset(&mut self) {
         self.previous = Last::default();
@@ -303,7 +541,10 @@ impl Ground {
                 self.group = group(
                     &gpu.device,
                     layout,
-                    &[self.posts.buffer.as_entire_binding()],
+                    &[
+                        self.posts.buffer.as_entire_binding(),
+                        self.print_beds.buffer.as_entire_binding(),
+                    ],
                 );
             }
             self.posts.write(gpu, vertex_bytes(&mesh.vertices));
@@ -311,6 +552,9 @@ impl Ground {
             self.relief_slots.clear();
             self.relief_slots
                 .extend((0..slots).map(|slot| slot_has_relief(&mesh.vertices, slot)));
+            self.wet_cells.clear();
+            self.wet_cells
+                .extend((0..slots).map(|slot| slot_wet_cells(&mesh.vertices, slot)));
             return MeshUpload {
                 vertices: mesh.vertices.len(),
                 writes: 1,
@@ -320,6 +564,9 @@ impl Ground {
         if self.relief_slots.len() != slots {
             self.relief_slots.resize(slots, false);
         }
+        if self.wet_cells.len() != slots {
+            self.wet_cells.resize(slots, [0; QUADS]);
+        }
         let mut ranges = mesh.changed.iter().cloned().peekable();
         while let Some(mut span) = ranges.next() {
             while let Some(next) = ranges.next_if(|r| r.start <= span.end + GAP) {
@@ -328,8 +575,9 @@ impl Ground {
             if !span.is_empty() && slots > 0 {
                 let first = span.start / POSTS;
                 let last = ((span.end - 1) / POSTS).min(slots - 1);
-                for (offset, has) in self.relief_slots[first..=last].iter_mut().enumerate() {
-                    *has = slot_has_relief(&mesh.vertices, first + offset);
+                for slot in first..=last {
+                    self.relief_slots[slot] = slot_has_relief(&mesh.vertices, slot);
+                    self.wet_cells[slot] = slot_wet_cells(&mesh.vertices, slot);
                 }
             }
             stats.vertices += span.len();
@@ -349,11 +597,23 @@ impl Ground {
     /// Begin to tell which pieces the passes of a frame see.
     pub fn begin(&mut self) {
         self.room.clear();
+        self.wet_indices.clear();
     }
     /// The pieces that a pass can see, and of those only what `which` says by their place in
     /// the list. They keep their order, the finest first.
     pub fn see(&mut self, pieces: &[Piece], view: View, which: impl Fn(usize) -> bool) -> Seen {
         self.pick(pieces, |i, p| which(i) && view.shows(p, 0.), |p| p.quarters)
+    }
+    /// Coarse water levels in a pane, including pieces behind the eye.
+    pub fn see_chart(&mut self, pieces: &[Piece], view: View) -> Seen {
+        let cells = std::mem::take(&mut self.wet_cells);
+        let seen = self.pick(
+            pieces,
+            |_, p| view.shows(p, 0.) && wet_in_chart(&cells, p),
+            |p| p.quarters,
+        );
+        self.wet_cells = cells;
+        seen
     }
     /// Partition visible pieces into those that write relief depth and those that keep
     /// hardware per-sample triangle depth.
@@ -379,43 +639,68 @@ impl Ground {
         self.relief_slots = relief;
         pair
     }
-    /// Only the visible quarters of pieces that carry water or morph into a wet parent.
-    pub fn see_wet(&mut self, pieces: &[Piece], view: View) -> Seen {
-        let max_slot = pieces
-            .iter()
-            .map(|p| p.slot as usize + 1)
-            .max()
-            .unwrap_or(0);
-        self.wet_slots.clear();
-        self.wet_slots.resize(max_slot, false);
-        for p in pieces {
-            if p.wet != 0 {
-                self.wet_slots[p.slot as usize] = true;
+    /// Only the visible pieces with wet cells (or morphing into a wet parent cell).
+    /// Fully-wet pieces and quarters keep the instanced static-index fast path; partially-wet
+    /// pieces take one instance each and draw only their wet cells.
+    pub fn see_wet(&mut self, pieces: &[Piece], view: View) -> WetSeen {
+        self.wet_full_scratch.clear();
+        self.wet_partial_scratch.clear();
+        for (i, p) in pieces.iter().enumerate() {
+            if !view.shows(p, 0.) {
+                continue;
+            }
+            let rows = effective_wet_cells(&self.wet_cells, p);
+            let (any_q, full_q) = quarter_masks(&rows);
+            if any_q == 0 {
+                continue;
+            }
+            if any_q == full_q {
+                self.wet_full_scratch.push((i, any_q));
+            } else {
+                self.wet_partial_scratch.push((i, rows));
             }
         }
-        let wet_slots = std::mem::take(&mut self.wet_slots);
-        let parent_wet = |p: &Piece| {
-            p.parent
-                .is_some_and(|(slot, _)| wet_slots.get(slot as usize).copied().unwrap_or(false))
-        };
-        let seen = self.pick(
-            pieces,
-            |_, p| ((p.wet & p.quarters) != 0 || parent_wet(p)) && view.shows(p, 0.),
-            |p| {
-                if parent_wet(p) {
-                    p.quarters
-                } else {
-                    p.quarters & p.wet
-                }
-            },
+        let draws = std::array::from_fn(|k| {
+            let first = self.room.len() as u32;
+            self.room.extend(
+                self.wet_full_scratch
+                    .iter()
+                    .copied()
+                    .filter(|&(_, shown)| {
+                        if k == 0 {
+                            shown == 0b1111
+                        } else {
+                            shown != 0b1111 && (shown >> (k - 1)) & 1 != 0
+                        }
+                    })
+                    .map(|(i, _)| Placed::to(&pieces[i], i)),
+            );
+            first..self.room.len() as u32
+        });
+        let partial_start = self.room.len() as u32;
+        self.room.extend(
+            self.wet_partial_scratch
+                .iter()
+                .map(|&(i, _)| Placed::to(&pieces[i], i)),
         );
-        self.wet_slots = wet_slots;
-        seen
+        WetSeen {
+            full: Seen(draws),
+            partial: partial_start..self.room.len() as u32,
+        }
     }
-    /// Those that throw a shadow into a map of the sun.
-    pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {
+    /// Those that throw a shadow into a map of the sun, with the pieces that
+    /// carry deep prints separated so a fragment can write their true depth.
+    pub fn shade(&mut self, mesh: &Mesh, sun: &Mat4, deep: &[[i128; 2]]) -> [Seen; 2] {
         let view = View::of(sun);
-        self.pick(pieces, |_, p| view.shows(p, bent(p)), |p| p.quarters)
+        let seen = |p: &Piece| view.shows(p, bent(p));
+        let printed = |p: &Piece| mesh.lies_on(p, deep);
+        let plain = self.pick(&mesh.pieces, |_, p| seen(p) && !printed(p), |p| p.quarters);
+        let cut = if deep.is_empty() {
+            Seen(std::array::from_fn(|_| 0..0))
+        } else {
+            self.pick(&mesh.pieces, |_, p| seen(p) && printed(p), |p| p.quarters)
+        };
+        [plain, cut]
     }
     fn pick(
         &mut self,
@@ -474,7 +759,7 @@ impl Ground {
         out: &mut crate::Visibility,
         pieces: &[Piece],
         eye: [&Seen; 2],
-        shadows: &[Seen],
+        shadows: &[[Seen; 2]],
     ) {
         let mut all = crate::Amount::default();
         for p in pieces {
@@ -504,13 +789,18 @@ impl Ground {
         let mut main = amounts(eye[0]);
         main += amounts(eye[1]);
         record(&mut out.eye, main);
-        for shadow in shadows {
-            record(&mut out.shadow, amounts(shadow));
+        for [plain, cut] in shadows {
+            let mut total = amounts(plain);
+            total += amounts(cut);
+            record(&mut out.shadow, total);
         }
     }
     /// Hand what all passes see to the card.
     pub fn finish(&mut self, gpu: &Gpu) {
         self.placed.write(gpu, bytemuck::cast_slice(&self.room));
+        debug_assert!(self.wet_indices.len().is_multiple_of(2));
+        self.wet_corners
+            .write(gpu, bytemuck::cast_slice(&self.wet_indices));
     }
     pub fn candidates(&self, list: &mut crate::Candidates, pieces: &[Piece], seen: &Seen) {
         for (k, range) in seen.0.iter().enumerate() {
@@ -705,5 +995,152 @@ impl History {
         self.anchor = mesh.anchor;
         self.owner = mesh.owner();
         std::mem::swap(&mut self.previous, &mut self.next);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spill::emit_wet_cells;
+    use super::*;
+
+    fn blank_piece(slot: u32) -> Piece {
+        Piece {
+            slot,
+            level: 0,
+            corner: [0., 0.],
+            step: 1.,
+            parent: None,
+            away: [0., 0.],
+            turns: [1e9, 1.],
+            sides: 0,
+            quarters: 0b1111,
+            wet: 0,
+            rim: [[0, QUADS as u32]; 2],
+            reach: [0., 1.],
+        }
+    }
+
+    #[test]
+    fn wet_cell_mask_skips_dry_and_bank_and_keeps_touching_cells() {
+        const SIDE: usize = QUADS + 1;
+        let mut verts = vec![Vertex::default(); POSTS];
+        // Negative water on a dry bank must stay dry.
+        verts[2 * SIDE + 2].water = -0.25;
+        // One wet interior vertex at (5, 3) touches cells (4..=5, 2..=3).
+        verts[3 * SIDE + 5].water = 1e-4;
+        // One wet corner vertex at (16, 16) touches only cell (15, 15).
+        verts[16 * SIDE + 16].water = 0.05;
+
+        let rows = slot_wet_cells(&verts, 0);
+        for (z, &row) in rows.iter().enumerate() {
+            let expected = match z {
+                2 | 3 => (1u16 << 4) | (1u16 << 5),
+                15 => 1u16 << 15,
+                _ => 0,
+            };
+            assert_eq!(row, expected, "row {z}");
+        }
+        assert_eq!(quarter_masks(&rows), (0b1001, 0));
+    }
+
+    #[test]
+    fn mirror_chart_includes_a_dry_child_morphing_into_a_wet_parent() {
+        let mut cells = [[0u16; QUADS]; 2];
+        cells[1][1] = 1 << 2;
+        let mut child = blank_piece(0);
+        child.parent = Some((1, [0, 0]));
+        assert!(wet_in_chart(&cells, &child));
+        child.quarters &= !1;
+        assert!(!wet_in_chart(&cells, &child));
+        child.quarters = 0b1111;
+        child.parent = Some((1, [8, 8]));
+        assert!(!wet_in_chart(&cells, &child));
+    }
+
+    #[test]
+    fn morph_parent_wet_cell_only_wets_matching_sub_quadrant() {
+        // Slot 0 = dry child, Slot 1 = parent with one wet cell at (2, 1) (inside [0..8, 0..8]).
+        let mut wet_cells = vec![[0u16; QUADS]; 2];
+        wet_cells[1][1] = 1u16 << 2;
+
+        // Child covering parent's [0..8, 0..8] must inherit the exact 2x2 child block (4..=5, 2..=3).
+        let mut near_child = blank_piece(0);
+        near_child.parent = Some((1, [0, 0]));
+        let near = effective_wet_cells(&wet_cells, &near_child);
+        for (z, &row) in near.iter().enumerate() {
+            let expected = if z == 2 || z == 3 {
+                (1u16 << 4) | (1u16 << 5)
+            } else {
+                0
+            };
+            assert_eq!(row, expected, "near child row {z}");
+        }
+
+        // Sibling child covering parent's [8..16, 8..16] must stay completely dry.
+        let mut far_child = blank_piece(0);
+        far_child.parent = Some((1, [8, 8]));
+        assert_eq!(effective_wet_cells(&wet_cells, &far_child), [0u16; QUADS]);
+
+        // Rim and hidden quarters trim cells outside the visible region.
+        let mut trimmed = near_child;
+        trimmed.rim = [[5, 16], [0, 3]];
+        assert_eq!(effective_wet_cells(&wet_cells, &trimmed)[2], 1u16 << 5);
+        assert_eq!(effective_wet_cells(&wet_cells, &trimmed)[3], 0);
+        let mut hidden_q0 = near_child;
+        hidden_q0.quarters = 0b1110;
+        assert_eq!(effective_wet_cells(&wet_cells, &hidden_q0), [0u16; QUADS]);
+    }
+
+    #[test]
+    fn quarter_masks_and_emit_wet_cells_match_static_triangles() {
+        const SIDE: usize = QUADS + 1;
+        // Quarter 0 fully wet, quarter 1 single cell at (9, 2), quarters 2 & 3 dry.
+        let mut rows = [0u16; QUADS];
+        for row in &mut rows[..HALF] {
+            *row = 0x00FF;
+        }
+        rows[2] |= 1u16 << 9;
+        assert_eq!(quarter_masks(&rows), (0b0011, 0b0001));
+
+        let mut single = [0u16; QUADS];
+        single[2] = 1u16 << 9;
+        let mut out = Vec::new();
+        let range = emit_wet_cells(&single, &mut out);
+        assert_eq!(range, 0..6);
+        let at = |x: usize, z: usize| (z * SIDE + x) as u16;
+        assert_eq!(
+            out,
+            vec![
+                at(9, 2),
+                at(9, 3),
+                at(10, 3),
+                at(9, 2),
+                at(10, 3),
+                at(10, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn degenerate_rim_and_empty_wet_seen_produce_no_cells() {
+        let wet_cells = vec![[0xFFFFu16; QUADS]];
+        let mut p = blank_piece(0);
+        p.rim = [[8, 8], [0, 16]];
+        assert_eq!(effective_wet_cells(&wet_cells, &p), [0u16; QUADS]);
+        p.rim = [[10, 6], [0, 16]];
+        assert_eq!(effective_wet_cells(&wet_cells, &p), [0u16; QUADS]);
+        p.rim = [[0, 16], [12, 12]];
+        assert_eq!(effective_wet_cells(&wet_cells, &p), [0u16; QUADS]);
+
+        let empty = WetSeen {
+            full: Seen(std::array::from_fn(|_| 0..0)),
+            partial: 0..0,
+        };
+        assert!(empty.is_empty());
+        let partial_only = WetSeen {
+            full: Seen(std::array::from_fn(|_| 0..0)),
+            partial: 0..1,
+        };
+        assert!(!partial_only.is_empty());
     }
 }

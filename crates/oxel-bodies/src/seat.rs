@@ -47,12 +47,12 @@ pub(crate) struct Base {
     pub feet: Vec<Rect>,
 }
 
-/// All of them, in its own axes about its centre of mass.
-pub(crate) fn bases(solid: &Solid, com: Vec3) -> Vec<Base> {
+/// All of them, in its own axes about its solver frame.
+pub(crate) fn bases(solid: &Solid, frame: Vec3) -> Vec<Base> {
     let mut all: Vec<Base> = Vec::new();
     for part in solid.parts.iter().filter(|p| p.touches) {
         for side in sides(&part.shape) {
-            let side = side.moved(part.turn, sub(part.at, com));
+            let side = side.moved(part.turn, sub(part.at, frame));
             let same = |b: &&mut Base| {
                 dot(b.feet[0].out, side.out) > 0.9999
                     && dot(sub(side.middle, b.feet[0].middle), side.out).abs() < 1e-3
@@ -418,6 +418,14 @@ impl Held {
     pub fn covers(&self, own: Vec3, ground: Vec3) -> bool {
         let within = |v: f64, k: usize| v > self.low[k] && v < self.high[k];
         within(own[0], 0) && within(own[2], 1) && self.rise(ground) < self.wall
+    }
+    /// Whether the seat covers every possible contact between a body in `low..=high`
+    /// and a heightfield triangle with vertices `tri`.
+    pub fn covers_triangle(&self, low: Vec3, high: Vec3, tri: [Vec3; 3]) -> bool {
+        let inside = [0, 1]
+            .iter()
+            .all(|&k| low[2 * k] > self.low[k] && high[2 * k] < self.high[k]);
+        inside && tri.into_iter().all(|v| self.rise(v) < self.wall)
     }
     fn rise(&self, at: Vec3) -> f64 {
         dot(sub(at, self.at), self.up)

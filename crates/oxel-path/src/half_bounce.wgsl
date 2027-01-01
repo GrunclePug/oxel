@@ -31,7 +31,7 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
     let limit = select(sky_limit, vec3f(65000.), view.sources.count != 0u);
     let velocity = textureLoad(motion, pixel, 0).xy * prev.sampling.zw;
     let at_full = vec2f(pixel) + 0.5 + prev.sampling.xy - velocity;
-    let replay = prev.frame >= 4u && prev.valid != 0u && g.z > 0.
+    let replay = prev.frame >= 4u && reuse_light() && g.z > 0.
         && all(hp == probe(hp, prev.frame))
         && dot(velocity, velocity) < 1e-4 && all(abs(prev.sampling.xy) < vec2f(1e-4));
     let sample_frame = select(prev.frame, prev.frame - 1u, replay);
@@ -58,7 +58,7 @@ fn rep_pixel(hp: vec2i, full_size: vec2i) -> vec2i {
     var count = 1.;
     var changed = false;
     let code = radiance_code(luminance(observation), sky_limit);
-    if prev.valid != 0u && g.z > 0. && all(at_full >= vec2f(0.)) && all(at_full < vec2f(full_size)) {
+    if reuse_light() && g.z > 0. && all(at_full >= vec2f(0.)) && all(at_full < vec2f(full_size)) {
         let facing = max(0.2, abs(dot(n, normalize(view.eye - p))));
         let fs = vec2i(full_size);
         let hi = vec2i(hsize);

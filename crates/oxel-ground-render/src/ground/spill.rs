@@ -2,10 +2,12 @@
 //! discharge in horizontal cells. Between the lip and the pool a height
 //! field has room for one very steep triangle, and none for air under it.
 //! Draw that part of the flow along its free trajectory.
-use super::{Changes, Ground, HALF, Mesh, Placed, QUADS, QUARTER, Seen, Vertex};
+use super::{
+    Changes, Ground, HALF, Mesh, Placed, QUADS, QUARTER, Vertex, WetSeen, full_quarter_rows,
+};
 use oxel_ground::{CELL, POSTS};
 use std::ops::Range;
-use wgpu::RenderPass;
+use wgpu::{IndexFormat, RenderPass};
 
 const SIDE: usize = QUADS + 1;
 /// High bit of Placed.ids.z. Ordinary pieces use only the low 12 bits.
@@ -45,12 +47,19 @@ fn cell_stride(step: f32) -> usize {
     ((CELL as f32 / step).round() as usize).clamp(1, HALF)
 }
 
-/// The airborne stream replaces the triangles that would otherwise
-/// stretch the wet height field down the wall behind it.
+/// Prepared water draws for the frame: fully-wet instanced batches on static `corners`,
+/// per-cell draws for partially-wet or lip-cut pieces on `wet_corners`, and airborne jets.
 #[derive(Default)]
 pub(crate) struct Falls {
+    full: Vec<(Range<u32>, Range<u32>)>,
+    partial: Vec<(u32, Range<u32>)>,
     jets: Range<u32>,
-    skipped: Vec<(u32, u32)>, // instance and first index of the square
+}
+
+impl Falls {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.full.is_empty() && self.partial.is_empty() && self.jets.is_empty()
+    }
 }
 
 fn lips(vertices: &[Vertex], step: f32) -> Vec<Lip> {
@@ -115,110 +124,157 @@ fn lips(vertices: &[Vertex], step: f32) -> Vec<Lip> {
     lips
 }
 
-impl Ground {
-    /// Append to the same batch as the visible pieces. Only a changed
-    /// piece that can carry a drop needs its vertices read again.
-    pub(crate) fn spills(&mut self, mesh: &Mesh, seen: &Seen, gravity: f32) -> Falls {
-        let mut skipped = Vec::new();
-        let start = self.room.len() as u32;
-        for (quarter, draws) in seen.0.iter().enumerate() {
-            for i in draws.clone() {
-                let land = self.room[i as usize];
-                let p = &mesh.pieces[land.goes()];
-                if p.reach[1] - p.reach[0] < 3.2 * p.step.max(CELL as f32) {
-                    continue;
-                }
-                let vertices = mesh.posts(p.slot);
-                let edges = self.spills.slots[p.slot as usize]
-                    .get_or_insert_with(|| lips(vertices, p.step));
-                for lip in edges
-                    .iter()
-                    .filter(|d| quarter == 0 || d.quarter == quarter)
-                {
-                    let [x, z, a, b] = lip.way;
-                    let speed = |k: u32| {
-                        let [u, v] = vertices[k as usize].flow;
-                        u * x + v * z
-                    };
-                    // Until the throw clears the cliff the water still
-                    // follows the inclined face that is already there.
-                    let [u, v] = lip.ends.map(speed);
-                    let reach = 2. * (a * u * u).min(b * v * v);
-                    if reach <= gravity * p.step.max(CELL as f32).powi(2) {
-                        continue;
-                    }
-                    let [x, z] = lip.square;
-                    let stride = cell_stride(p.step);
-                    let [[left, right], [top, bottom]] = p.rim;
-                    if (x as u32) < left
-                        || (z as u32) < top
-                        || (x + stride) as u32 > right
-                        || (z + stride) as u32 > bottom
-                    {
-                        continue;
-                    }
-                    for row in z..z + stride {
-                        for col in x..x + stride {
-                            let offset = (row % HALF) * HALF + col % HALF;
-                            let index = (lip.quarter - 1) as u32 * QUARTER + 6 * offset as u32;
-                            skipped.push((i, index));
-                        }
-                    }
-                    if lip.ends[0] == lip.ends[1] {
-                        continue;
-                    }
-                    self.room.push(Placed {
-                        place: land.place,
-                        away: lip.way,
-                        ids: [p.slot, lip.ends[0], STREAM | lip.ends[1], land.ids[3]],
-                    });
-                }
-            }
-        }
-        skipped.sort_unstable();
-        skipped.dedup();
-        Falls {
-            jets: start..self.room.len() as u32,
-            skipped,
+/// Emit two triangles (matching `Ground::new`'s diagonal and winding) for each set bit in `rows`.
+pub(super) fn emit_wet_cells(rows: &[u16; QUADS], out: &mut Vec<u16>) -> Range<u32> {
+    let start = out.len() as u32;
+    for (z, &row) in rows.iter().enumerate() {
+        let mut bits = row;
+        while bits != 0 {
+            let x = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let at = |i: usize, j: usize| ((z + j) * SIDE + x + i) as u16;
+            out.extend([at(0, 0), at(0, 1), at(1, 1), at(0, 0), at(1, 1), at(1, 0)]);
         }
     }
+    start..out.len() as u32
+}
 
-    /// Keep the usual instanced draws everywhere except the few pieces
-    /// with a stream. Their index ranges stop and resume around its lip.
-    pub(crate) fn draw_wet(&self, p: &mut RenderPass<'_>, seen: &Seen, falls: &Falls) {
-        if falls.skipped.is_empty() {
-            self.draw(p, seen);
-            return;
+impl Ground {
+    /// Collect active spill lips for `land` within `qmask`, push airborne jets into `self.room`,
+    /// and clear skipped lip cells from `rows`. Returns whether any lip cell was cleared.
+    fn cut_lips(
+        &mut self,
+        mesh: &Mesh,
+        land: Placed,
+        qmask: u32,
+        gravity: f32,
+        rows: &mut [u16; QUADS],
+    ) -> bool {
+        let p = &mesh.pieces[land.goes()];
+        if p.reach[1] - p.reach[0] < 3.2 * p.step.max(CELL as f32) {
+            return false;
         }
-        self.bind_terrain(p);
-        let mut skip = falls.skipped.iter().copied().peekable();
-        for (k, pieces) in seen.0.iter().enumerate() {
+        let vertices = mesh.posts(p.slot);
+        let edges =
+            self.spills.slots[p.slot as usize].get_or_insert_with(|| lips(vertices, p.step));
+        let mut cut = false;
+        for lip in edges.iter().filter(|d| (qmask >> (d.quarter - 1)) & 1 != 0) {
+            let [x, z, a, b] = lip.way;
+            let speed = |k: u32| {
+                let [u, v] = vertices[k as usize].flow;
+                u * x + v * z
+            };
+            // Until the throw clears the cliff the water still
+            // follows the inclined face that is already there.
+            let [u, v] = lip.ends.map(speed);
+            let reach = 2. * (a * u * u).min(b * v * v);
+            if reach <= gravity * p.step.max(CELL as f32).powi(2) {
+                continue;
+            }
+            let [x, z] = lip.square;
+            let stride = cell_stride(p.step);
+            let [[left, right], [top, bottom]] = p.rim;
+            if (x as u32) < left
+                || (z as u32) < top
+                || (x + stride) as u32 > right
+                || (z + stride) as u32 > bottom
+            {
+                continue;
+            }
+            for row in rows[z..z + stride].iter_mut() {
+                let mask = (((1u32 << stride) - 1) << x) as u16;
+                *row &= !mask;
+            }
+            cut = true;
+            if lip.ends[0] == lip.ends[1] {
+                continue;
+            }
+            self.room.push(Placed {
+                place: land.place,
+                away: lip.way,
+                ids: [p.slot, lip.ends[0], STREAM | lip.ends[1], land.ids[3]],
+            });
+        }
+        cut
+    }
+
+    /// Append jets and pack exact wet-cell triangles for partially-wet or lip-cut pieces.
+    /// Only a changed piece that can carry a drop needs its vertices read again.
+    pub(crate) fn spills(&mut self, mesh: &Mesh, seen: &WetSeen, gravity: f32) -> Falls {
+        let mut full = Vec::new();
+        let mut partial = Vec::new();
+        let jet_start = self.room.len() as u32;
+
+        for (k, draws) in seen.full.0.iter().enumerate() {
+            if draws.is_empty() {
+                continue;
+            }
             let all = if k == 0 {
                 0..4 * QUARTER
             } else {
                 (k as u32 - 1) * QUARTER..k as u32 * QUARTER
             };
-            let mut next = pieces.start;
-            while let Some(&(piece, _)) = skip.peek().filter(|(i, _)| *i < pieces.end) {
-                if next < piece {
-                    p.draw_indexed(all.clone(), 0, next..piece);
-                }
-                let mut first = all.start;
-                while let Some((_, corner)) = skip.next_if(|(i, _)| *i == piece) {
-                    if first < corner {
-                        p.draw_indexed(first..corner, 0, piece..piece + 1);
+            let qmask = if k == 0 { 0b1111 } else { 1u32 << (k - 1) };
+            let mut run_start = draws.start;
+            for piece in draws.clone() {
+                let land = self.room[piece as usize];
+                let mut rows = full_quarter_rows(qmask);
+                if self.cut_lips(mesh, land, qmask, gravity, &mut rows) {
+                    if run_start < piece {
+                        full.push((all.clone(), run_start..piece));
                     }
-                    first = corner + 6;
+                    let range = emit_wet_cells(&rows, &mut self.wet_indices);
+                    if !range.is_empty() {
+                        partial.push((piece, range));
+                    }
+                    run_start = piece + 1;
                 }
-                if first < all.end {
-                    p.draw_indexed(first..all.end, 0, piece..piece + 1);
-                }
-                next = piece + 1;
             }
-            if next < pieces.end {
-                p.draw_indexed(all, 0, next..pieces.end);
+            if run_start < draws.end {
+                full.push((all, run_start..draws.end));
             }
         }
-        p.draw(0..SLICES * 4 * 6, falls.jets.clone());
+
+        for (offset, piece) in seen.partial.clone().enumerate() {
+            let land = self.room[piece as usize];
+            let p = &mesh.pieces[land.goes()];
+            let mut rows = self.wet_partial_scratch[offset].1;
+            self.cut_lips(mesh, land, p.quarters, gravity, &mut rows);
+            let range = emit_wet_cells(&rows, &mut self.wet_indices);
+            if !range.is_empty() {
+                partial.push((piece, range));
+            }
+        }
+
+        Falls {
+            full,
+            partial,
+            jets: jet_start..self.room.len() as u32,
+        }
+    }
+
+    /// Draw fully-wet batches with static `corners`, partially-wet and lip-cut pieces with
+    /// exact wet-cell triangles in `wet_corners`, and airborne waterfall jets.
+    pub(crate) fn draw_wet(&self, p: &mut RenderPass<'_>, falls: &Falls) {
+        if falls.full.is_empty() && falls.partial.is_empty() && falls.jets.is_empty() {
+            return;
+        }
+        p.set_bind_group(3, &self.group, &[]);
+        p.set_vertex_buffer(0, self.placed.buffer.slice(..));
+        if !falls.full.is_empty() {
+            p.set_index_buffer(self.corners.slice(..), IndexFormat::Uint16);
+            for (indices, pieces) in &falls.full {
+                p.draw_indexed(indices.clone(), 0, pieces.clone());
+            }
+        }
+        if !falls.partial.is_empty() {
+            p.set_index_buffer(self.wet_corners.buffer.slice(..), IndexFormat::Uint16);
+            for (piece, indices) in &falls.partial {
+                p.draw_indexed(indices.clone(), 0, *piece..*piece + 1);
+            }
+        }
+        if !falls.jets.is_empty() {
+            p.draw(0..SLICES * 4 * 6, falls.jets.clone());
+        }
     }
 }

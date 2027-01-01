@@ -154,6 +154,12 @@ params! {
         pub inertia: f64 = 5., "wheel inertia" [0.05..=1000., "kg m²", 0.05];
         /// The most that the brake of a wheel holds.
         pub brake: f64 = 3000., "brake" [0.0..=5e4, "N m", 50.];
+        /// What the bearings, the seals, the pads and the gears that turn with a wheel take with
+        /// the brake released. The loss of its tyre was measured together with it, so this shows
+        /// only on a wheel that carries next to nothing. Not saved: rows are read by position, and
+        /// those of older worlds have nothing here. See `state::decode`.
+        #[serde(skip)]
+        pub drags: f64 = 8., "turns against" [0.0..=200., "N m", 0.1];
         /// How much of the water that the wheel throws an arch over it carries along.
         pub arch: f64 = 1., "wheel arch" [0.0..=1., unit::PERCENT, 0.05];
     }
@@ -505,6 +511,13 @@ params! {
     }
 }
 params! {
+    /// Delay of a foot brake. Only vehicles with that pedal offer it.
+    pub(crate) struct BrakePedal {
+        /// Until the brakes take hold all the way, and let go.
+        pub bites: f64 = 0.15, "brake delay" [0.0..=2., "s", 0.05];
+    }
+}
+params! {
     /// What helps the driver.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
     pub struct Aids {
@@ -561,7 +574,7 @@ params! {
         /// Times idle speed below which an engine without gas stops creeping.
         pub idle_release: f64 = 1.5, "release at idle" [1.0..=3., "×", 0.05];
         /// Until the brakes take hold all the way, and let go.
-        pub bites: f64 = 0.15, "brake delay" [0.0..=2., "s", 0.05];
+        pub bites: f64 = BrakePedal::default().bites;
         /// Up to this speed it takes a gear against the way that it rolls. Above it the pedal
         /// for the other direction brakes.
         pub turns_back: f64 = 1.5, "takes reverse below" [0.0..=20., unit::KMH, 1. / 3.6];
@@ -576,23 +589,12 @@ params! {
     /// Who sits on two wheels and keeps them upright. All they have for that is the
     /// handlebar, and near a stand their feet.
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    #[serde(from = "Kept", into = "Kept")]
     pub struct Rider {
         /// The farthest lean that they ask for.
         pub leans: f64 = 0.80, "lean" [0.05..=1.2, unit::DEGREE, unit::DEGREE.one];
         /// How much of the grip under them they dare to use for a lean.
         pub trusts: f64 = 0.85, "trust in the grip" [0.05..=1.5, unit::PERCENT, 0.05];
-        /// How fast they bring a lean about.
-        pub quick: f64 = 4.5, "quickness" [0.5..=12., "rad/s", 0.1];
-        /// How well they damp it. With little of it they sway.
-        pub calm: f64 = 0.9, "calm" [0.1..=3., unit::PERCENT, 0.05];
-        /// They ease the throttle until the front wheel comes up no further than this.
-        pub lifts: f64 = 0.25, "wheelie" [0.01..=1.5, unit::DEGREE, unit::DEGREE.one];
-        /// And as the rear wheel spins: from the first of these shares of the speed on, until
-        /// none is left at the second. A wheel that spins holds nothing sideways.
-        pub spins: [f64; 2] = [0.15, 0.6];
-        /// How much of the throttle they close on ground that keeps the wheels in the air, over
-        /// the share of the time that these are there.
-        pub minds: f64 = 1., "eases on rough ground" [0.0..=3., "", 0.1];
         /// With this much swing at most they turn their trunk against a machine that tips over,
         /// also in a jump. Back on the ground they have to straighten up again.
         pub throws: f64 = 15., "swing of the body" [0.0..=60., "N m s", 1.];
@@ -609,10 +611,6 @@ params! {
         pub weighs: f64 = 75., "weight" [1.0..=200., "kg", 1.];
         /// How hard they push it along then, as far as their boots hold, and lift it.
         pub paddles: f64 = 300., "push of the feet" [0.0..=600., "N", 10.];
-        /// Where they plant their boots ahead of their normal stance to lift the bars.
-        pub stride: f64 = 0.25, "step forward" [0.0..=0.4, unit::CENTIMETRE, 0.01];
-        /// How far past the direction of travel they steer to shear loose ground.
-        pub shear_angle: f64 = 0.12, "steering slip on soil" [0.0..=0.4, unit::DEGREE, unit::DEGREE.one];
         /// Share of the usual lean they risk while the ground gives way.
         pub trail: f64 = 0.55, "lean on loose ground" [0.1..=1., unit::PERCENT, 0.05];
         /// The rider walks the machine up to this speed.
@@ -626,63 +624,23 @@ params! {
         /// Below this speed they use their feet more and the bars less to balance.
         pub crawls: f64 = 2., "balances by steering above" [0.2..=5., "m/s", 0.05];
         /// Lean towards the foot which supports a stopped bike.
-        pub leans_on: f64 = 0.025, "resting lean" [0.0..=0.15, unit::DEGREE, 0.005];
+        pub leans_on: f64 = 0.055, "resting lean" [0.0..=0.15, unit::DEGREE, 0.005];
         /// How hard the leg pushes back compared with the weight that tips the machine.
         pub holds: f64 = 3., "leg stiffness" [1.0..=8., "", 0.05];
         /// Lean beyond the bend at which a foot comes out.
         pub tips: f64 = 0.06, "foot out from" [0.005..=0.5, unit::DEGREE, 0.005];
-        /// Share of rear grip allowed for the throttle.
-        pub pulls: f64 = 0.85, "grip for drive" [0.05..=1., unit::PERCENT, 0.05];
-        /// Maximum multiple of the expected pull they try before the rear breaks loose.
-        pub boldest: f64 = 4., "launch effort" [1.0..=8., "", 0.05];
-        /// Share of grip they try to use even on a steep slope.
-        pub tries: f64 = 0.5, "minimum launch effort" [0.0..=1., unit::PERCENT, 0.05];
-        /// Time over which they remember a wheel leaving the ground.
-        pub rough: f64 = 1., "memory of bumps" [0.05..=5., "s", 0.05];
-        /// How much time airborne reduces their trust in the next bend.
-        pub caution: f64 = 0.8, "caution on bumps" [0.0..=1., unit::PERCENT, 0.05];
-        /// Speed at which they stop trying to launch.
-        pub goes: f64 = 4., "launch up to" [0.2..=10., "m/s", 0.05];
         /// How hard the rider can turn the machine against their upper body.
         pub trunk: f64 = 250., "body torque" [0.0..=500., "N m", 5.];
-        /// Time to bring the upper body back above the machine.
-        pub rights: f64 = 0.8, "straightening time" [0.05..=3., "s", 0.05];
-        /// Share of the load kept on the front wheel in a bend.
-        pub steers: f64 = 0.7, "front load" [0.0..=1., unit::PERCENT, 0.05];
-        /// Lean at which they need all of that load.
-        pub cares: f64 = 0.25, "full front load at" [0.01..=1., unit::DEGREE, 0.05];
         /// Share of spare grip they count on to stop a lean.
         pub stops: f64 = 0.25, "balance reserve" [0.01..=1., unit::PERCENT, 0.05];
-        /// How much a radian of rear slide counts beside a spinning wheel.
-        pub swings: f64 = 1.5, "sensitivity to a slide" [0.0..=5., "", 0.05];
         /// Share of the available grip they ask of the front tyre at most.
         pub most: f64 = 0.95, "steering grip" [0.05..=1., unit::PERCENT, 0.05];
-        /// Below this speed they judge spin by the excess tread speed alone.
-        pub rolls: f64 = 3., "wheelspin reference speed" [0.1..=10., "m/s", 0.05];
         /// Share of brakes dragging when the machine lies on its side.
         pub drags: f64 = 0.03, "fallen brake drag" [0.0..=1., unit::PERCENT, 0.01];
-        /// How far ahead the rider anticipates a rising front wheel.
-        pub anticipation: f64 = 0.2, "wheelie reaction" [0.0..=1., "s", 0.01];
-        /// How much of the spare pull to try before closing the throttle.
-        pub reserve: f64 = 0.9, "target pull" [0.1..=1., unit::PERCENT, 0.01];
-        /// Minimum opening before accounting for a spinning or lifted wheel.
-        pub opening: f64 = 0.05, "minimum opening" [0.0..=1., unit::PERCENT, 0.01];
-        /// How quickly the rider opens.
-        pub opens: f64 = 3., "opens" [0.1..=30., "1/s", 0.1];
-        /// How quickly the rider closes.
-        pub closes: f64 = 12., "closes" [0.1..=30., "1/s", 0.1];
-        /// How quickly the rider tries harder.
-        pub tries_harder: f64 = 1.5, "tries harder" [0.1..=30., "1/s", 0.1];
-        /// How quickly the rider lets go.
-        pub lets_go: f64 = 6., "lets go" [0.1..=30., "1/s", 0.1];
         /// How quickly the rider stands up.
         pub stands_up: f64 = 1.5, "stands up" [0.1..=30., "1/s", 0.1];
         /// How quickly the rider sits down.
         pub sits_down: f64 = 3., "sits down" [0.1..=30., "1/s", 0.1];
-        /// Engine speed relative to the coupled speed at which the rider eases off.
-        pub flares: f64 = 1.2, "eases at" [1.0..=3., "", 0.05];
-        /// Additional speed ratio at which the throttle closes completely.
-        pub flare_span: f64 = 0.4, "flare range" [0.05..=2., "", 0.05];
         /// Length of the contact on the ground.
         pub sole: f64 = oxel_systems::person::boot::SOLE[0], "sole length" [0.1..=0.4, "m", 0.01];
         /// Width of the contact on the ground.
@@ -691,6 +649,24 @@ params! {
         pub falls: f64 = 1.1, "falls from" [0.3..=1.5, unit::DEGREE, unit::DEGREE.one];
         /// How fast they push it back with their feet.
         pub backs: f64 = 1., "walks back at" [0.1..=5., unit::KMH, 0.5 / 3.6];
+        /// What their hands, trunk and feet do, and when.
+        pub ways: crate::ways::Ways = crate::ways::Ways::default(), "how they ride";
+    }
+}
+
+/// A machine in a save does not bring its rider along, so that they can change between two
+/// versions. These places held them once.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept([[f64; 29]; 2]);
+impl From<Rider> for Kept {
+    fn from(_: Rider) -> Self {
+        Self([[0.; 29]; 2])
+    }
+}
+impl From<Kept> for Rider {
+    fn from(_: Kept) -> Self {
+        let fresh = crate::fleet::motorcycle();
+        fresh.rider.expect("somebody rides the motorcycle")
     }
 }
 
@@ -794,40 +770,19 @@ impl Build {
             return Err("somebody balances on two wheels");
         };
         let sizes = [
-            r.leans,
-            r.trusts,
-            r.quick,
-            r.lifts,
-            r.stands,
-            r.dabs,
-            r.foot[0],
-            r.leg,
-            r.weighs,
-            r.pace,
-            r.effort,
-            r.backs,
-            r.calm,
-            r.crawls,
-            r.tips,
-            r.rough,
-            r.goes,
-            r.rights,
-            r.cares,
-            r.rolls,
-            r.flare_span,
+            r.leans, r.trusts, r.stands, r.dabs, r.foot[0], r.leg, r.weighs, r.pace, r.effort,
+            r.backs, r.crawls, r.tips,
         ];
         let sizes = sizes.iter().all(|&v| v > 0.)
             // The sole is sampled on a grid when fitting a saved rider.
             && (0.01..=0.5).contains(&r.sole)
             && (0.01..=0.5).contains(&r.boot)
-            && r.minds >= 0.
             && r.throws >= 0.
-            && r.boldest >= 1.
             && r.trunk >= 0.
             && r.holds >= 0.
             && r.most >= 0.
             && r.stops >= 0.;
-        if front.at[2] <= rear.at[2] || !rises(r.spins) || !sizes {
+        if front.at[2] <= rear.at[2] || !sizes {
             return Err("a rider has the first wheel in front and a foot on the left");
         }
         Ok(())

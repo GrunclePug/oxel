@@ -17,7 +17,9 @@ use rapier3d_f64::{parry::transformation::try_convex_hull, prelude as engine};
 use serde::{Deserialize, Serialize};
 use std::io;
 
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
+const PREV_VERSION: u16 = 3;
+const RAPI_VERSION: u16 = 3;
 
 #[derive(Serialize, Deserialize)]
 pub struct Loose {
@@ -25,6 +27,7 @@ pub struct Loose {
     pub asleep: bool,
     solid: Solid,
     coat: (f64, Vec3, [f64; 6]),
+    woke_load: Option<(f64, Vec3, f64)>,
     frail: Option<Box<Frail>>,
     foot: Footing,
     given: Six,
@@ -42,6 +45,55 @@ pub struct Loose {
     // A single member may carry its own solver. For several touching
     // bodies use encode_group so no contact cache is duplicated.
     solver: Option<Vec<u8>>,
+}
+
+#[cfg_attr(test, derive(Serialize))]
+#[derive(Deserialize)]
+struct LooseV3 {
+    body: Body,
+    asleep: bool,
+    solid: Solid,
+    coat: (f64, Vec3, [f64; 6]),
+    frail: Option<Box<Frail>>,
+    foot: Footing,
+    given: Six,
+    fall: Vec3,
+    over: f64,
+    swim: Swim,
+    drags: Six,
+    stands: Six,
+    lain: bool,
+    slept_for: Option<i64>,
+    dig: Option<Dig>,
+    pit: Option<Pit>,
+    plate: Option<Plate>,
+    solver: Option<Vec<u8>>,
+}
+
+impl From<LooseV3> for Loose {
+    fn from(old: LooseV3) -> Self {
+        Self {
+            body: old.body,
+            asleep: old.asleep,
+            solid: old.solid,
+            coat: old.coat,
+            woke_load: None,
+            frail: old.frail,
+            foot: old.foot,
+            given: old.given,
+            fall: old.fall,
+            over: old.over,
+            swim: old.swim,
+            drags: old.drags,
+            stands: old.stands,
+            lain: old.lain,
+            slept_for: old.slept_for,
+            dig: old.dig,
+            pit: old.pit,
+            plate: old.plate,
+            solver: old.solver,
+        }
+    }
 }
 
 fn positive(x: f64) -> bool {
@@ -102,6 +154,13 @@ impl Loose {
         {
             return Err(invalid("invalid loose body"));
         }
+        if let Some((woke_mass, woke_com, woke_inertia)) = self.woke_load
+            && (!positive(woke_mass)
+                || !woke_com.iter().all(|v| v.is_finite())
+                || !positive(woke_inertia))
+        {
+            return Err(invalid("invalid loose body"));
+        }
         Ok(())
     }
 
@@ -111,7 +170,10 @@ impl Loose {
     }
 
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        let row: Self = state::decode(*b"FREE", VERSION, bytes)?;
+        let row: Self = match state::decode(*b"FREE", VERSION, bytes) {
+            Ok(row) => row,
+            Err(_) => state::decode::<LooseV3>(*b"FREE", PREV_VERSION, bytes)?.into(),
+        };
         row.check()?;
         Ok(row)
     }
@@ -127,7 +189,7 @@ impl Loose {
         let g = world.graph_mut();
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
         g.edit(&bodies.ports.pieces)
-            .set(slot, e.solid.pieces_about(e.com));
+            .set(slot, e.solid.pieces_about(e.com()));
         g.edit(&bodies.yard).resume(slot, e, &body, asleep);
         if !asleep {
             world.hold(body.at);
@@ -142,9 +204,8 @@ impl Loose {
         if let Some(coat) = crate::inertia::Weight::from_load(e.coat.0, e.coat.1, e.coat.2) {
             let bare = e.solid.bare_weight();
             e.weight = crate::inertia::Weight::sum(&[bare, coat]).engine();
-            e.com = e.weight.local_com.to_array();
-            e.bases = crate::seat::bases(&e.solid, e.com);
         }
+        e.woke_load = self.woke_load.unwrap_or_else(|| e.load());
         if !positive(e.weight.mass()) {
             return Err(invalid("invalid body mass"));
         }
@@ -177,7 +238,8 @@ impl Loose {
         e.pit = self.pit;
         e.plate = self.plate;
         if e.dig.is_some() {
-            e.cuts.get_or_init(|| Arc::new(Cuts::new(&e.solid, e.com)));
+            e.cuts
+                .get_or_init(|| Arc::new(Cuts::new(&e.solid, e.frame)));
         }
         Ok((e, self.body, self.asleep))
     }
@@ -196,9 +258,12 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         foot,
         given,
         led,
+        // Always led too.
+        fixed: _,
         fall,
         over,
         swim,
+        tops: _,
         drags,
         stands,
         dig,
@@ -209,8 +274,9 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         lain,
         slept,
         coat,
+        woke_load,
         // Derived from the solid and coat.
-        com: _,
+        frame: _,
         weight: _,
         round: _,
         drag: _,
@@ -239,6 +305,7 @@ fn capture(bodies: &Bodies, world: &Domain, slot: Slot) -> io::Result<Loose> {
         solver: None,
         solid: solid.clone(),
         coat: *coat,
+        woke_load: Some(*woke_load),
         frail: frail.as_ref().map(|f| {
             Box::new(Frail {
                 rod: f.rod.clone(),
@@ -308,7 +375,7 @@ fn solver(id: u32, yard: &Yard, external: &[Slot]) -> io::Result<Vec<u8>> {
         .collect();
     state::encode(
         *b"RAPI",
-        VERSION,
+        RAPI_VERSION,
         &(home.origin, handles, physics, &home.floor),
     )
 }
@@ -367,7 +434,14 @@ pub fn encode_group_with_movers(
 }
 
 pub fn restore_group(bodies: &Bodies, world: &mut Domain, bytes: &[u8]) -> io::Result<Vec<Slot>> {
-    let (solver, rows): (Vec<u8>, Vec<Loose>) = state::decode(*b"NEAR", VERSION, bytes)?;
+    let (solver, rows): (Vec<u8>, Vec<Loose>) = match state::decode(*b"NEAR", VERSION, bytes) {
+        Ok(group) => group,
+        Err(_) => {
+            let (solver, old): (Vec<u8>, Vec<LooseV3>) =
+                state::decode(*b"NEAR", PREV_VERSION, bytes)?;
+            (solver, old.into_iter().map(Loose::from).collect())
+        }
+    };
     install(bodies, world, &solver, rows)
 }
 
@@ -382,7 +456,7 @@ fn install(
         Vec<engine::RigidBodyHandle>,
         engine::PhysicsWorld,
         Floor,
-    ) = state::decode(*b"RAPI", VERSION, solver)?;
+    ) = state::decode(*b"RAPI", RAPI_VERSION, solver)?;
     if !floor.fits(&physics)
         || handles.len() != rows.len()
         || handles.len() != physics.bodies.len()
@@ -412,6 +486,18 @@ fn install(
             return Err(invalid("missing contact or body"));
         }
         e.handle = handle;
+        // Older snapshots moved the entire solver frame to the coated centre.
+        let local = home.world.bodies[handle].local_center_of_mass();
+        if !local.is_finite() {
+            return Err(invalid("invalid body centre"));
+        }
+        if local != e.solver_weight().local_com {
+            e.frame = (e.weight.local_com - local).to_array();
+            e.bases = crate::seat::bases(&e.solid, e.frame);
+            if e.dig.is_some() {
+                e.cuts = Arc::new(Cuts::new(&e.solid, e.frame)).into();
+            }
+        }
         entries.push((e, body, asleep));
     }
     // Validate every member before publishing any of them to the graph.
@@ -420,7 +506,8 @@ fn install(
     for (e, body, asleep) in entries {
         let g = world.graph_mut();
         let slot = g.edit(&bodies.ports.bodies).enter(vec![body]);
-        g.edit(&bodies.ports.pieces).set(slot, e.solid.pieces());
+        g.edit(&bodies.ports.pieces)
+            .set(slot, e.solid.pieces_about(e.com()));
         let label = u128::from(slot.index());
         let old = home.world.bodies[e.handle].user_data as u32;
         let groups = crate::guest::body_groups(
@@ -577,6 +664,211 @@ mod tests {
                 assert_eq!(a.state(&run, *i), b.state(&new, j));
                 assert_eq!(a.rests(&run, *i), b.rests(&new, j));
             }
+        }
+        Ok(())
+    }
+
+    fn coat_round_trip(with_solver: bool, group: bool) {
+        let ground = |_: [f64; 2]| oxel_ground::Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Default::default()
+        };
+        let dt = oxel_systems::TICK;
+        let mut continuous = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+        let bodies = Bodies::join(&mut continuous);
+        let box_ = Solid::new(Shape::cuboid([0.5; 3]), 100.);
+        let slot = if with_solver {
+            bodies.add(&mut continuous, box_, Pose::at(Location::new(0., 0.6, 0.)))
+        } else {
+            bodies.lay(
+                &mut continuous,
+                box_,
+                Pose::at(Location::new(0., 0.5, 0.)),
+                false,
+            )
+        };
+        for _ in 0..240 {
+            continuous.step_empty(dt, Location::ZERO);
+            if bodies.rests(&continuous, slot) {
+                break;
+            }
+        }
+        assert!(bodies.rests(&continuous, slot));
+        let weigh = |bodies: &Bodies, world: &mut Domain, slot, kg: f64| {
+            bodies.weigh(
+                world,
+                slot,
+                kg,
+                [0.; 3],
+                [kg / 12., kg / 12., kg / 12., 0., 0., 0.],
+            );
+        };
+        weigh(&bodies, &mut continuous, slot, 0.06);
+        assert!(
+            bodies.rests(&continuous, slot),
+            "first 60 g coat update must stay subthreshold"
+        );
+        let mut restarted = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+        let other = Bodies::join(&mut restarted);
+        let restored = if group {
+            let saved = encode_group(&bodies, &continuous, slot).unwrap();
+            restore_group(&other, &mut restarted, &saved).unwrap()[0]
+        } else {
+            let saved = encode(&bodies, &continuous, slot).unwrap();
+            let decoded = Loose::decode(&saved).unwrap();
+            assert!(decoded.asleep);
+            decoded.restore(&other, &mut restarted).unwrap()
+        };
+        let original_pose = bodies.pose(&continuous, slot).unwrap().at;
+        let restored_pose = other.pose(&restarted, restored).unwrap().at;
+        assert!(
+            restored_pose
+                .relative_to(original_pose)
+                .into_iter()
+                .all(|v| v.abs() < 1e-9)
+        );
+        continuous.step_empty(dt, Location::ZERO);
+        assert!(bodies.rests(&continuous, slot));
+        restarted.step_empty(dt, Location::ZERO);
+        assert!(other.rests(&restarted, restored));
+        weigh(&bodies, &mut continuous, slot, 0.12);
+        weigh(&other, &mut restarted, restored, 0.12);
+        let original_asleep = bodies.rests(&continuous, slot);
+        let restored_asleep = other.rests(&restarted, restored);
+        assert!(
+            !original_asleep,
+            "combined 120 g coat must cross the wake threshold"
+        );
+        assert_eq!(
+            restored_asleep, original_asleep,
+            "snapshot changed next coat wake (with_solver={with_solver}, group={group})"
+        );
+    }
+
+    #[test]
+    fn contact_coat_round_trip() {
+        coat_round_trip(true, false);
+    }
+
+    #[test]
+    fn laid_coat_round_trip() {
+        coat_round_trip(false, false);
+    }
+
+    #[test]
+    fn group_coat_round_trip() {
+        coat_round_trip(true, true);
+    }
+
+    #[test]
+    fn previous_v3_snapshots_decode_and_invalid_woke_load_is_rejected() -> io::Result<()> {
+        let ground = |_: [f64; 2]| oxel_ground::Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Default::default()
+        };
+        let dt = oxel_systems::TICK;
+        let mut world = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+        let bodies = Bodies::join(&mut world);
+        let box_ = Solid::new(Shape::cuboid([0.5; 3]), 100.);
+        let slot = bodies.add(&mut world, box_, Pose::at(Location::new(0., 0.6, 0.)));
+        for _ in 0..240 {
+            world.step_empty(dt, Location::ZERO);
+            if bodies.rests(&world, slot) {
+                break;
+            }
+        }
+        assert!(bodies.rests(&world, slot));
+        let v4_free = encode(&bodies, &world, slot)?;
+        let decoded = Loose::decode(&v4_free)?;
+        let to_v3 = |row: &Loose| LooseV3 {
+            body: row.body,
+            asleep: row.asleep,
+            solid: row.solid.clone(),
+            coat: row.coat,
+            frail: row.frail.as_ref().map(|f| {
+                Box::new(Frail {
+                    rod: f.rod.clone(),
+                    felt: f.felt,
+                    root: None,
+                    buried: f.buried,
+                })
+            }),
+            foot: row.foot.clone(),
+            given: row.given,
+            fall: row.fall,
+            over: row.over,
+            swim: row.swim.clone(),
+            drags: row.drags,
+            stands: row.stands,
+            lain: row.lain,
+            slept_for: row.slept_for,
+            dig: row.dig.clone(),
+            pit: row.pit,
+            plate: row.plate,
+            solver: row.solver.clone(),
+        };
+
+        // 1. Previous v3 FREE payload (including embedded RAPI solver) must still decode and restore.
+        let v3_free = state::encode(*b"FREE", PREV_VERSION, &to_v3(&decoded))?;
+        let mut fresh_free = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+        let other_free = Bodies::join(&mut fresh_free);
+        let free_row = Loose::decode(&v3_free)?;
+        assert!(free_row.woke_load.is_none());
+        let restored_free = free_row.restore(&other_free, &mut fresh_free)?;
+        assert!(other_free.rests(&fresh_free, restored_free));
+        assert_eq!(
+            other_free.pose(&fresh_free, restored_free).unwrap().at,
+            bodies.pose(&world, slot).unwrap().at
+        );
+
+        // 2. Previous v3 NEAR grouped payload must still decode and restore.
+        let v4_group = encode_group(&bodies, &world, slot)?;
+        let (solver_bytes, v4_rows): (Vec<u8>, Vec<Loose>) =
+            state::decode(*b"NEAR", VERSION, &v4_group)?;
+        let v3_rows: Vec<LooseV3> = v4_rows.iter().map(to_v3).collect();
+        let v3_group = state::encode(*b"NEAR", PREV_VERSION, &(&solver_bytes, &v3_rows))?;
+        let mut fresh_group = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+        let other_group = Bodies::join(&mut fresh_group);
+        let restored_group = restore_group(&other_group, &mut fresh_group, &v3_group)?;
+        assert_eq!(restored_group.len(), 1);
+        assert!(other_group.rests(&fresh_group, restored_group[0]));
+        assert_eq!(
+            other_group
+                .pose(&fresh_group, restored_group[0])
+                .unwrap()
+                .at,
+            bodies.pose(&world, slot).unwrap().at
+        );
+
+        // 3. Invalid woke_load values must be rejected on both FREE and NEAR decodes.
+        let bad_loads = [
+            (0., [0.; 3], 1.),
+            (-10., [0.; 3], 1.),
+            (100., [f64::NAN, 0., 0.], 1.),
+            (100., [0.; 3], 0.),
+            (100., [0.; 3], f64::INFINITY),
+        ];
+        for bad in bad_loads {
+            let mut bad_free = Loose::decode(&v4_free)?;
+            bad_free.woke_load = Some(bad);
+            let bad_free_bytes = state::encode(*b"FREE", VERSION, &bad_free)?;
+            assert!(
+                Loose::decode(&bad_free_bytes).is_err(),
+                "FREE decode must reject invalid woke_load {bad:?}"
+            );
+
+            let (solver_bytes, mut rows): (Vec<u8>, Vec<Loose>) =
+                state::decode(*b"NEAR", VERSION, &v4_group)?;
+            rows[0].woke_load = Some(bad);
+            let bad_group_bytes = state::encode(*b"NEAR", VERSION, &(solver_bytes, rows))?;
+            let mut fresh_bad = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+            let other_bad = Bodies::join(&mut fresh_bad);
+            assert!(
+                restore_group(&other_bad, &mut fresh_bad, &bad_group_bytes).is_err(),
+                "NEAR restore must reject invalid woke_load {bad:?}"
+            );
         }
         Ok(())
     }

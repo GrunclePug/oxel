@@ -14,6 +14,15 @@ use oxel_walker::skeleton::Pose;
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
+/// A wheel's contact planes and measured turn about its axle. Unwrapped
+/// radians distinguish a fast forward turn from a slow backward one.
+#[derive(Clone, Copy, Debug)]
+pub struct Tread {
+    pub part: usize,
+    pub press: WheelPress,
+    pub spin: f64,
+}
+
 /// How somebody sits in it.
 #[derive(Clone, Copy)]
 pub enum Sits {
@@ -87,8 +96,8 @@ struct Link {
     dial: Option<Dial>,
     /// The axis of a steering wheel.
     helm: Option<DVec3>,
-    /// The axis of a side stand, and how far it swings out.
-    stand: Option<(DVec3, f64)>,
+    /// This link follows the physical side stand.
+    stand: bool,
     /// By its place among the shapes. The second one is that of a lamp that is lit.
     shape: Option<[usize; 2]>,
 }
@@ -108,7 +117,7 @@ pub struct Rig {
 /// What the driver does that shows on the vehicle.
 #[derive(Clone, Copy, Default)]
 pub struct Shows {
-    /// Somebody is in it. The lamps are on and a side stand is folded up.
+    /// Somebody is in it. The lamps are on.
     pub manned: bool,
 }
 
@@ -213,7 +222,7 @@ impl Rig {
                     }
                 }),
                 helm: has("helm").map(three),
-                stand: has("stand").map(|s| (three(&s[0]), number(&s[1]))),
+                stand: has("stand").is_some(),
                 shape: None,
             };
             if let (Some(c), Some((end, _))) = (has("coil"), aims) {
@@ -241,6 +250,9 @@ impl Rig {
             } else if let Some(had) = meshes.iter().find(|m| Some(m.0) == node.mesh) {
                 link.shape = Some(had.1);
             } else if !shape.indices.is_empty() {
+                let plate = build.stand_plate().filter(|_| link.stand);
+                let with = plate.map(|p| plated(shape, p));
+                let shape = with.as_ref().unwrap_or(shape);
                 let copy = |glow: f32| Shape {
                     corners: shape
                         .corners
@@ -326,8 +338,8 @@ impl Rig {
         if let Some(axis) = link.helm {
             turn *= DQuat::from_axis_angle(axis.normalize(), self.rack * steering(v));
         }
-        if let Some((axis, out)) = link.stand.filter(|_| !shows.manned) {
-            turn *= DQuat::from_axis_angle(axis.normalize(), out);
+        if link.stand {
+            turn *= DQuat::from_array(v.stand_turn());
         }
         (joint, turn, way)
     }
@@ -404,6 +416,10 @@ impl Rig {
         &'a self,
         v: &'a Vehicle,
     ) -> impl Iterator<Item = (usize, WheelPress)> + 'a {
+        self.treads(v).map(|t| (t.part, t.press))
+    }
+    /// Supports and wheel rotation, in the same order as [`Self::parts`].
+    pub fn treads<'a>(&'a self, v: &'a Vehicle) -> impl Iterator<Item = Tread> + 'a {
         self.rolling().map(|(part, i)| {
             let w = &v.wheels[i];
             let rim = w.mount.tyre.rim;
@@ -423,7 +439,11 @@ impl Rig {
                     [0.; 4]
                 }
             });
-            (part, WheelPress::new(pair))
+            Tread {
+                part,
+                press: WheelPress::new(pair),
+                spin: w.spin,
+            }
         })
     }
     /// Walk every drawn part in order and fold its coat load into body or wheel axes.
@@ -469,7 +489,7 @@ impl Rig {
     /// Whoever drives it.
     pub fn driver(&self, v: &Vehicle, at: Location, sits: Sits) -> Pose {
         let body = DQuat::from_array(v.orientation);
-        seat::fit(at, body, &self.seat(v, sits), v.stance.as_deref())
+        seat::fit(at, body, &self.seat(v, sits), Some(v))
     }
     fn seat(&self, v: &Vehicle, sits: Sits) -> seat::Seat {
         let steer = steering(v);
@@ -482,45 +502,7 @@ impl Rig {
             [find(left, else_at), find(&right, [2. * middle - x, y, z])]
         };
         match sits {
-            Sits::Astride => {
-                let [lean, _] = v.lean();
-                let held = |p: DVec3| self.now(v, Shows { manned: true }, On::Steers(0), p).0;
-                let turn = DQuat::from_axis_angle(vec(v.wheels[0].mount.kingpin), steer);
-                let mut feet = pair("peg_left", [0.24, -0.49, -0.09], 0.);
-                let out = v.feet();
-                for (i, goal) in v.feels.soles.into_iter().enumerate() {
-                    if let Some(sole) = goal {
-                        feet[i] = feet[i].lerp(vec(sole), out[i]);
-                    }
-                }
-                let shift = v.stance.as_deref().map_or(0., |s| s.shift);
-                let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
-                let speed = v.speed();
-                // The hands follow the real bar, even for the brief press
-                // away from the bend. The eyes and shoulders lead into it.
-                let lead = v.feels.aims;
-                let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
-                seat::Seat {
-                    hips: find("seat", oxel_vehicle::fleet::MOTORCYCLE_SEAT) + DVec3::X * shift,
-                    // They duck from the wind, keep their head up in a bend, and follow
-                    // bars that they turn far, or one of them would be out of reach.
-                    // When sliding a hip off the saddle at a stop, counter-lean the
-                    // shoulders back over the bars so both hands stay on the grips.
-                    leans: [
-                        0.22 + 0.012 * speed.min(40.)
-                            + 0.55 * steer.abs()
-                            + (1. - size).max(0.) * 1.6,
-                        0.16 * free * lead - 0.15 * lean - 0.2 * steer - shift / (0.30 * size),
-                    ],
-                    hands: pair("grip_left", [0.4, 0.27, 0.3], 0.).map(held),
-                    palms: [turn * -DVec3::Y; 2],
-                    feet,
-                    toes: [0.; 2],
-                    gaze: DQuat::from_rotation_z(0.6 * lean)
-                        * DQuat::from_rotation_y(0.4 * lead + 0.3 * lean)
-                        * DVec3::Z,
-                }
-            }
+            Sits::Astride => oxel_walker::motorcycle::astride(v),
             Sits::Inside => {
                 let hub = find("steering_wheel", [0.35, 0.35, 0.45]);
                 let axis = self.links.iter().find_map(|l| l.helm);
@@ -622,6 +604,34 @@ fn wire_piece(thick: f64, long: f64, colour: [f32; 3], [rough, metal]: [f32; 2])
         }
     }
     shape
+}
+
+/// The side stand with the wide plate that somebody bolted under it.
+fn plated(stand: &Shape, (at, lies, half): ([f64; 3], [f64; 4], [f64; 3])) -> Shape {
+    const STEEL: ([f32; 3], f32, f32) = ([0.32, 0.32, 0.31], 0.45, 0.9);
+    let mut plate = Shape::default();
+    plate.block(DVec3::ZERO, vec(half), STEEL.0, STEEL.1);
+    let turn = DQuat::from_array(lies);
+    for c in &mut plate.corners {
+        c.position = (vec(at) + turn * DVec3::from(c.position.map(f64::from)))
+            .as_vec3()
+            .to_array();
+        c.normal = (turn * DVec3::from(c.normal.map(f64::from)))
+            .as_vec3()
+            .to_array();
+        c.metal = STEEL.2;
+    }
+    let first = stand.corners.len() as u32;
+    Shape {
+        corners: [&stand.corners[..], &plate.corners].concat(),
+        indices: stand
+            .indices
+            .iter()
+            .copied()
+            .chain(plate.indices.iter().map(|i| first + i))
+            .collect(),
+        ..*stand
+    }
 }
 
 /// A vehicle without a model, from its numbers alone: its shell and its wheels.
@@ -862,6 +872,11 @@ mod tests {
         }
         impl Road for Slope {}
         let kind = &crate::MOTORCYCLE;
+        // The quickest step catches a fall, half a metre from the peg at the most. It starts and
+        // ends gently, so its peak is one and a half times the mean.
+        let build = kind.build();
+        let quick = build.rider.expect("a rider").ways.feet.reaches[1];
+        let most = 1.5 * 0.5 / quick;
         for hz in [30, 60, 144] {
             let dt = 1. / f64::from(hz);
             for grade in [-0.12, 0., 0.12] {
@@ -876,7 +891,10 @@ mod tests {
                     let pose = kind.rig().driver(v, Location::ZERO, kind.sits);
                     [Joint::ToesL, Joint::ToesR].map(|joint| vec(pose.joints[joint as usize].at))
                 };
-                let mut previous = toes(&v);
+                let pegs = toes(&v);
+                let mut previous = pegs;
+                let turn = |v: &Vehicle| DQuat::from_array(v.orientation);
+                let mut turned = turn(&v);
                 for i in 0..4 * hz {
                     v.step(
                         dt,
@@ -888,17 +906,86 @@ mod tests {
                         &mut road,
                     );
                     let now = toes(&v);
-                    for (a, b) in previous.into_iter().zip(now) {
+                    for ((a, b), peg) in previous.into_iter().zip(now).zip(pegs) {
                         let speed = (a - b).length() / dt;
+                        let way = peg.distance(b);
                         assert!(
-                            speed < 3.,
+                            way < 0.5,
+                            "{hz} Hz, grade {grade}, frame {i}: {way} m from the peg"
+                        );
+                        // A boot over the ground also moves as the machine turns above it.
+                        let turns = turned.angle_between(turn(&v)) * b.length() / dt;
+                        assert!(
+                            speed < most + turns,
                             "{hz} Hz, grade {grade}, frame {i}: boot jumped at {speed} m/s"
                         );
                     }
                     previous = now;
+                    turned = turn(&v);
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_host_and_the_drawn_motorcycle_share_seat_bars_and_pegs() {
+        let kind = &crate::MOTORCYCLE;
+        let rig = kind.rig();
+        let mut v = Vehicle::new(kind.build());
+        let walking = oxel_walker::Person::new(oxel_ground::Location::ZERO, 0.);
+        assert!((v.mass() - 204. - walking.mass()).abs() < 1e-6);
+        for steer in [-0.65, -0.2, 0., 0.2, 0.65] {
+            v.wheels[0].steer = steer;
+            for (n, (name, at)) in ["seat", "grip_left", "grip_right", "peg_left", "peg_right"]
+                .into_iter()
+                .zip(v.saddle())
+                .enumerate()
+            {
+                let marker = rig.find(name).expect("motorcycle attachment").joint;
+                let expected = if (1..=2).contains(&n) {
+                    rig.now(&v, Shows { manned: true }, On::Steers(0), marker).0
+                } else {
+                    marker
+                };
+                let error = expected.distance(vec(at));
+                assert!(
+                    error < 0.0001,
+                    "{name} at steer {steer} misses by {error} m"
+                );
+            }
+        }
+    }
+
+    /// What bears on the ground is what one sees there.
+    #[test]
+    fn the_plate_under_the_stand_is_drawn_where_it_bears() {
+        let kind = &crate::MOTORCYCLE;
+        let rig = kind.rig();
+        let mut v = Vehicle::new(kind.build());
+        v.rest_on_stand();
+        let i = rig.links.iter().position(|l| l.stand).expect("a stand");
+        let shape = rig.links[i].shape.expect("a drawn stand")[0];
+        let (turn, body) = (
+            DQuat::from_array(v.stand_turn()),
+            DQuat::from_array(v.orientation),
+        );
+        let world = |c: &SolidVertex| {
+            let at = DVec3::from(c.position.map(f64::from));
+            vec(v.position) + body * (rig.links[i].joint + turn * at)
+        };
+        let shoe = v.stand_shoe().expect("the stand is down");
+        let low: Vec<DVec3> = rig.shapes[shape]
+            .corners
+            .iter()
+            .map(world)
+            .filter(|p| p.y < shoe[1] + 0.002)
+            .collect();
+        let wide = |k: usize| {
+            let along = low.iter().map(|p| p[k]);
+            along.clone().fold(f64::MIN, f64::max) - along.fold(f64::MAX, f64::min)
+        };
+        assert!((wide(0) - 0.08).abs() < 0.01, "{} m wide", wide(0));
+        assert!((wide(2) - 0.1).abs() < 0.01, "{} m long", wide(2));
     }
 
     #[test]
@@ -915,7 +1002,8 @@ mod tests {
         let mut missed = Vec::new();
         let kind = &crate::MOTORCYCLE;
         for height in [1.50, 1.60, 1.76, 1.92, 2.05] {
-            for steer in [0., -0.3, 0.3] {
+            // Turned far enough that they change to the foot of that side.
+            for steer in [0., -0.35, 0.35] {
                 let mut v = Vehicle::new(kind.build()).put(0., 0., 0., &Level);
                 v.stance.as_mut().unwrap().person.height = height;
                 for _ in 0..180 {
@@ -929,15 +1017,22 @@ mod tests {
                         &mut Level,
                     );
                 }
-                let side = usize::from(steer < 0.);
+                // With straight bars they pick either.
+                let side = usize::from(v.feels.soles[0].is_none());
+                if steer != 0. {
+                    assert_eq!(side, usize::from(steer < 0.), "{height} m, bars {steer}");
+                }
                 let target = vec(v.feels.soles[side].expect("foot on the road"));
                 let seat = kind.rig().seat(&v, kind.sits);
-                let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, v.stance.as_deref());
+                let pose = seat::fit(Location::ZERO, DQuat::IDENTITY, &seat, Some(&v));
                 let toe = pose.joints[Joint::ToesL as usize + side];
                 let sole = vec(toe.at) - DQuat::from_array(toe.turn) * DVec3::Y * 0.045;
                 let hands = seat.gaps_in(&pose);
                 let gap = sole.distance(target);
-                if gap > 0.015 || hands.iter().any(|&h| h > 0.015) {
+                // Somebody of 1.5 m leans 21° to stand with the bars turned, and holds the far grip
+                // by its end.
+                let reach = if height < 1.6 { 0.025 } else { 0.015 };
+                if gap > 0.015 || hands.iter().any(|&h| h > reach) {
                     missed.push((height, steer, gap, hands));
                 }
             }

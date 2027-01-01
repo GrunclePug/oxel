@@ -14,6 +14,18 @@ Pass options with `make lab ARGS='--map lake --site slip'`. Run tests with `carg
 
 Configurations that players saved keep loading: a parameter that changes its path is noted in `src/moved.rs`, and `data/saved` has files from earlier versions, which a test loads. `SAVE=<date> cargo test -p oxel-lab saved` adds one.
 
+### DLSS Ray Reconstruction
+
+On a supported NVIDIA RTX card, the optional `dlss` build can reconstruct ray-traced lighting and bring the image back to the window size. The HUD and menus stay at window resolution. For a local Vulkan build, install Clang, the Vulkan SDK and the [NVIDIA DLSS SDK 310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1) with its binary files. Set `VULKAN_SDK` and `DLSS_SDK` to their absolute roots. Leave `DLSS_SDK` set when starting the game so it can find both release libraries. When such a build starts on a supported card, NVIDIA's library looks online for newer versions of itself.
+
+```sh
+cargo run --profile play --locked -p oxel-lab --features dlss -- --map lake --site slip --rays
+```
+
+Open **Conditions and look** and enable **Ray traced light**. On a supported card, **DLSS RR** offers **Quality**, **Balanced**, **Performance** and **Off**. The window starts with Balanced unless you already chose an upscale mode. Off keeps ray-traced light with the game's own denoiser. The lower-right view label shows **DLSS RR** when the last frame used it.
+
+Headless replays keep their original defaults. Use `--rays` and set `"picture/upscale": "DLSS RR balanced"` in a script's `set` object. The other choices are `"DLSS RR quality"`, `"DLSS RR performance"` and `"off"`. The log reports the actual input and output sizes. Check for a **DLSS Ray Reconstruction** pass in `--timings` to verify that the runtime was active. A missing runtime or unsupported card falls back to the portable upscaler for an explicit DLSS request.
+
 ## Worlds, sites, and crafts
 
 Select a world with `--map`, a starting site with `--site` (alias `--scenario`), and a starting craft with `--craft`:

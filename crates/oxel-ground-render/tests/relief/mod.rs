@@ -1,4 +1,7 @@
 //! What fits between the vertices of the ground.
+mod bands;
+mod scans;
+
 use super::*;
 
 fn gravel() -> Stage {
@@ -444,5 +447,455 @@ fn hollow_below_coarse_mesh_does_not_self_shadow_with_rays() {
     assert!(
         shaded_med < open_med * 0.5,
         "walls failed to shadow gravel hollows: shaded {shaded_med:.5} vs open {open_med:.5}"
+    );
+}
+
+/// Recover the floor of the same pressed patch from cameras on all sides.
+#[test]
+fn a_sloped_print_has_the_same_depth_from_every_side() {
+    use oxel_ground::{Contact, Ground, Underside};
+
+    let mut stage = Stage::new();
+    let rise = glam::DVec2::new(0.6, 0.23);
+    stage.world = Domain::new_empty(move |[x, z]: [f64; 2]| Column {
+        height: rise.dot(glam::DVec2::new(x, z)),
+        soil: [0., 0., 0.4, 0.],
+        moisture: 0.2,
+        ..Default::default()
+    });
+    let middle = Location::ZERO;
+    let [length, width] = [0.8, 0.6];
+    let block = Underside::block(length, width);
+    stage
+        .world
+        .step_with(1. / 60., middle, |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = middle.relative_to(origin);
+            let normal = glam::DVec3::new(-rise.x, 1., -rise.y).normalize();
+            ground.apply_shape(
+                Contact {
+                    wheel: Some(4),
+                    point: [x, ground.height(x, z) - 0.13, z],
+                    normal: normal.to_array(),
+                    forward: glam::DVec3::new(0., rise.y, 1.).normalize().to_array(),
+                    impulse: (-100. * dt * normal).to_array(),
+                    normal_load: 100.,
+                    pressure: 100. / (length * width),
+                    length,
+                    width,
+                    dt,
+                    ..Default::default()
+                },
+                &block,
+            );
+        });
+    stage.world.step_empty(1. / 60., middle);
+    let expected = |world: &Domain, at| world.sample(at).height + world.imprints().relief(at);
+    let floor = expected(&stage.world, middle);
+    assert!(floor < -0.10, "a {floor} m print");
+
+    let target = middle.translated([0., floor, 0.]);
+    let settings = Settings {
+        targets: true,
+        picture: Picture {
+            ground: oxel_ground_render::picture::Relief {
+                rough: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let warm = Orbit { target, ..close() };
+    draw_settings(&mut stage, &warm, SIZE, settings, &mut ());
+    draw_settings(&mut stage, &warm, SIZE, settings, &mut ());
+    for range in [1.9, 4.5, 9.0] {
+        for turn in 0..8 {
+            let camera = Orbit {
+                target,
+                pitch: 1.03,
+                yaw: f64::from(turn) * PI / 4.,
+                range,
+                ..close()
+            };
+            let (_, lens) = draw_settings(&mut stage, &camera, SIZE, settings, &mut ());
+            let depth = read_depth(&stage.gpu, stage.renderer.targets().unwrap().depth);
+            let [x, y] = SIZE.map(|v| v / 2);
+            let point = unproject_px(lens.inverse, x, y, depth[(y * SIZE[0] + x) as usize], SIZE);
+            let at = lens.anchor.translated(point.to_array());
+            let expected = expected(&stage.world, at);
+            let error = (at.local[1] - expected).abs();
+            let px = error / f64::from(lens.pixel_at(range as f32)) * 1440. / f64::from(SIZE[1]);
+            eprintln!("turn {turn}, {range} m: {error:.6} m, {px:.3} px at 1440p");
+            assert!(px <= 1., "turn {turn}, {range} m: depth error {px:.3} px");
+        }
+    }
+}
+
+/// Look through a print that starts on the flat shoulder and ends in a slope.
+#[test]
+fn a_print_stays_on_its_floor_across_a_crease() {
+    use oxel_ground::{CELL, Contact, Ground, Underside};
+
+    let mut stage = Stage::new();
+    if let Ok(meter) = oxel_ground_render::Meter::start(&stage.gpu) {
+        stage.renderer.meter = meter;
+    }
+    let edge = CELL * 0.5;
+    stage.world = Domain::new_empty(move |[x, _]: [f64; 2]| Column {
+        height: -0.5 * (x - edge).max(0.),
+        soil: [0., 0., 0.4, 0.],
+        ..Default::default()
+    });
+    let middle = Location::new(edge, 0., 0.);
+    let [length, width] = [0.9, 0.9];
+    let block = Underside::block(length, width);
+    stage
+        .world
+        .step_with(1. / 60., middle, |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = middle.relative_to(origin);
+            ground.apply_shape(
+                Contact {
+                    wheel: Some(1),
+                    point: [x, ground.height(x, z) - 0.14, z],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -100. * dt, 0.],
+                    normal_load: 100.,
+                    pressure: 100. / (length * width),
+                    length,
+                    width,
+                    dt,
+                    ..Default::default()
+                },
+                &block,
+            );
+        });
+    stage.world.step_empty(1. / 60., middle);
+    let settings = Settings {
+        targets: true,
+        picture: Picture {
+            ground: oxel_ground_render::picture::Relief {
+                rough: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let camera = Orbit {
+        target: middle.translated([0.058, -0.138, 0.]),
+        yaw: PI / 2.,
+        range: 2.4,
+        pitch: 0.55,
+        ..close()
+    };
+    draw_settings(&mut stage, &camera, SIZE, settings, &mut ());
+    let mut worst = 0.0_f64;
+    let mut crossed = false;
+    let mut surface_ms = Vec::new();
+    for target_x in [-0.058, 0.058] {
+        for yaw in [PI / 2., -PI / 2., PI / 3., -PI / 3.] {
+            let look = Orbit {
+                yaw,
+                target: middle.translated([target_x, -0.138, 0.]),
+                ..camera
+            };
+            let (_, lens) = draw_settings(&mut stage, &look, SIZE, settings, &mut ());
+            if let Ok(spans) = stage.renderer.meter.read(&stage.gpu)
+                && let Some((_, ms)) = spans.iter().find(|(label, _)| *label == "Solid surfaces")
+            {
+                surface_ms.push(*ms);
+            }
+            let depth = read_depth(&stage.gpu, stage.renderer.targets().unwrap().depth);
+            let [eye_x, eye_y, _] = look.eye().relative_to(middle);
+            for offset in [-4, 0, 4] {
+                let [x, y] = [(SIZE[0] / 2).wrapping_add_signed(offset), SIZE[1] / 2];
+                let point =
+                    unproject_px(lens.inverse, x, y, depth[(y * SIZE[0] + x) as usize], SIZE);
+                let at = lens.anchor.translated(point.to_array());
+                let [hit_x, hit_y, _] = at.relative_to(middle);
+                if eye_y > 0. && hit_y < 0. && hit_x > 0. {
+                    // This ray meets the original flat bed before the edge
+                    // and the displaced floor after it.
+                    let at_level = eye_x + (hit_x - eye_x) * eye_y / (eye_y - hit_y);
+                    crossed |= at_level < -0.005;
+                }
+                let print = stage.world.imprints().relief(at);
+                assert!(print < -0.02, "missed the print at {at:?} ({print:.4} m)");
+                let expected = stage.world.sample(at).height + print;
+                let error = (at.local[1] - expected).abs();
+                let pixels = error / f64::from(lens.pixel_at(2.4)) * 1440. / f64::from(SIZE[1]);
+                worst = worst.max(pixels);
+                eprintln!(
+                    "target {target_x}, yaw {yaw:.3}, pixel {offset}: vertical error {error:.4} m ({pixels:.2} px)"
+                );
+            }
+        }
+    }
+    surface_ms.sort_by(f64::total_cmp);
+    if let Some(ms) = surface_ms.get(surface_ms.len() / 2) {
+        eprintln!(
+            "solid surfaces GPU median {ms:.4} ms over {} views",
+            surface_ms.len()
+        );
+    }
+    assert!(crossed, "the rays must cross the crease below the base bed");
+    assert!(worst <= 1., "crease depth error {worst:.2} px");
+}
+/// A new floor has no match in the preceding picture. On an unchanged frame
+/// after it, reprojection has a bed again.
+#[test]
+fn changing_a_print_drops_only_its_motion_history() {
+    use oxel_ground::{Contact, Ground, Underside};
+    use oxel_ground_render::motion_known;
+
+    let mut stage = gravel();
+    let camera = Orbit {
+        pitch: 1.25,
+        range: 7.5,
+        ..close()
+    };
+    let settings = Settings {
+        targets: true,
+        picture: Picture {
+            ground: oxel_ground_render::picture::Relief {
+                rough: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let pixels = |stage: &mut Stage| {
+        draw_settings(stage, &camera, SIZE, settings, &mut ());
+        let motion = read_motion(&stage.gpu, stage.renderer.targets().unwrap().motion);
+        [SIZE[0] / 2, 5].map(|x| motion[(SIZE[0] * (SIZE[1] / 2) + x) as usize])
+    };
+    pixels(&mut stage);
+    assert!(pixels(&mut stage).into_iter().all(motion_known));
+
+    let block = Underside::block(0.6, 0.6);
+    let middle = Location::ZERO;
+    stage
+        .world
+        .step_with(1. / 60., middle, |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = middle.relative_to(origin);
+            ground.apply_shape(
+                Contact {
+                    wheel: Some(1),
+                    point: [x, ground.height(x, z) - 0.11, z],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -100. * dt, 0.],
+                    normal_load: 100.,
+                    pressure: 100. / 0.36,
+                    length: 0.6,
+                    width: 0.6,
+                    dt,
+                    ..Default::default()
+                },
+                &block,
+            );
+        });
+    assert!(stage.world.imprints().relief(middle) < -0.04);
+    let [press, away] = pixels(&mut stage);
+    assert!(
+        !motion_known(press),
+        "the former bed was guessed at a newly printed pixel: {press:?}"
+    );
+    assert!(
+        motion_known(away),
+        "a distant pixel lost its motion: {away:?}"
+    );
+    assert!(pixels(&mut stage).into_iter().all(motion_known));
+}
+
+fn old_floor_fixture() -> Stage {
+    use oxel_ground::{Contact, Ground, Underside};
+    let mut stage = gravel();
+    let at = Location::ZERO;
+    let side = 1.1;
+    let block = Underside::block(side, side);
+    stage
+        .world
+        .step_with(1. / 60., at, |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = at.relative_to(origin);
+            ground.apply_shape(
+                Contact {
+                    wheel: Some(2),
+                    point: [x, ground.height(x, z) - 0.145, z],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -100. * dt, 0.],
+                    normal_load: 100.,
+                    pressure: 100. / (side * side),
+                    length: side,
+                    width: side,
+                    dt,
+                    ..Default::default()
+                },
+                &block,
+            );
+        });
+    stage.world.step_empty(1. / 60., at);
+    assert!(stage.world.imprints().relief(at) < -0.12);
+    if let Ok(meter) = oxel_ground_render::Meter::start(&stage.gpu) {
+        stage.renderer.meter = meter;
+    }
+    stage
+}
+
+fn green_plate(width: f32) -> [SolidVertex; 4] {
+    [[-1., -1.], [-1., 1.], [1., 1.], [1., -1.]].map(|[x, z]| SolidVertex {
+        position: [x * width, 0., z * width],
+        normal: [0., 1., 0.],
+        colour: [0.03, 0.88, 0.04],
+        rough: 1.,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn a_boot_in_a_print_receives_light_through_the_open_top() {
+    let mut stage = old_floor_fixture();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 165.,
+            elevation: 52.,
+        },
+    );
+    let camera = Orbit {
+        pitch: 1.1,
+        range: 1.55,
+        ..close()
+    };
+    let mut solids = Solids::default();
+    let shape = solids.shape(&stage.gpu, &green_plate(0.13), &[0, 1, 2, 0, 2, 3]);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    let look = |stage: &mut Stage, solids: &mut Solids, y: f64| {
+        let at = Location::new(0., y, 0.);
+        solids.show([Part {
+            key: 1,
+            shape,
+            at,
+            turn: [0., 0., 0., 1.],
+        }]);
+        let (shot, lens) = draw_settings(stage, &camera, SIZE, Settings::default(), solids);
+        let point = at.relative_to(lens.anchor);
+        let px = project_px(lens.view_proj_f64, point.into(), SIZE).unwrap();
+        let mut light = 0.;
+        for dx in 0..5 {
+            for dy in 0..5 {
+                let rgb = shot.get_pixel(px.x as u32 + dx - 2, px.y as u32 + dy - 2);
+                light += linear(rgb[1]) - linear(rgb[0]);
+            }
+        }
+        if let Ok(spans) = stage.renderer.meter.read(&stage.gpu) {
+            eprintln!(
+                "solar GPU above or in the print ({y} m): {:?}",
+                spans
+                    .iter()
+                    .filter(|(label, _)| label.starts_with("Solar depth"))
+                    .collect::<Vec<_>>()
+            );
+        }
+        light / 25.
+    };
+    look(&mut stage, &mut solids, 0.025);
+    let open = look(&mut stage, &mut solids, 0.025);
+    let in_print = look(&mut stage, &mut solids, -0.076);
+    eprintln!("direct light from open to the print: {open:.5} to {in_print:.5}");
+    assert!(
+        open > 0.035 && in_print > 0.78 * open,
+        "the original bed shadows the boot: {open:.5} vs {in_print:.5}"
+    );
+}
+
+#[test]
+fn a_mirror_sees_a_boot_below_the_original_terrain() {
+    use glam::{DVec3, Vec3};
+    let mut stage = old_floor_fixture();
+    if skip_rays(&stage) {
+        return;
+    }
+    let mirror = Location::new(0., 0.51, 0.62);
+    let boot = Location::new(0., -0.077, 0.);
+    let camera = Orbit {
+        target: mirror,
+        pitch: 0.38,
+        range: 2.5,
+        ..close()
+    };
+    let to_eye = DVec3::from_array(camera.eye().relative_to(mirror)).normalize();
+    let to_boot = DVec3::from_array(boot.relative_to(mirror)).normalize();
+    let normal = (to_eye + to_boot).normalize().as_vec3();
+    let up = normal.cross(Vec3::X);
+    let panel = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| SolidVertex {
+        position: (0.24 * x * Vec3::X + 0.24 * y * up).to_array(),
+        normal: normal.to_array(),
+        colour: [0.012; 3],
+        coat: 1.,
+        rough: 0.025,
+        ..Default::default()
+    });
+    let two = &[0, 1, 2, 0, 2, 3];
+    let mut solids = Solids::default();
+    let mirror_shape = solids.shape(&stage.gpu, &panel, two);
+    let boot_shape = solids.shape(&stage.gpu, &green_plate(0.15), two);
+    solids.restyle(&stage.renderer.kit(&stage.gpu)).unwrap();
+    let part = |key, shape, at| Part {
+        key,
+        shape,
+        at,
+        turn: [0., 0., 0., 1.],
+    };
+    let frame = |stage: &mut Stage, solids: &mut Solids, with_boot| {
+        let own = part(1, mirror_shape, mirror);
+        let below = if with_boot {
+            boot
+        } else {
+            boot.translated([3., 0., 0.])
+        };
+        solids.show([own, part(2, boot_shape, below)]);
+        let settings = Settings {
+            rays: true,
+            targets: true,
+            picture: Picture {
+                bounce: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut values = Vec::new();
+        let mut gpu_ms = Vec::new();
+        for _ in 0..6 {
+            let (image, _) = draw_settings(stage, &camera, SIZE, settings, solids);
+            let mut gain = 0.;
+            for dx in 0..7 {
+                for dy in 0..7 {
+                    let p = image.get_pixel(SIZE[0] / 2 + dx - 3, SIZE[1] / 2 + dy - 3);
+                    gain += linear(p[1]) - linear(p[0].max(p[2]));
+                }
+            }
+            values.push(gain / 49.);
+            if let Ok(spans) = stage.renderer.meter.read(&stage.gpu)
+                && let Some((_, ms)) = spans.iter().find(|(label, _)| *label == "Glossy mirrors")
+            {
+                gpu_ms.push(*ms);
+            }
+        }
+        gpu_ms.sort_by(f64::total_cmp);
+        if let Some(ms) = gpu_ms.get(gpu_ms.len() / 2) {
+            eprintln!("mirror GPU median {ms:.4} ms, boot in print {with_boot}");
+        }
+        values.pop().unwrap()
+    };
+    let empty = frame(&mut stage, &mut solids, false);
+    let boot = frame(&mut stage, &mut solids, true);
+    eprintln!("mirror green gain from empty to boot: {empty:.5} to {boot:.5}");
+    assert!(
+        boot > empty + 0.018,
+        "the base terrain hid the boot in the mirror: {empty:.5} to {boot:.5}"
     );
 }

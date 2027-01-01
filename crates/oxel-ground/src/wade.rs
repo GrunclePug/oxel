@@ -253,7 +253,11 @@ pub(crate) fn all<T: Send, const N: usize>(
         (answer, pool.leave())
     };
     let met: [_; N] = match staged {
-        Some(rooms) => workers::few_in(rooms, wheel),
+        Some(rooms) if bed.allow_nested_workers() => workers::few_in(rooms, wheel),
+        Some(rooms) => {
+            let mut rooms = rooms.into_iter();
+            std::array::from_fn(|i| wheel(i, rooms.next().unwrap_or_default()))
+        }
         None => std::array::from_fn(|i| wheel(i, Vec::new())),
     };
     // A gauge can read a column without changing it. A later wheel

@@ -1,7 +1,7 @@
 //! One person: what they want, what they are doing and what they can be asked.
 use crate::{
     deck::Deck,
-    effort::{Effort, Way, Wind},
+    effort::{Effort, Exertion, Way, Wind},
     fall::Fall,
     footing::Bed,
     habit::Habit,
@@ -160,6 +160,15 @@ pub struct Person {
     pub manner: Manner,
     /// How they set their feet and keep their balance.
     pub habit: Habit,
+    /// How they walk beside a motorcycle.
+    #[serde(skip)]
+    pub leads: crate::motorcycle::Leads,
+    /// How they get up after a fall.
+    #[serde(skip)]
+    pub gets_up: crate::fall::plan::GetsUp,
+    /// How they get out from under something.
+    #[serde(skip)]
+    pub gets_free: crate::fall::free::GetsFree,
     /// Metabolic power limits and sprint reserve.
     pub effort: Effort,
     /// Buoyancy and hydrodynamic drag properties of the body in water.
@@ -176,6 +185,10 @@ pub struct Person {
     pub hands: [Option<Touch>; 2],
     /// Horizontal hand effort exerted on a tool or bench in world `[x, z]`, N.
     pub brace: [f64; 2],
+    /// To lift something in the next tick: how far the hips are to go down, m, and how far
+    /// the straight back bows, rad. Gone after that tick.
+    #[serde(skip)]
+    pub heave: Option<[f64; 2]>,
     /// Shovel held in the hands, relative to the hips, when using one.
     pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
@@ -188,6 +201,13 @@ pub struct Person {
 
     /// Smoothly filtered horizontal brace force for torso lean and knee bend, N.
     pub(crate) brace_now: [f64; 2],
+    /// How far they are in the posture of [`Self::heave`], 0 to 1, and its bow, with the rate
+    /// of each.
+    #[serde(skip)]
+    pub(crate) heaves: [[f64; 2]; 2],
+    /// For how long they have been off their feet, s.
+    #[serde(skip)]
+    pub(crate) down: f64,
     /// How far each hand is on its way to what it holds, 0 to 1, and where that is or was.
     pub(crate) grasps: [(f64, Touch); 2],
     /// All positions are metres from here. It follows the person.
@@ -218,12 +238,23 @@ pub struct Person {
     pub(crate) held: f64,
     #[serde(skip)]
     pub(crate) prep: crate::step::Preparation,
-    pub(crate) fall: Option<Fall>,
+    #[serde(with = "crate::fall::old")]
+    pub(crate) fall: Option<Box<Fall>>,
+    #[serde(skip)]
+    pub(crate) printed: Vec<crate::fall::Print>,
+    #[serde(skip)]
+    pub(crate) following_fall: bool,
+    #[serde(skip)]
+    pub(crate) muscle_work: f64,
+    #[serde(skip)]
+    pub(crate) last: Option<Box<crate::fall::Stride>>,
     /// Metres by which the weight is out of the reach of the feet.
     pub(crate) sway: [f64; 2],
     /// Acceleration of late, for the lean of the trunk.
     pub(crate) pull: [f64; 2],
     pub(crate) wind_left: Wind,
+    #[serde(skip)]
+    pub(crate) exertion: Exertion,
     /// Speed over the ground that is wanted now, and by how much the steps of late
     /// went beyond it.
     pub(crate) wish: [f64; 2],
@@ -261,6 +292,10 @@ pub struct Person {
     /// Where hands and feet go through the surface in this tick, and how many ticks
     /// there have been, by which the sheets of water that they throw hang together.
     pub(crate) breaks: [Breaks; EDGES],
+    // At most an exit, a submerged stroke and an entry per boot in
+    // one swing. These are reports, never part of the next step.
+    #[serde(skip)]
+    pub(crate) boot_water: [Option<BootWater>; 6],
     /// Where the trunk enters the surface in this tick.
     #[serde(skip)]
     pub(crate) body_entry: Breaks,
@@ -277,14 +312,21 @@ pub struct Person {
     pub(crate) leant: f64,
     /// Offset of the weight that wind and current ask for, m.
     pub(crate) tip: [f64; 2],
-    /// Work in J on the ground since `gone` metres, and N of drag in water.
+    /// Work in J on the ground during the last `gone` steps, and N of drag in water.
     pub(crate) crushed: f64,
+    /// What the ground took of the last two steps, J.
+    #[serde(skip)]
+    pub(crate) took: Option<[f64; 2]>,
     pub(crate) gone: f64,
     pub(crate) wading: f64,
     /// Horizontal N s that the water has to get.
     pub(crate) stirred: Vec3,
     /// Where the body itself touched the ground: place, normal, N s on the ground.
     pub(crate) laid: Option<(Vec3, Vec3, Vec3)>,
+    /// The moment that goes with it about that place, N m s. Nothing is left of it after a
+    /// tick.
+    #[serde(skip)]
+    pub(crate) laid_turn: Vec3,
     pub(crate) books: Books,
     pub(crate) limbs: Limbs,
     /// Neither foot was on the ground at the end of the last step of time.
@@ -305,19 +347,56 @@ pub(crate) struct Wet {
     pub flow: [f64; 2],
 }
 
+/// A level boot can enter or leave through the side of a puddle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootMotion {
+    Enter,
+    Leave,
+    Stride,
+}
+
+/// A boot crossing the surface, or passing the middle of its swing
+/// below it. A submerged stroke pushes a wave without breaking the seal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BootWater {
+    /// Which sole and how many seconds into the last step.
+    pub foot: usize,
+    pub when: f64,
+    /// Place on the free surface, directly above a submerged stroke.
+    pub at: Location,
+    /// Horizontal velocity relative to the flow, m/s. The vertical
+    /// component is the rate of separation from the local waterline.
+    pub velocity: Vec3,
+    /// Area projected across that flow, m², and water depth, m.
+    pub area: f64,
+    pub depth: f64,
+    /// How fast the water rises that a boot throws up as it comes in, m/s. It goes out as
+    /// steeply as it goes up, see [`Sole::spray`].
+    pub spray: f64,
+    pub motion: BootMotion,
+}
+
 /// What a sole does, for sounds, films and measurements.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sole {
     /// Middle of its lower side.
     pub at: Location,
     pub yaw: f64,
-    /// On the ground. The rest is 0 in the air.
+    /// On the ground. Push, sinkage and slip are zero in the air.
     pub down: bool,
+    /// On a deck, whatever the ground below that is.
+    pub deck: bool,
     /// Force of the ground on it, N.
     pub push: Vec3,
     /// Depth below the surface, m, and speed over it, m/s.
     pub sunk: f64,
     pub slip: f64,
+    /// Speed down through the surface, weighted by entrained air, m/s.
+    pub entry_speed: f64,
+    /// Upward component of the two jets, m/s, and projected area
+    /// of the boot that threw them, m². Both zero without spray.
+    pub spray: f64,
+    pub area: f64,
 }
 
 /// Somebody in deep water, for sounds, films and measurements.
@@ -363,6 +442,18 @@ impl Params for Person {
         to.group("steps", |to| {
             self.habit.walk(&Habit::default(), &GROUP, to);
         });
+        to.group("beside a motorcycle", |to| {
+            self.leads
+                .walk(&crate::motorcycle::Leads::default(), &GROUP, to);
+        });
+        to.group("getting up", |to| {
+            self.gets_up
+                .walk(&crate::fall::plan::GetsUp::default(), &GROUP, to);
+        });
+        to.group("getting free", |to| {
+            self.gets_free
+                .walk(&crate::fall::free::GetsFree::default(), &GROUP, to);
+        });
         to.group("posture", |to| {
             self.manner.walk(&Manner::default(), &GROUP, to);
         });
@@ -387,6 +478,9 @@ impl Person {
             stature: crate::skeleton::Stature::default(),
             manner: Manner::default(),
             habit: Habit::default(),
+            leads: Default::default(),
+            gets_up: Default::default(),
+            gets_free: Default::default(),
             effort: Effort::default(),
             water_body: WaterBody::default(),
             reach: crate::pose::ReachPose::default(),
@@ -396,11 +490,14 @@ impl Person {
             air: 1.225,
             hands: [None; 2],
             brace: [0.; 2],
+            heave: None,
             shovel: None,
             hip_turn: None,
             decks: Vec::new(),
             prints: 1000,
             brace_now: [0.; 2],
+            heaves: [[0.; 2]; 2],
+            down: 0.,
             grasps: [(0., Touch::default()); 2],
             origin: at,
             hip: [0., STAND, 0.],
@@ -419,9 +516,14 @@ impl Person {
             held: 0.,
             prep: Default::default(),
             fall: None,
+            printed: Vec::new(),
+            following_fall: false,
+            muscle_work: 0.,
+            last: None,
             sway: [0.; 2],
             pull: [0.; 2],
             wind_left: Wind::default(),
+            exertion: Exertion::default(),
             wish: [0.; 2],
             drift: [0.; 2],
             way: Way {
@@ -446,6 +548,7 @@ impl Person {
             kept: None,
             washed: [([0.; 3], [0.; 3], 0.); PARTS],
             breaks: [Breaks::default(); EDGES],
+            boot_water: [None; 6],
             body_entry: Breaks::default(),
             plunge: [0.; 3],
             ticks: 0,
@@ -454,10 +557,12 @@ impl Person {
             leant: 0.,
             tip: [0.; 2],
             crushed: 0.,
+            took: None,
             gone: 0.,
             wading: 0.,
             stirred: [0.; 3],
             laid: None,
+            laid_turn: [0.; 3],
             books: Books::default(),
             limbs: Limbs::default(),
             airborne: false,
@@ -503,11 +608,16 @@ impl Person {
     pub fn relocate(&mut self, at: Location, yaw: f64) {
         let old = std::mem::replace(self, Self::new(at, yaw));
         (self.build, self.manner, self.habit) = (old.build, old.manner, old.habit);
+        (self.leads, self.gets_up) = (old.leads, old.gets_up);
+        self.gets_free = old.gets_free;
         self.gravity = old.gravity;
+        self.stature = old.stature;
         (self.wind, self.air) = (old.wind, old.air);
         self.decks = old.decks;
         self.prints = old.prints;
         self.wind_left = old.wind_left;
+        self.exertion = old.exertion;
+        self.idle = old.idle;
         self.books = old.books;
     }
 
@@ -523,21 +633,45 @@ impl Person {
         self.hip = [0.; 3];
         self.plant();
         self.velocity = velocity;
-        self.fall = Some(Fall {
-            turn,
-            spin,
-            released: true,
-            time: 0.,
-            calm: 0.,
-            floor: -10.,
-            rise: None,
-        });
+        self.fall = Some(Box::new(Fall::free(turn, spin, yaw)));
         self.books.falls += 1;
         for f in &mut self.feet {
             f.down = false;
         }
         self.body_entry = Breaks::dry();
     }
+
+    /// Release a rider in the complete displayed pose. Use world axes,
+    /// with linear velocity at the pelvis in m/s and angular velocity in rad/s.
+    pub fn release_pose(&mut self, pose: &crate::skeleton::Pose, velocity: Vec3, spin: Vec3) {
+        use crate::skeleton::Joint;
+        let root = pose.joints[Joint::Pelvis as usize];
+        // Fit a horizontal yaw to both axes. Looking at the nose
+        // alone would reverse the heading as it dips through vertical
+        // over a handlebar or a gunwale.
+        let [fx, _, fz] = rotate(root.turn, Z);
+        let [lx, _, lz] = rotate(root.turn, X);
+        let (sin, cos) = (fx - lz, fz + lx);
+        let yaw = if sin.hypot(cos) > 1e-6 {
+            sin.atan2(cos)
+        } else {
+            self.yaw
+        };
+        self.release(
+            pose.place.translated(root.at),
+            yaw,
+            velocity,
+            root.turn,
+            spin,
+        );
+        self.fall = Some(Box::new(Fall::from_pose(pose, spin, yaw)));
+        for (foot, joint) in self.feet.iter_mut().zip([Joint::FootL, Joint::FootR]) {
+            let boot = pose.joints[joint as usize];
+            let sole = rotate(boot.turn, [0., -ANKLE, BEHIND]);
+            foot.at = add(sub(boot.at, root.at), sole);
+        }
+    }
+
     /// The hands go to what they hold, and back.
     pub(crate) fn grasp(&mut self, dt: f64, ahead: f64) {
         let mut hands = self.hands;
@@ -584,13 +718,34 @@ impl Person {
             self.still = 0.;
         }
     }
-    /// 1 fresh, 0 spent.
+    /// Observe the run button before a load in the hands can suppress
+    /// running. A tap can start and end between two samples.
+    pub fn run_button(&mut self, held: bool, tapped: bool) {
+        self.exertion
+            .button(held, tapped, self.idle, &self.effort.tires);
+    }
+
+    /// The requested pace can be sent even if a short release of Shift was missed.
+    pub fn run_mode(&self) -> crate::effort::Run {
+        self.exertion.mode()
+    }
+
+    /// Accept the pace already chosen by a remote player.
+    pub fn request_run(&mut self, mode: crate::effort::Run) {
+        self.exertion.request(mode);
+        self.intent.run = mode != crate::effort::Run::Walk;
+    }
+
+    /// 1 fresh, 0 spent. Limited by both the short burst and lasting fatigue.
     pub fn stamina(&self) -> f64 {
-        self.wind_left.left
+        1. - self.exertion.fatigue(self.wind_left)
     }
     /// Metabolic power of the last seconds, W per kg.
     pub fn power(&self) -> f64 {
         self.wind_left.power
+    }
+    pub fn crouches(&self) -> bool {
+        self.limbs.crouches() > 0.5
     }
     pub fn runs(&self) -> bool {
         self.run
@@ -598,12 +753,21 @@ impl Person {
     pub fn lies(&self) -> bool {
         self.fall.is_some()
     }
+    /// They have tried to get up for a while and are still down.
+    pub fn stuck(&self) -> bool {
+        self.lies() && !self.swims() && self.down > self.gets_free.asks
+    }
+    /// How far down their hips are to lift something, m, and how far the back bows, rad.
+    pub fn heaving(&self) -> Option<[f64; 2]> {
+        let [[share, _], [bow, _]] = self.heaves;
+        (share > 0.02).then(|| [SQUAT * self.limbs.stoop[0], bow])
+    }
     /// Whether somebody who fell is on the way up again.
     pub fn rises(&self) -> bool {
-        self.fall.is_some_and(|f| f.rise.is_some())
+        self.fall.as_ref().is_some_and(|f| f.rises())
     }
     pub fn swims(&self) -> bool {
-        self.floating && self.fall.is_none()
+        self.floating && self.fall.as_ref().is_none_or(|f| f.supported())
     }
     /// How they lie in the water and what it does to them, while they swim.
     pub fn swimming(&self) -> Option<Swimming> {
@@ -619,15 +783,40 @@ impl Person {
     pub fn grounded(&self) -> bool {
         self.feet.iter().any(|f| f.down)
     }
+    /// Motion through the water during the last step, in substep order.
+    pub fn boot_water(&self) -> impl Iterator<Item = &BootWater> {
+        self.boot_water.iter().flatten()
+    }
     /// The left and the right sole.
     pub fn soles(&self) -> [Sole; 2] {
-        self.feet.map(|f| Sole {
-            at: self.origin.translated(f.at),
-            yaw: f.yaw,
-            down: f.down,
-            push: if f.down { f.push } else { [0.; 3] },
-            sunk: if f.down { f.sink } else { 0. },
-            slip: if f.down { norm(f.slip) } else { 0. },
+        std::array::from_fn(|i| {
+            let f = &self.feet[i];
+            let b = &self.breaks[i + 2];
+            let (spray, area) = if b.thrown > 0. {
+                let radius = b.wide / b.thrown;
+                (
+                    b.up / b.thrown * std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::PI * radius * radius,
+                )
+            } else {
+                (0., 0.)
+            };
+            Sole {
+                entry_speed: if b.air > 0. {
+                    (-b.left[1][1] / b.air).max(0.)
+                } else {
+                    0.
+                },
+                spray,
+                area,
+                at: self.origin.translated(f.at),
+                yaw: f.yaw,
+                down: f.down,
+                deck: f.deck.is_some(),
+                push: if f.down { f.push } else { [0.; 3] },
+                sunk: if f.down { f.sink } else { 0. },
+                slip: if f.down { norm(f.slip) } else { 0. },
+            }
         })
     }
     /// How well the ground holds, as friction, and how far the weight is out of
@@ -650,11 +839,12 @@ impl Person {
     /// Lean against a push, in N s, that comes over so many s. What they stand on gets as
     /// much of it as the feet hold, and all that presses down. The answer is the rest.
     pub fn brace(&mut self, push: Vec3, long: f64) -> Vec3 {
-        let most = self.withstands(long);
-        if most <= 0. {
+        let [x, y, z] = push;
+        // What presses them down holds their feet as well.
+        let most = self.withstands(long) + self.hold * (-y).max(0.);
+        if self.withstands(long) <= 0. {
             return push;
         }
-        let [x, y, z] = push;
         let share = (most / x.hypot(z).max(1e-9)).min(1.);
         let held = [x * share, y.min(0.), z * share];
         let down = self.feet.iter().filter(|f| f.down).count();
@@ -679,28 +869,59 @@ impl Person {
     /// stops their own way does not, nor what pushes back when they walk against it: they
     /// see it and brace.
     pub fn shove(&mut self, impulse: Vec3, height: f64) {
+        self.knock(impulse, cross([0., height, 0.], impulse), height);
+    }
+
+    pub(crate) fn knock(&mut self, impulse: Vec3, moment: Vec3, height: f64) {
+        if self.stands() && self.keeps_footing(impulse, height) {
+            return;
+        }
+        if !self.lies() {
+            let from = self.hips();
+            self.topple();
+            let shift = self.hips().relative_to(from);
+            self.hit_at_hips(impulse, sub(moment, cross(shift, impulse)));
+        } else {
+            self.hit_at_hips(impulse, moment);
+        }
+    }
+
+    /// Whether their legs carry them, if only just again after a fall.
+    pub(crate) fn stands(&self) -> bool {
+        self.fall
+            .as_ref()
+            .is_none_or(|f| f.supported() && !self.floating)
+    }
+
+    /// Take a blow with the legs, unless it knocks them over.
+    pub(crate) fn keeps_footing(&mut self, impulse: Vec3, height: f64) -> bool {
         self.still = 0.;
         let more = scale(impulse, 1. / self.mass());
         let own = sub(self.velocity, self.carried);
-        self.velocity = add(self.velocity, more);
         let fast = more[0].hypot(more[2]);
-        if fast <= 0. {
-            return;
+        if fast > 0. {
+            let way = [more[0] / fast, more[2] / fast];
+            let against = |v: [f64; 2]| -(v[0] * way[0] + v[1] * way[1]).min(0.);
+            let braced = against([own[0], own[2]]) + against(self.wish);
+            let leant = self.habit.braces * self.span;
+            let added = (fast - braced - leant).max(0.);
+            let turn = (self.gravity.max(0.5) / STAND).sqrt();
+            let tips = self.habit.caught * added * (1. + height / STAND) / turn;
+            let sway = [self.sway[0] + tips * way[0], self.sway[1] + tips * way[1]];
+            if self.placed && !self.floating && sway[0].hypot(sway[1]) > self.habit.lost {
+                return false;
+            }
+            self.sway = sway;
         }
-        let way = [more[0] / fast, more[2] / fast];
-        let against = |v: [f64; 2]| -(v[0] * way[0] + v[1] * way[1]).min(0.);
-        let braced = against([own[0], own[2]]) + against(self.wish);
-        let leant = self.habit.braces * self.span;
-        let added = (fast - braced - leant).max(0.);
-        let turn = (self.gravity.max(0.5) / STAND).sqrt();
-        let tips = self.habit.caught * added * (1. + height / STAND) / turn;
-        self.sway[0] += tips * way[0];
-        self.sway[1] += tips * way[1];
+        self.velocity = add(self.velocity, more);
+        true
     }
 }
 
 /// Height of the hips over the soles of somebody who stands at ease.
 pub(crate) const STAND: f64 = 0.95;
+/// How far down the hips go in a full crouch, m. Whoever squats to lift goes deeper.
+pub(crate) const SQUAT: f64 = 0.34;
 /// Longest distance from hip to ankle, and the ankle over the sole.
 pub(crate) const LEG: f64 = 0.867;
 /// The same with the knee bent as far as people do on a high step.
@@ -794,6 +1015,34 @@ mod tests {
     use oxel_ground::{Column, Domain};
 
     #[test]
+    fn a_rider_leaves_the_saddle_at_the_pelvis_with_its_velocity() {
+        use crate::skeleton::Joint;
+        let mut rider = Person::new(Location::new(10., 4., -30.), 1.2);
+        rider.stature.height = 1.92;
+        let mut pose = rider.shown().pose();
+        let offset = [1., 3., -0.4];
+        pose.place = pose.place.translated(offset);
+        for j in &mut pose.joints {
+            j.at = sub(j.at, offset);
+        }
+        let root = pose.joints[Joint::Pelvis as usize];
+        let at = pose.place.translated(root.at);
+        let (velocity, spin) = ([8., 2., -6.], [1., -2., 3.]);
+        rider.release_pose(&pose, velocity, spin);
+        assert_eq!(rider.hips(), at);
+        assert_eq!(rider.stature.height, 1.92);
+        assert_eq!(rider.velocity(), velocity);
+        assert_eq!(rider.tumbles(), Some((root.turn, spin)));
+        assert!(rider.lies() && !rider.grounded());
+        assert_eq!(rider.books().falls, 1);
+        for (foot, j) in rider.soles().iter().zip([Joint::FootL, Joint::FootR]) {
+            let boot = pose.joints[j as usize];
+            let tip = add(boot.at, rotate(boot.turn, [0., -ANKLE, BEHIND]));
+            assert!(norm(foot.at.relative_to(pose.place.translated(tip))) < 1e-8);
+        }
+    }
+
+    #[test]
     fn release_starts_with_trailing_feet_and_the_given_tilt() {
         let mut person = Person::new(Location::ZERO, 0.);
         let tilt = turn(X, 1.);
@@ -801,10 +1050,11 @@ mod tests {
         let saved = crate::state::encode(&person).unwrap();
         let person = crate::state::decode(&saved).unwrap();
         assert_eq!(person.body_entry, Breaks::dry());
-        let fall = person.fall.unwrap();
-        assert_eq!(fall.turn, tilt);
-        assert_eq!(fall.shows(), 1.);
-        assert_eq!(fall.limp(person.hip).trails, [1.; 2]);
+        assert_eq!(person.tumbles(), Some((tilt, [0.; 3])));
+        let pose = person.shown().pose();
+        for ankle in [crate::skeleton::Joint::FootL, crate::skeleton::Joint::FootR] {
+            assert!(inverse(tilt, pose.joints[ankle as usize].at)[1] < -0.8);
+        }
         assert!(
             person
                 .feet

@@ -8,7 +8,7 @@ use crate::{
     camera::{FAR, Lens},
     checked,
     gpu::{FLOAT, Stream, sampler_entry, texture_entry},
-    rays::{BESIDE, GROUPS, REACH},
+    rays::{BESIDE, Build, GROUPS, REACH},
     targets::{CASCADES, SHADOW_SIZE},
 };
 mod far;
@@ -565,13 +565,35 @@ struct BentCopy {
     corners: [u32; 4],
 }
 impl Layer {
+    fn standing(
+        &mut self,
+        page: &Page,
+        casters: &mut Casters,
+        gpu: &Gpu,
+        build: Build,
+    ) -> Option<&[Option<Caster>; 2]> {
+        if self.casters.is_none() {
+            if !casters.admit(build, 2) {
+                return None;
+            }
+            let corners = Corners {
+                buffer: &page.corners,
+                stride: size_of::<Packed>(),
+                first: self.first[0],
+                count: self.corners,
+            };
+            self.casters = Some(self.shadows(page, casters, gpu, corners, (build, 1.)));
+        }
+        self.casters.as_ref()
+    }
+
     fn shadows(
         &self,
         page: &Page,
         casters: &mut Casters,
         gpu: &Gpu,
         corners: Corners<'_>,
-        moving: bool,
+        (build, tall): (Build, f32),
     ) -> [Option<Caster>; 2] {
         std::array::from_fn(|i| {
             let kept = self.faces[i]
@@ -589,8 +611,9 @@ impl Layer {
                     part: i as u32 + 1,
                     kept,
                     format: 4,
+                    tall,
                 };
-                casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, moving)
+                casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, build)
             })
         })
     }
@@ -626,6 +649,59 @@ struct Shape {
     radius: f32,
     motion: MotionBounds,
     high: f32,
+}
+
+// Keep the front row, the skyline and the largest apparent tree between
+// them in each direction. Trace their real cutouts. This puts a
+// bound on instance uploads even in a forest covering the entire map.
+const BEARINGS: usize = 1024;
+/// Most distant tree kept in glass, in whole metres.
+const GLASS_WOOD_M: u16 = 640;
+#[derive(Clone, Copy)]
+struct TreeInGlass<'a> {
+    tree: &'a Copy,
+    foot: Vec3,
+    range: f32,
+    rise: f32,
+    span: f32,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Treeline<'a> {
+    front: Option<TreeInGlass<'a>>,
+    top: Option<TreeInGlass<'a>>,
+    broad: Option<TreeInGlass<'a>>,
+}
+impl<'a> Treeline<'a> {
+    fn bearing(delta: Vec3) -> usize {
+        // Project onto the four sides of a diamond. Each half runs
+        // from the negative X axis to the positive X axis.
+        let x = delta.x / (delta.x.abs() + delta.z.abs()).max(1e-6);
+        let half = 0.5 * (1. + x);
+        let along = if delta.z < 0. { 2. - half } else { half };
+        (along * (BEARINGS / 2) as f32) as usize % BEARINGS
+    }
+    fn see(&mut self, tree: TreeInGlass<'a>) {
+        if self.front.is_none_or(|old| tree.range < old.range) {
+            self.front = Some(tree);
+        }
+        if self.top.is_none_or(|old| tree.rise > old.rise) {
+            self.top = Some(tree);
+        }
+        if self.broad.is_none_or(|old| tree.span > old.span) {
+            self.broad = Some(tree);
+        }
+    }
+    fn visible(self) -> impl Iterator<Item = TreeInGlass<'a>> {
+        let different = |t: &TreeInGlass, seen: Option<TreeInGlass>| {
+            seen.is_none_or(|s| !std::ptr::eq(t.tree, s.tree))
+        };
+        let top = self.top.filter(|t| different(t, self.front));
+        let broad = self
+            .broad
+            .filter(|t| different(t, self.front) && different(t, self.top));
+        self.front.into_iter().chain(top).chain(broad)
+    }
 }
 /// One draw in one number, see [`key`], and its instances.
 type Draw = (u32, Range<u32>);
@@ -1334,7 +1410,9 @@ impl Crowd {
             let page = &self.pages[layer.page].corners;
             let held = &self.joints[held];
             let moves = still.is_none();
-            let mut bent = still.or_else(|| same(&|b| b.of == of)).unwrap_or_else(|| {
+            // The record of a shape for rays knows how tall it is.
+            let alike = |b: &Bent| b.of == of && b.copy.offset[3] == copy.offset[3];
+            let mut bent = still.or_else(|| same(&alike)).unwrap_or_else(|| {
                 let places = gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Bent copy"),
                     size: 16 * u64::from(layer.corners),
@@ -1347,7 +1425,13 @@ impl Crowd {
                     first: 0,
                     count: layer.corners,
                 };
-                let casters = layer.shadows(&self.pages[layer.page], casters, gpu, corners, true);
+                let casters = layer.shadows(
+                    &self.pages[layer.page],
+                    casters,
+                    gpu,
+                    corners,
+                    (Build::Moving, copy.offset[3]),
+                );
                 Bent {
                     of,
                     copy,
@@ -2225,7 +2309,7 @@ impl Actors for Crowd {
         if casters.path
             && let (Some(tables), Some(pictures)) = (&self.tables, &self.pictures)
         {
-            casters.foliage(&gpu.device, &tables[0].buffer, &pictures.views[2]);
+            casters.foliage(&gpu.device, &tables[0].buffer, &pictures.rays);
         }
         // The raster pass already shades distant leaves and their sun shadows.
         let radius_of_light = if casters.path {
@@ -2233,6 +2317,12 @@ impl Actors for Crowd {
         } else {
             REACH
         };
+        let reach_of_mirrors = if casters.path {
+            (scene.settings.picture.woods.far as f32).min(f32::from(GLASS_WOOD_M))
+        } else {
+            radius_of_light
+        };
+        let mut line = vec![Treeline::default(); if casters.path { BEARINGS } else { 0 }];
         let (lens, down) = (scene.lens, self.down);
         let mut hanging = Vec::new();
         let mut first_joint = 0;
@@ -2252,9 +2342,10 @@ impl Actors for Crowd {
             let from = Vec3::from(from.map(|v| v as f32));
             let (middle, around) = (from + plot.feet.0, plot.feet.1 + reach * plot.size);
             let ends = middle + falls(down, around);
-            if unseen(&sides, down, middle, around, BESIDE)
-                || nearest(lens.eye, [middle, ends]).distance(lens.eye) > radius_of_light + around
-            {
+            let distance = nearest(lens.eye, [middle, ends]).distance(lens.eye);
+            let lights = distance <= radius_of_light + around
+                && !unseen(&sides, down, middle, around, BESIDE);
+            if !lights && (!casters.path || distance > reach_of_mirrors + around) {
                 continue;
             }
             for copy in &plot.copies {
@@ -2269,18 +2360,32 @@ impl Actors for Crowd {
                 let radius =
                     (shape.middle + shape.radius) * size + copy.bend[0].hypot(copy.bend[1]);
                 let end = foot + falls(down, radius);
-                if casters.path && foot.distance(lens.eye) > radius_of_light + radius {
-                    continue;
-                }
-                if unseen(&sides, down, foot, radius, BESIDE)
+                let delta = foot - lens.eye;
+                let range = delta.length();
+                // Only a tree admitted by the lighting pass may spend a
+                // shared upload slot, even just behind the observer.
+                if !lights
+                    || (casters.path && range > radius_of_light + radius)
+                    || unseen(&sides, down, foot, radius, BESIDE)
                     || nearest(lens.eye, [foot, end]).distance(lens.eye) > radius_of_light + radius
                 {
+                    if casters.path && copy.joints.is_empty() && range <= reach_of_mirrors + radius
+                    {
+                        let extent = range.max(0.001);
+                        line[Treeline::bearing(delta)].see(TreeInGlass {
+                            tree: copy,
+                            foot,
+                            range,
+                            rise: (delta.y + shape.high * up) / extent,
+                            span: shape.radius * size / extent,
+                        });
+                    }
                     continue;
                 }
                 if shape.levels.iter().any(|l| l.crowned) {
                     casters.crowned();
                 }
-                let pixel = lens.pixel_at(foot.distance(lens.eye).max(0.1)) / size;
+                let pixel = lens.pixel_at(range.max(0.1)) / size;
                 // Less than a pixel.
                 if shape.radius < pixel {
                     continue;
@@ -2335,21 +2440,24 @@ impl Actors for Crowd {
                         });
                         continue;
                     }
-                    if layer.casters.is_none() {
-                        if !casters.queue.admit(2) {
-                            continue;
-                        }
-                        let page = &self.pages[layer.page];
-                        let corners = Corners {
-                            buffer: &page.corners,
-                            stride: size_of::<Packed>(),
-                            first: layer.first[0],
-                            count: layer.corners,
-                        };
-                        layer.casters = Some(layer.shadows(page, casters, gpu, corners, false));
+                    if let Some(parts) =
+                        layer.standing(&self.pages[layer.page], casters, gpu, Build::Still)
+                    {
+                        put(casters, parts, &at, groups, crown);
                     }
-                    let parts = layer.casters.as_ref().expect("just made");
-                    put(casters, parts, &at, groups, crown);
+                }
+            }
+        }
+        for tree in line.into_iter().flat_map(Treeline::visible) {
+            let shape = &mut self.shapes[tree.tree.shape];
+            if let Some(layer) = shape.levels.last_mut()
+                && layer.faces != [0; 3]
+                && let Some(parts) =
+                    layer.standing(&self.pages[layer.page], casters, gpu, Build::Scenery)
+            {
+                let at = whole(tree.tree, tree.foot, shape.high);
+                for part in parts.iter().flatten() {
+                    casters.reflected(part, &at);
                 }
             }
         }

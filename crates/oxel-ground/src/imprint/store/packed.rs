@@ -188,12 +188,13 @@ impl Saved {
                 veil,
                 pressed,
                 shape,
+                pending_floor: false,
                 stamp: 0,
                 veiled: 0,
                 span: [0; 2],
                 texels: unpack(&mut bytes)?,
             };
-            cell.measure();
+            cell.recover_shape();
             cells.push(cell);
         }
         if !bytes.is_empty() {
@@ -333,6 +334,7 @@ impl Imprints {
                     for (t, &was) in merged.texels.iter_mut().zip(&old.texels) {
                         if t.0 == 0 {
                             *t = was.scaled(height, mark);
+                            merged.pending_floor |= old.pending_floor && was.0 != 0;
                         }
                     }
                     merged.measure();
@@ -343,6 +345,7 @@ impl Imprints {
         if tile.cells.is_empty() {
             return;
         }
+        tile.pending_floor = tile.cells.iter().any(|c| c.pending_floor);
         for c in &mut tile.cells {
             c.stamp = next;
             c.veiled = next;
@@ -416,7 +419,14 @@ mod tests {
     #[test]
     fn reject_unknown_truncated_or_ambiguous_print_rows() -> io::Result<()> {
         let mut im = Imprints::default();
-        im.press_sample([3, 5], &GroundCell::default(), 255, Texel(0xffff));
+        let ground = GroundCell {
+            layer: oxel_soil::Layer {
+                soil: [0.4, 0., 0., 0.],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        im.press_sample([3, 5], &ground, 255, Texel(0xffff));
         let mut saved = im.capture([0, 0]).unwrap();
         let mut bytes = saved.encode()?;
         assert_eq!(Saved::decode(&bytes)?.encode()?, bytes);
@@ -434,6 +444,101 @@ mod tests {
         saved.cells.pop();
         saved.cells[0].pressed = f64::NAN;
         assert!(Saved::decode(&saved.encode()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_shape_loses_only_the_recess_below_its_old_bed() -> io::Result<()> {
+        let mut im = Imprints::default();
+        let ground = GroundCell {
+            layer: oxel_soil::Layer {
+                soil: [0.02, 0., 0., 0.],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let key = [0, 0];
+        for (at, height) in [(0, -0.19), (10, -0.009), (17, 0.006)] {
+            im.press_sample(key, &ground, at, Texel::new(height, 0.5));
+        }
+        let saved = im.capture(key).unwrap().encode()?;
+        let clean = Saved::decode(&saved)?;
+        assert_eq!(clean.cells[0].texels[0], Texel::new(-0.02, 0.5));
+        assert_eq!(clean.cells[0].texels[10], Texel::new(-0.009, 0.5));
+        assert_eq!(clean.cells[0].texels[17], Texel::new(0.006, 0.5));
+        assert_eq!(clean.cells[0].span[0], 10);
+        let healed = clean.encode()?;
+        assert_eq!(Saved::decode(&healed)?.encode()?, healed);
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_shape_respects_the_packed_bed() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("compacted");
+        let open = || -> io::Result<_> {
+            let mut world = crate::Domain::new_empty(|_: [f64; 2]| crate::Column {
+                soil: [0., 0., 0., 0.10],
+                compaction: 1.,
+                ..Default::default()
+            });
+            world.open_store(&path, 1, 42, 1)?;
+            Ok(world)
+        };
+        let key = [0, 0];
+        let mut made = open()?;
+        let ground = made.physics_cell(key);
+        let depth = ground.layer.depth();
+        assert!(
+            (depth - 0.077).abs() < 1e-6,
+            "the packed mud is {depth} m deep"
+        );
+        for (at, height) in [(0, -0.09), (10, -0.009), (17, 0.006)] {
+            made.bed
+                .map
+                .imprints
+                .press_sample(key, &ground, at, Texel::new(height, 0.5));
+        }
+        made.flush_store()?;
+        drop(made);
+
+        let mut opened = open()?;
+        let live = [1, 0];
+        let live_ground = opened.physics_cell(live);
+        let live_texel = Texel::new(-0.08, 0.4);
+        // A legacy load is unrelated to an imprint already written in this
+        // session, even when they share the same tile.
+        opened
+            .bed
+            .map
+            .imprints
+            .press_sample(live, &live_ground, 0, live_texel);
+        opened.step_empty(1. / 60., crate::Location::ZERO);
+        opened.flush_store()?;
+        opened.step_empty(1. / 60., crate::Location::ZERO);
+        let saved = opened
+            .bed
+            .map
+            .imprints
+            .capture(key)
+            .expect("the print was loaded");
+        let cell = saved.cells.iter().find(|cell| cell.at == 0).unwrap();
+        let texels = &cell.texels;
+        let actual = f64::from(texels[0].height());
+        assert!(
+            actual + depth >= -1e-7 && actual + depth < f64::from(Texel::STEP) + 1e-7,
+            "imprint {actual:.6} m, packed floor {:.6} m",
+            -depth
+        );
+        assert_eq!(texels[0].mark(), Texel::new(0., 0.5).mark());
+        assert_eq!(texels[10], Texel::new(-0.009, 0.5));
+        assert_eq!(texels[17], Texel::new(0.006, 0.5));
+        let live = saved
+            .cells
+            .iter()
+            .find(|cell| usize::from(cell.at) == local(live))
+            .unwrap();
+        assert_eq!(live.texels[0], live_texel);
         Ok(())
     }
 

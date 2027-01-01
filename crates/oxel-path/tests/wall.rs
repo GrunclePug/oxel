@@ -683,7 +683,13 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         bytemuck::cast_slice(&values),
     );
     let source = "
-    @group(0) @binding(0) var chart:texture_2d_array<f32>;
+    // Isolate the shore reflection from the rest of the tracer.
+    const INV_PI=0.318309886;
+    struct Sky {pools:array<vec4f,2>,sky_scale:vec4f,sky_across:vec4f}
+    struct Eye {sources:Sky,diffuse:vec3f,bias:f32}
+    var<private> view:Eye;
+    fn sky_light(way:vec3f)->vec3f {return vec3f(0.,0.,1.);}
+    fn open(p:vec3f,way:vec3f,what:u32)->bool {return true;}
     @vertex fn triangle(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
         return vec4f(vec2f(f32(i&1u),f32(i>>1u))*4.-1.,0.,1.);
     }
@@ -695,12 +701,43 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         let oblique=x==20u;
         let start=select(p,vec3f(2.25,10.,4.),oblique);
         let way=select(vec3f(0.,-1.,0.),vec3f(0.6,-0.8,0.),oblique);
-        let hit=water_hit(chart,pools,start,way,select(8.,2.,x==0u));
+        if x>=21u && x<=23u {
+            view.sources.pools=pools;
+            view.sources.sky_across.w=1.;
+            view.sources.sky_scale.w=f32(x-21u)*0.5;
+            view.diffuse=vec3f(1./INV_PI,0.,0.);
+            return across_water(vec3f(4.5,10.,4.),way,8.,0u);
+        }
+        if x==24u || x==25u {
+            // The trial is in front of both solids. The corrected
+            // crossing at 10.03 m is behind only the first.
+            let q=vec3f(4.5,8.003,-5.5);
+            let ray=vec3f(0.,-0.1,sqrt(0.99));
+            let hit=water_hit_from(heights,pools,q,ray,select(10.02,10.04,x==25u),10.);
+            return vec4f(hit.w,hit.xy,1.);
+        }
+        if x==26u || x==27u {
+            // The two wet cells send the correction back and forth
+            // across x=4. The ray passes that edge at t=3.875.
+            let q=vec3f(1.675,10.,4.);
+            let ray=vec3f(0.6,-0.8,0.);
+            let hit=water_hit_from(heights,pools,q,ray,select(8.,3.8,x==27u),4.);
+            return vec4f(hit.w,hit.xy,1.);
+        }
+        let hit=water_hit(heights,pools,start,way,select(8.,2.,x==0u));
         return vec4f(hit.w,hit.xy,1.);
     }";
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: None,
-        source: ShaderSource::Wgsl([oxel_path::RAY_WATER, source].concat().into()),
+        source: ShaderSource::Wgsl(
+            [
+                oxel_path::RAY_WATER,
+                include_str!("../src/shore.wgsl"),
+                source,
+            ]
+            .concat()
+            .into(),
+        ),
     });
     let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
         label: None,
@@ -727,7 +764,7 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
         entries: &[BindGroupEntry {
-            binding: 0,
+            binding: 16,
             resource: BindingResource::TextureView(&chart.create_view(&Default::default())),
         }],
     });
@@ -744,6 +781,17 @@ fn water_uses_the_current_height_and_stops_at_the_bank() {
     assert_eq!(hits[10], [5., 0., 1.], "outer chart");
     assert_eq!(hits[19], [0.; 3], "beyond both charts");
     assert_eq!(hits[20][0], 3.75, "oblique ray meets the slope at x=4.5");
+    assert_eq!(hits[21], [1., 0., 0.], "above the clouds");
+    assert_eq!(hits[22], [0.5, 0., 0.5], "halfway through the layer");
+    assert_eq!(hits[23], [0., 0., 1.], "below the clouds");
+    assert_eq!(hits[24], [0.; 3], "the corrected wave is behind the solid");
+    // The readback has half precision. Both adjacent halves lie between the solids.
+    assert!(
+        hits[25][0] > 10.02 && hits[25][0] < 10.04,
+        "the wave is in front"
+    );
+    assert_eq!(hits[26][0], 3.875, "two wet neighbours meet at their edge");
+    assert_eq!(hits[27], [0.; 3], "the solid precedes the edge");
 }
 
 /// A cutout canopy with 10% pinhole gaps beside an opaque solid roof:
@@ -1681,9 +1729,14 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         [0., 1., 0., 0.],
         [0., -0.5, 0., 1.],
     ];
-    let run_frames = |bounce: &mut Bounce, direct: f32, diffuse: f32, seam: bool| -> Vec<f32> {
+    let run_frames = |bounce: &mut Bounce,
+                      direct: f32,
+                      diffuse: f32,
+                      seam: bool,
+                      skies: Option<[&Buffer; 2]>|
+     -> Vec<f32> {
         let mut last = Vec::new();
-        for _ in 0..16 {
+        for frame in 0..16 {
             let mut cmd = device.create_command_encoder(&Default::default());
             let colour = output.create_view(&Default::default());
             let guide = bounce.filter().unwrap().geometry();
@@ -1725,11 +1778,15 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
                     ..Default::default()
                 }));
             }
-            bounce.illuminate(oxel_path::Sources {
-                radius: 0.001,
-                clear: 1.,
-                ..Default::default()
-            });
+            bounce.illuminate_sky(
+                &mut cmd,
+                oxel_path::Sources {
+                    radius: 0.001,
+                    clear: 1.,
+                    ..Default::default()
+                },
+                skies.map(|pair| pair[usize::from(frame == 15)]),
+            );
             let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
             bounce.frame(
                 &queue,
@@ -1794,7 +1851,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
 
     // 1. Pure sky ambient (no direct sun): contact shade directly under the shelf stays dark,
     // while open floor stays bright on both even (y=8, hp.y=4) and odd (y=10, hp.y=5) half-res rows.
-    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false);
+    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1808,7 +1865,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
     // 2. Direct sun only: hard solid edge at x = 0.0 (pixel 15 lit vs 17 dark; pixel 16 straddles 0)
     // stays sharp across both even and odd rows.
     half_bounce.forget();
-    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false);
+    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1827,6 +1884,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         std::f32::consts::PI,
         std::f32::consts::PI,
         true,
+        None,
     );
     let mid = 8 * W as usize;
     assert!(
@@ -1834,15 +1892,51 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         "full MSAA seam must keep exact seam colour (0.5) without double-lighting, got {:.4}",
         seam[mid + 8]
     );
+
+    // The CPU estimate stays fixed. A change in the measured sky alone
+    // must clear even a converged tile on the first frame of the darker sky.
+    let measured = |energy: f32, age: f32| {
+        let mut values = [[0_f32; 4]; 9];
+        values[0] = [energy * std::f32::consts::PI; 4];
+        values[5] = [1.; 4];
+        values[8][3] = age;
+        device.create_buffer_init(&util::BufferInitDescriptor {
+            label: None,
+            usage: BufferUsages::COPY_SRC,
+            contents: bytemuck::cast_slice(&values),
+        })
+    };
+    let bright = measured(1., 1.);
+    let dark = measured(0.2, 2.);
+    let cut = run_frames(
+        &mut half_bounce,
+        0.,
+        std::f32::consts::PI,
+        false,
+        Some([&bright, &dark]),
+    );
+    let open = cut[mid + 8];
+    assert!((0.13..=0.21).contains(&open), "first shaded frame {open}");
 }
 
 #[test]
 fn odd_row_rail_does_not_leak_background_indirect_light() {
+    check_rail(None);
+}
+
+#[test]
+fn fresh_bounce_keeps_the_rail_dark_in_every_phase() {
+    for seed in 0..4 {
+        check_rail(Some(seed));
+    }
+}
+
+fn check_rail(fresh: Option<u32>) {
     let Some((device, queue)) = card() else {
         return;
     };
-    const W: u32 = 16;
-    const H: u32 = 16;
+    const W: u32 = 17;
+    const H: u32 = 15;
     const ROW_BYTES: u32 = (W * 8).div_ceil(256) * 256;
     let extent = Extent3d {
         width: W,
@@ -1888,27 +1982,47 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         usage: BufferUsages::STORAGE,
         contents: bytemuck::cast_slice(&[0_f32; 4]),
     });
-    let mut bounce = Bounce::combined_half(
-        &device,
-        Scene {
-            instances: &tlas,
-            materials: &materials,
-            depth: &depth,
-            normals: &normals,
-            albedo: &albedo,
-        },
-        MATERIAL,
-        oxel_path::Guides {
-            motion: Some((&motion, [W, H])),
-            paint: &paint,
-            colour: &cov_c,
-            depth: &cov_z,
-        },
-        &spare,
-        None,
-    );
+    let scene = Scene {
+        instances: &tlas,
+        materials: &materials,
+        depth: &depth,
+        normals: &normals,
+        albedo: &albedo,
+    };
+    let guides = oxel_path::Guides {
+        motion: fresh.is_none().then_some((&motion, [W, H])),
+        paint: &paint,
+        colour: &cov_c,
+        depth: &cov_z,
+    };
+    let mut bounce = if fresh.is_some() {
+        let compiled = Bounce::compile_combined_mode_with(
+            &device,
+            MATERIAL,
+            false,
+            false,
+            false,
+            true,
+            |d, name, code| {
+                d.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(name),
+                    source: ShaderSource::Wgsl(code.into()),
+                })
+            },
+            |d, desc| d.create_render_pipeline(desc),
+        );
+        Bounce::combined_with(&device, &compiled, scene, guides, None, None)
+    } else {
+        Bounce::combined_half(&device, scene, MATERIAL, guides, &spare, None)
+    };
     let bg_tag = half::f16::from_bits(1024 + 2047).to_f32();
     let rail_tag = half::f16::from_bits(2048 + 2047).to_f32();
+    // The unfiltered guide holds XYZ instead of octahedral XY and previous depth.
+    let [rail_z, bg_z] = if fresh.is_some() {
+        [0., 0.]
+    } else {
+        [0.5, 0.05]
+    };
     let init_src = format!(
         "
         @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
@@ -1918,10 +2032,10 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         @fragment fn fs(@builtin(position) xy: vec4f) -> Out {{
             if i32(xy.y) == 5 {{
                 // Odd-row 1-px rail: owner 2, opposite normal (0,-1,0 -> oct (0,-1)), near z=0.5.
-                return Out(vec4f(0., -1., 0.5, {rail_tag:?}), 0.5);
+                return Out(vec4f(0., -1., {rail_z:?}, {rail_tag:?}), 0.5);
             }}
             // Far bright background: owner 1, up normal (0,1,0 -> oct (0,1)), far z=0.05.
-            return Out(vec4f(0., 1., 0.05, {bg_tag:?}), 0.05);
+            return Out(vec4f(0., 1., {bg_z:?}, {bg_tag:?}), 0.05);
         }}
         "
     );
@@ -1976,7 +2090,7 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     clear_tex(&mut cmd, &colour, Color::BLACK);
     {
-        let guide = bounce.filter().unwrap().geometry();
+        let guide = bounce.filter().map_or(&normals, |f| f.geometry());
         let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: guide,
@@ -2017,7 +2131,27 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         clear: 1.,
         ..Default::default()
     });
-    let mut pass = bounce.filter().unwrap().begin(&mut cmd, &colour, None);
+    fn attach(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
+        Some(RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Load,
+                store: StoreOp::Store,
+            },
+        })
+    }
+    let mut pass = if let Some(filter) = bounce.filter() {
+        filter.begin(&mut cmd, &colour, None)
+    } else {
+        cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[attach(
+                &bounce.fresh_half().expect("half-resolution light").light,
+            )],
+            ..Default::default()
+        })
+    };
     bounce.frame(
         &queue,
         &mut pass,
@@ -2027,7 +2161,7 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
             eye: [0., 2., 0.],
             reach: 16.,
             sun: [0., 1., 0.],
-            seed: 0,
+            seed: fresh.unwrap_or(0),
             direct: [0.; 3],
             samples: 1,
             diffuse: [4. * std::f32::consts::PI; 3],
@@ -2040,8 +2174,19 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
         },
     );
     drop(pass);
-    for stage in bounce.filter().unwrap().stages(&colour) {
-        stage.draw(&mut cmd, None);
+    if let Some(filter) = bounce.filter() {
+        for stage in filter.stages(&colour) {
+            stage.draw(&mut cmd, None);
+        }
+    } else {
+        let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[attach(&colour)],
+            ..Default::default()
+        });
+        bounce
+            .fresh_half()
+            .expect("full-resolution direct pass")
+            .combine(&mut pass);
     }
     let buf = device.create_buffer(&BufferDescriptor {
         label: None,
@@ -2072,6 +2217,13 @@ fn odd_row_rail_does_not_leak_background_indirect_light() {
     };
     let bg = red_at(8, 4);
     let rail = red_at(8, 5);
+    if fresh.is_some() {
+        let last = red_at(W as usize - 1, H as usize - 1);
+        assert!(
+            (last - 4.).abs() < 0.02,
+            "odd edge lost its sky: {last}, {fresh:?}"
+        );
+    }
     assert!(
         bg > 1.0 && rail < 0.05,
         "odd-row rail must not leak bright background indirect light: bg={bg:.4} rail={rail:.4}"

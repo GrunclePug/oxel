@@ -28,7 +28,10 @@ use oxel_ground::{Domain, Location};
 use oxel_ground_render::camera::Lens;
 use oxel_machine_sound::{Drive, Engine, Machine, Sound, Tick, Traffic, Water};
 use oxel_vehicle::Vehicle;
-use std::sync::{Arc, OnceLock};
+use std::{
+    cell::Cell,
+    sync::{Arc, OnceLock},
+};
 
 // A card keeps its own slot when the player gets out or fetches another craft.
 // The outboards have an extra row of their own.
@@ -211,7 +214,7 @@ impl Ears {
                     emitter,
                     source,
                     at.translated(end.to_array()),
-                    |p| world.sample(p).height,
+                    |p| world.surface(p)[0],
                 )
             })
         };
@@ -237,12 +240,26 @@ impl Ears {
             // Keep the three engine outlets and wheels behind the same
             // screen. A gear change or a new contact cannot move it.
             let slot = FLEET.iter().position(|c| c == *card);
-            let cover = slot.map_or(0., |i| {
-                contacts.screens[i].update(now, || probe(shown.at, shown.obstacle))
-            });
+            // A sight line asks for the ground at hundreds of places. Nobody needs one to a
+            // craft that makes no sound, so look only once somebody asks for its path.
+            let screen = Cell::new(slot.map(|i| contacts.screens[i]).unwrap_or_default());
             let path = |source: Location, wet| {
+                let mut seen = screen.get();
+                let cover =
+                    slot.map_or(0., |_| seen.update(now, || probe(shown.at, shown.obstacle)));
+                screen.set(seen);
                 Path::new(&self.listener, source.relative_to(at).into(), relative, wet)
                     .occluded(cover)
+            };
+            // What it last heard dies away behind the screen of then.
+            let unseen = |source: Location| {
+                Path::new(
+                    &self.listener,
+                    source.relative_to(at).into(),
+                    relative,
+                    false,
+                )
+                .occluded(screen.get().share())
             };
             let turn = glam::DQuat::from_array(shown.turn);
             let radiate = |machine: &mut Machine, outlets: [(Location, bool); 3]| {
@@ -270,7 +287,7 @@ impl Ears {
             }
             if let Some(i) = slot {
                 let spray = if card.is_pickup() {
-                    contacts.pickup(world, path(shown.at, false))
+                    contacts.pickup(world, || path(shown.at, false))
                 } else {
                     0.
                 };
@@ -285,32 +302,24 @@ impl Ears {
             }
             match craft.source(world) {
                 Some(Source::Boots(who)) => contacts.boots(world, who, path),
-                Some(Source::Bench(wrench)) => contacts.wrench(card, wrench, path(shown.at, false)),
+                Some(Source::Bench(wrench)) => {
+                    contacts.wrench(card, wrench, || path(shown.at, false))
+                }
                 Some(Source::Road(v)) => {
                     if let Some(i) = slot {
-                        let route = path(shown.at, false);
-                        let mut machine = Machine::vehicle(route, v);
+                        let mut machine = Machine::vehicle(unseen(shown.at), v);
+                        // The gears of the craft with the player click with the engine off, too.
+                        if !machine.is_silent() || *card == here.card {
+                            machine.path = path(shown.at, false);
+                        }
+                        let route = machine.path;
                         let outlets = Machine::engine_offsets(v).map(|offset| {
                             let p = shown.at.translated((turn * offset).to_array());
                             (p, submerged(world, p))
                         });
                         radiate(&mut machine, outlets);
                         if route.audible() {
-                            for (foot, wheel) in machine.feet.iter_mut().zip(&v.wheels) {
-                                if foot.load > 0. {
-                                    let offset = DVec3::from(wheel.point) - DVec3::from(v.position);
-                                    let patch =
-                                        world.sample(shown.at.translated(offset.to_array()));
-                                    if foot.material == 1 {
-                                        foot.gravel_d50_m = patch.gravel_d50() as f32;
-                                    }
-                                    foot.wetness = if patch.water > 0. {
-                                        1.
-                                    } else {
-                                        patch.moisture as f32
-                                    };
-                                }
-                            }
+                            water::patches(world, shown.at, v, &mut machine);
                         }
                         tick.machines[i] = machine;
                     }
@@ -319,6 +328,16 @@ impl Ears {
                     let pose = boat.pose();
                     // One wake voice follows the nearer boat. Keep the skiff's
                     // motor in its own card slot even when both are running.
+                    let still = boat.rests()
+                        && *card != here.card
+                        && boat.vessel.drives.iter().all(|d| d.crank == 0.);
+                    let path = |source, wet| {
+                        if still {
+                            unseen(source)
+                        } else {
+                            path(source, wet)
+                        }
+                    };
                     let distance = DVec3::from(pose.at.relative_to(at)).length_squared();
                     if distance < nearest_wake {
                         let wake = water::water(boat, world, path(pose.at, false));
@@ -370,6 +389,9 @@ impl Ears {
                 }
                 None => {}
             }
+            if let Some(i) = slot {
+                contacts.screens[i] = screen.get();
+            }
         }
         contacts.collect(world, bodies, report, &tick, |point, surface| {
             if point.chart != at.chart {
@@ -418,6 +440,14 @@ impl Link {
         if let Some(bodies) = bodies {
             bodies.report_impacts(world, self.feed.as_ref().map(|_| 0.25));
         }
+    }
+    /// Which cards had a sight line to the ears since the last call.
+    #[cfg(test)]
+    pub fn looked_at(&mut self) -> [bool; FLEET.len()] {
+        self.contacts
+            .screens
+            .each_mut()
+            .map(|s| std::mem::take(s) != Default::default())
     }
     pub fn stroke(&mut self, at: Location, brush: oxel_ground::Brush) {
         if self.feed.is_some() {
@@ -482,6 +512,46 @@ mod connection {
         done.send(()).unwrap();
         output.recordings.wait();
         assert!(output.mixer().is_some());
+    }
+
+    /// Each parked craft, and the crate on the Divide, took five rays ten times a second, and
+    /// each ray asked for the ground of up to eighty places.
+    #[test]
+    fn nobody_looks_for_a_craft_that_makes_no_sound() {
+        let options = Options::parse_from(["lab", "--map", "grounds"]);
+        let site = options.site().unwrap();
+        let mut field = Field::new(options.map, site, 42, None);
+        let game = Game::new(&options, site, &mut field);
+        let camera = game.view();
+        let ears = Ears::new(&game, &camera.lens(camera.target, [800, 600], f64::MIN));
+        let (tx, _play) = oxel_audio::live::Playback::new(Traffic::<SLOTS>::default());
+        field.command(vec![
+            crate::field::tests::orders(false),
+            Command::Sound(Some(tx)),
+            Command::Listen(ears),
+        ]);
+        let at = game.pose.position.translated([12., 0., 20.]);
+        field.park(Card::find("sedan").unwrap(), at);
+        // It parks with the engine at idle, stops it in the first step and comes to rest.
+        for _ in 0..60 {
+            field.step(1. / 30.);
+        }
+        field.state();
+        field.looked_at();
+        for hz in [30., 60., 144.] {
+            let (mut heard, mut silent) = (0, 0);
+            for _ in 0..5 {
+                field.step(1. / hz);
+                field.state();
+                let looked = field.looked_at();
+                for (card, sounds) in field.road_sounds() {
+                    let slot = FLEET.iter().position(|c| c == card).unwrap();
+                    assert_eq!(looked[slot], sounds, "{} at {hz} Hz", card.key);
+                    if sounds { heard += 1 } else { silent += 1 }
+                }
+            }
+            assert!(heard > 0 && silent > 0, "{heard} heard, {silent} silent");
+        }
     }
 
     #[test]

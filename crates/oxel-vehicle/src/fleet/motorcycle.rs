@@ -12,7 +12,7 @@ use oxel_burn::{
 use oxel_systems::math::*;
 use std::sync::{Arc, LazyLock};
 
-/// See [`super`]. All of it with a rider of 75 kg is 0.78 m high, an estimate from bikes
+/// See [`super`]. All of it with a rider of 80 kg is 0.78 m high, an estimate from bikes
 /// that somebody weighed, and bears on its wheels with 47 and 53 %.
 pub const MIDDLE: Vec3 = [0., 0.853, -0.029];
 /// Pelvis at the saddle, from the seat marker in the model.
@@ -20,7 +20,9 @@ pub const SEAT: Vec3 = [0., 0.985 - MIDDLE[1], -0.32 - MIDDLE[2]];
 /// Half the wheelbase.
 const HALF: f64 = 0.775;
 /// Of the machine without wheels, 164 kg, and the rider.
-const MASS: f64 = 239.;
+const MASS: f64 = 164. + RIDER;
+/// The same clothed adult as the walker beside it.
+const RIDER: f64 = 80.;
 /// The steering axis leans back by this, and meets the ground so far ahead of the tyre.
 const RAKE: f64 = 26.5;
 const TRAIL: f64 = 0.139;
@@ -61,6 +63,28 @@ const REAR: Tyre = Tyre {
     ..FRONT
 };
 
+// Each guard or rail on the left has a matching one on the right.
+// Position on the model and estimated bearing length and width, metres.
+// The patch that stops the frame is also what marks and ploughs the bed.
+const GUARDS: [(Vec3, [f64; 2]); 12] = [
+    ([0.46, 1.24, 0.33], [0.1, 0.085]),   // hand guard
+    ([0.20, 0.375, -0.12], [0.11, 0.05]), // peg
+    ([0.10, 0.23, 0.12], [0.21, 0.13]),   // skid plate
+    ([0.12, 0.25, -0.1], [0.17, 0.14]),
+    ([0.27, 0.51, 0.29], [0.08, 0.15]), // engine guards
+    ([0.20, 0.45, -0.06], [0.17, 0.12]),
+    ([0.12, 0.98, -1.02], [0.09, 0.07]), // tail
+    ([0.18, 1.1, 0.65], [0.12, 0.09]),   // lamp
+    ([0.05, 0.92, 1.02], [0.08, 0.055]), // nose
+    ([0.2, 1.05, 0.2], [0.20, 0.14]),    // tank
+    ([0.23, 0.55, -0.98], [0.11, 0.09]), // rear rack
+    ([0.21, 0.85, -0.62], [0.12, 0.075]),
+];
+
+pub(crate) fn guard(spot: usize) -> Option<[f64; 2]> {
+    GUARDS.get(spot / 2).map(|&(_, shape)| shape)
+}
+
 pub fn motorcycle() -> Arc<Build> {
     static ONE: LazyLock<Arc<Build>> = LazyLock::new(|| Arc::new(build()));
     ONE.clone()
@@ -100,6 +124,8 @@ fn build() -> Build {
         mass: 16.,
         inertia: 0.75,
         brake: 700.,
+        // Estimates: two discs at the front, a disc, the chain and the gearbox at the rear.
+        drags: 1.8,
         arch: 0.,
     };
     // The end of the swingarm goes down and a little ahead.
@@ -128,6 +154,7 @@ fn build() -> Build {
         mass: 24.,
         inertia: 1.15,
         brake: 350.,
+        drags: 2.6,
         arch: 0.,
     };
     let engine = Make {
@@ -145,25 +172,7 @@ fn build() -> Build {
             // Estimates from 11 to 12.5, 22 to 25 and 15 to 17 kg m² of such machines
             // (Sharp and others 2004), without wheels, and a rider half a metre above.
             inertia: Axes([36., 20., 23.]),
-            // Hand guards, pegs, bash plate, guards of the engine, tail, lamps, tank and
-            // the frame for its cases.
-            points: from(
-                MIDDLE,
-                mirrored(&[
-                    [0.46, 1.24, 0.33],
-                    [0.24, 0.36, -0.1],
-                    [0.1, 0.23, 0.12],
-                    [0.12, 0.25, -0.1],
-                    [0.27, 0.5, 0.2],
-                    [0.27, 0.37, -0.1],
-                    [0.15, 0.95, -1.03],
-                    [0.18, 1.1, 0.65],
-                    [0.05, 0.92, 1.02],
-                    [0.2, 1.05, 0.2],
-                    [0.23, 0.55, -0.95],
-                    [0.23, 0.85, -0.65],
-                ]),
-            ),
+            points: from(MIDDLE, mirrored(&GUARDS.map(|(at, _)| at))),
             shell: boxes(
                 MIDDLE,
                 &[
@@ -244,28 +253,26 @@ fn build() -> Build {
         // 184 to 190 km/h, as testers found.
         governed: 52.,
         rider: Some(Rider {
-            // From upright to 30 degrees in 0.5 to 1 s (Cossalter 2006).
-            quick: 4.5,
-            calm: 0.9,
-            lifts: 0.25,
-            // Judge launch slip at walking pace. Using twice that speed let
-            // the tread run a metre per second faster than a buried hub.
-            rolls: 1.5,
+            stops: 0.48,
+            trail: 0.72,
             // Keep pushing until both feet have to come up at a brisk walk.
             pace: 2.,
-            spins: [0.15, 0.6],
-            minds: 1.,
             throws: 15.,
             stands: 2.5,
-            // Riders on loose ground put a foot out at up to about 30 km/h.
-            dabs: 9.,
+            // Riders on loose ground put a foot out at up to about 15 km/h.
+            dabs: 4.5,
             foot: place([0.38, 0., -0.1]),
             // Peak force in a catch, about twice the rider's weight.
             leg: 1600.,
-            weighs: 75.,
-            paddles: 300.,
+            weighs: RIDER,
+            // Of one leg. The sole's pressure and the ground still limit this to what that
+            // supporting leg can transmit.
+            paddles: 450.,
+            stands_up: 4.,
+            sits_down: 8.,
             falls: 1.1,
-            backs: 1.,
+            tips: 0.03,
+            backs: 0.46,
             ..Rider::default()
         }),
     }

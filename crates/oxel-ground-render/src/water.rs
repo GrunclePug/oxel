@@ -34,6 +34,9 @@ params! {
         /// Quality level of water mirrors, shadows and refraction (off, simple, fast, full).
         /// Off skips water passes and allocates nothing.
         pub look: WaterLook = WaterLook::Full, "mirrors and shadows";
+        /// Trace water reflections at half resolution and upsample along depth and normals.
+        /// Off: it still loses colour and fine ripples of what stands close to the water.
+        pub half_mirrors: bool = false, "half-resolution mirrors";
         /// Measured optical water type for this body of water (humic forest, clear mountain,
         /// glacial flour, muddy).
         pub kind: WaterKind = WaterKind::ClearMountain, "kind";

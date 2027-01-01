@@ -49,6 +49,9 @@ params! {
         pub crease_fold: f64 = 0.02, "rod crease fold" [0.005..=0.1, "rad", 0.005];
         /// Water film thickness squeezed out under a resting body.
         pub water_film: f64 = 2e-3, "squeezed water film" [5e-4..=0.02, unit::MILLIMETRE, 5e-4];
+        /// Water shallower than this share of the deepest around a body says less about the
+        /// level that it floats at.
+        pub thin_water: f64 = 0.1, "thin water below" [0.01..=1., unit::PERCENT, 0.01];
         /// Bed proximity below which the water film squeezes out.
         pub bed_close: f64 = 0.05, "bed squeeze distance" [0.01..=0.2, "m", 0.01];
         /// Initial sink depth estimate on first ground contact.

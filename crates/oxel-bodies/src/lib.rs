@@ -264,6 +264,15 @@ impl Bodies {
         graph.edit(&self.ports.pieces).leave(body);
         true
     }
+    /// The same for one that nobody is near enough to see, and that comes back when somebody is.
+    /// Until then water fills its place, so that it leaves no wave. See [`Domain::put_away`].
+    pub fn put_away(&self, world: &mut Domain, body: Slot) -> bool {
+        let yard = world.graph().look(&self.yard);
+        let holds = yard.displaced(body).map(<[_]>::to_vec);
+        drop(yard);
+        world.put_away(&holds.unwrap_or_default());
+        self.remove(world, body)
+    }
     /// Let the shape of a body decide what the ground does with it. It cuts in with
     /// its edges, sinks, heaps up soil ahead of it and leaves a furrow, where others
     /// stand on what is below them. For a spade, a stake, an anchor or the blade of a
@@ -439,6 +448,130 @@ impl Bodies {
 mod coat_tests {
     use super::*;
     use oxel_ground::Column;
+
+    #[test]
+    fn a_coat_moves_the_balance_point_without_recutting_the_box() {
+        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: -3.,
+            water_level: Some(0.),
+            ..Column::default()
+        });
+        let bodies = Bodies::join(&mut world);
+        let slot = bodies.add(
+            &mut world,
+            Solid::new(Shape::cuboid([0.5; 3]), 350.),
+            Pose::at(Location::ZERO).turned(Y, 0.3),
+        );
+        world.step_empty(oxel_systems::TICK, Location::ZERO);
+        let ends = |world: &Domain| {
+            let yard = world.graph().look(&bodies.yard);
+            let entry = yard.entries.get(slot).unwrap();
+            let cuts = entry.cuts.get().expect("a wet box keeps its slices");
+            let body = bodies.state(world, slot).unwrap();
+            let engine = &yard.bubbles[&entry.bubble].world.bodies[entry.handle];
+            cuts.placed(1, water::Motion::of(engine))
+                .into_iter()
+                .map(|s| body.at.translated(s.low))
+                .collect::<Vec<_>>()
+        };
+        let before = ends(&world);
+        assert!(!before.is_empty());
+        for kg in [35., 7., 0.] {
+            bodies.weigh(
+                &mut world,
+                slot,
+                kg,
+                [0.5 * kg, 0., 0.],
+                [0.25 * kg, 0., 0., 0., 0., 0.],
+            );
+            let after = ends(&world);
+            assert_eq!(before.len(), after.len());
+            for (a, b) in before.iter().zip(after) {
+                assert!(oxel_systems::math::norm(a.relative_to(b)) < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn a_coated_box_keeps_its_skin_when_the_solver_is_restored() -> std::io::Result<()> {
+        let mut world = Domain::new_empty(oxel_ground::TestBed::default());
+        let bodies = Bodies::join(&mut world);
+        let slot = bodies.throw(
+            &mut world,
+            Solid::new(Shape::cuboid([0.5; 3]), 350.),
+            Pose::at(Location::new(0., 2., 0.)),
+            [0.; 3],
+            [0., 0., 2.],
+        );
+        bodies.weigh(
+            &mut world,
+            slot,
+            35.,
+            [17.5, 0., 0.],
+            [8.75, 0., 0., 0., 0., 0.],
+        );
+        world.step_empty(oxel_systems::TICK, Location::ZERO);
+        let data = state::encode(&bodies, &world, slot)?;
+        let mut fresh = Domain::new_empty(oxel_ground::TestBed::default());
+        let other = Bodies::join(&mut fresh);
+        let copy = state::Loose::decode(&data)?.restore(&other, &mut fresh)?;
+        let offset = |w: &Domain, b: &Bodies, id| {
+            w.graph()
+                .look(&b.ports.pieces)
+                .get(id)
+                .unwrap()
+                .iter()
+                .next()
+                .unwrap()
+                .at
+        };
+        assert_eq!(offset(&world, &bodies, slot), offset(&fresh, &other, copy));
+        for kg in [7., 0.] {
+            for (w, b, id) in [(&mut world, &bodies, slot), (&mut fresh, &other, copy)] {
+                b.weigh(
+                    w,
+                    id,
+                    kg,
+                    [kg * 0.5, 0., 0.],
+                    [kg * 0.25, 0., 0., 0., 0., 0.],
+                );
+                w.step_empty(oxel_systems::TICK, Location::ZERO);
+            }
+            assert_eq!(bodies.state(&world, slot), other.state(&fresh, copy));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_coat_does_not_move_a_weld_on_the_box() {
+        for already_wet in [false, true] {
+            let mut world = Domain::new_empty(oxel_ground::TestBed::default());
+            let bodies = Bodies::join(&mut world);
+            let [a, b] = [0., 1.].map(|x| {
+                bodies.add(
+                    &mut world,
+                    Solid::new(Shape::cuboid([0.5; 3]), 350.),
+                    Pose::at(Location::new(x, 5., 0.)),
+                )
+            });
+            let coat = |w: &mut Domain| {
+                bodies.weigh(w, a, 35., [17.5, 0., 0.], [8.75, 0., 0., 0., 0., 0.]);
+            };
+            if already_wet {
+                coat(&mut world);
+            }
+            bodies.link(&mut world, a, b, Joint::weld([0.5, 0., 0.], [-0.5, 0., 0.]));
+            if !already_wet {
+                coat(&mut world);
+            }
+            for _ in 0..12 {
+                world.step_empty(oxel_systems::TICK, Location::ZERO);
+                let at = |id| bodies.pose(&world, id).unwrap().at;
+                let gap = at(b).relative_to(at(a))[0] - 1.;
+                assert!(gap.abs() < 1e-6, "change of distance at the weld {gap} m");
+            }
+        }
+    }
 
     #[test]
     fn coat_weight_shifts_mass_com_inertia_and_draught() {

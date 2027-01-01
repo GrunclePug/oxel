@@ -832,6 +832,107 @@ fn a_wet_body_dries_while_sleeping() {
     );
 }
 
+/// The same two faces still touch after shifting the upper box's centre of mass.
+#[test]
+fn a_changing_coat_does_not_lift_a_stack() {
+    let mut world = soil([0.; 4]);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.5; 3]), 350.);
+    bodies.lay(&mut world, wood.clone(), at(0., 0.5, 0.), true);
+    let upper = bodies.add(&mut world, wood, at(0., 1.5, 0.));
+    run(&mut world, 1.);
+    let y = height(&world, &bodies, upper);
+    assert!((y - 1.5).abs() < 0.002);
+    for kg in [35., 0.] {
+        bodies.weigh(
+            &mut world,
+            upper,
+            kg,
+            [0., -0.5 * kg, 0.],
+            [0., 0.25 * kg, 0., 0., 0., 0.],
+        );
+        for _ in 0..12 {
+            world.step_empty(TICK, Location::ZERO);
+            let up = height(&world, &bodies, upper) - y;
+            assert!(up.abs() < 0.002, "a {kg} kg coat moved the box up {up} m");
+        }
+    }
+}
+
+/// Two corners of one heightfield. Nobody touches the cut until the second ball arrives.
+#[test]
+fn digging_in_the_far_corner_does_not_keep_a_ball_awake() {
+    use oxel_ground::{Brush, Tool};
+    let mut world = soil([0.; 4]);
+    let bodies = Bodies::join(&mut world);
+    let ball = Solid::new(Shape::ball(0.15), 2200.);
+    let first = bodies.add(&mut world, ball.clone(), at(0.4, 0.15, 0.4));
+    let far = Location::new(1.7, 0., 1.7);
+    let cut = Brush {
+        tool: Tool::Excavate,
+        radius: 0.5,
+        strength: 0.4,
+        ..Brush::default()
+    };
+    for _ in 0..90 {
+        world.brush(far, cut, TICK);
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(world.sample(far).height < -0.08);
+    assert!(
+        bodies.rests(&world, first),
+        "the far edge kept resetting sleep"
+    );
+    let second = bodies.add(&mut world, ball, at(1.7, 0.15, 1.7));
+    run(&mut world, 0.4);
+    assert!(
+        height(&world, &bodies, second) < 0.09,
+        "stale ground at the cut"
+    );
+    world.brush(Location::new(0.4, 0., 0.4), cut, 1.);
+    world.step_empty(TICK, Location::ZERO);
+    assert!(
+        !bodies.rests(&world, first),
+        "a cut under the ball must wake it"
+    );
+}
+
+/// A zero impulse with non-default chart axes must not wake a sleeping body,
+/// and a raised stacked box ignores shallow ground edits well below its base.
+#[test]
+fn a_stacked_box_and_zero_push_keep_sleep() {
+    use oxel_ground::{Brush, Tool};
+    let mut world = soil([0.; 4]);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.5; 3]), 350.);
+    let base = bodies.lay(&mut world, wood.clone(), at(0., 0.5, 0.), true);
+    let upper = bodies.add(&mut world, wood, at(0., 1.5, 0.));
+    let cut = Brush {
+        tool: Tool::Excavate,
+        radius: 0.9,
+        strength: 0.3,
+        ..Brush::default()
+    };
+    for _ in 0..90 {
+        world.brush(Location::new(0., 0., 0.), cut, TICK);
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(world.sample(Location::ZERO).height < -0.05);
+    assert!(bodies.rests(&world, upper), "ground 1 m below reset sleep");
+    let pos = bodies.state(&world, upper).unwrap().at;
+    bodies.push(&mut world, upper, pos, [0.; 3]);
+    world.step_empty(TICK, Location::ZERO);
+    assert!(bodies.rests(&world, upper), "zero push woke a sleeper");
+    bodies.remove(&mut world, base);
+    bodies.push(&mut world, upper, pos, [0., -1., 0.]);
+    run(&mut world, 1.0);
+    assert!(
+        height(&world, &bodies, upper) < 0.48,
+        "stale floor after removing base: y={}",
+        height(&world, &bodies, upper)
+    );
+}
+
 #[test]
 fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
     use oxel_ground::{Brush, Tool};
@@ -877,5 +978,246 @@ fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
     assert!(
         !bodies.rests(&world, sleeper),
         "excavating under sleeper must still wake it"
+    );
+}
+
+/// Moving the focus away coarsens or evicts a far tile without waking a dry sleeper on it;
+/// when the tile returns to fine detail after an excavation under the sleeper, it wakes and drops.
+#[test]
+fn coarsened_tile_keeps_sleeper_asleep_and_wakes_on_edit() {
+    use oxel_ground::{Brush, Tool};
+    let bank = |[x, _]: [f64; 2]| Column {
+        height: 0.12 * x,
+        hardness: 0.2,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_empty(bank);
+    let bodies = Bodies::join(&mut world);
+    let spot = Location::new(0.4, 0., 0.4);
+    let base_y = world.sample(spot).height;
+    let stone = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 2200.);
+    let sleeper = bodies.lay(&mut world, stone, at(0.4, base_y + 0.2, 0.4), false);
+    // Register the sleeper while the tile is resident at fine resolution.
+    for _ in 0..30 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(bodies.rests(&world, sleeper), "sleeper should start asleep");
+    // Move the focus 300 m away so tiles near the sleeper coarsen and evict.
+    let far = Location::new(300., 0., 0.);
+    for tick in 0..180 {
+        world.step_empty(TICK, far);
+        assert!(
+            bodies.rests(&world, sleeper),
+            "coarsening/evicting distant tile must not wake sleeper (tick {tick})"
+        );
+    }
+    // Return focus to the sleeper with no edits: it must remain asleep.
+    for tick in 0..30 {
+        world.step_empty(TICK, Location::ZERO);
+        assert!(
+            bodies.rests(&world, sleeper),
+            "returning to unedited tile must not wake sleeper (tick {tick})"
+        );
+    }
+    // Move far away again, then excavate beneath the sleeper and return.
+    for _ in 0..120 {
+        world.step_empty(TICK, far);
+    }
+    let cut = Brush {
+        tool: Tool::Excavate,
+        radius: 0.6,
+        strength: 0.8,
+        ..Brush::default()
+    };
+    world.brush(spot, cut, 0.5);
+    world.step_empty(TICK, far);
+    for _ in 0..60 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    let after_y = height(&world, &bodies, sleeper);
+    assert!(
+        after_y < base_y + 0.14,
+        "sleeper should wake and drop into excavation on return (before={}, after={after_y})",
+        base_y + 0.2
+    );
+    // Also verify laying a sleeper on an already-distant (coarse/unloaded) sloped tile
+    // stays asleep when focus arrives and still wakes on a subsequent excavation.
+    for _ in 0..120 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    let far_spot = Location::new(300.1, 0., 0.1);
+    let far_y = world.sample(far_spot).height;
+    let far_stone = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 2200.);
+    let remote = bodies.lay(&mut world, far_stone, at(300.1, far_y + 0.2, 0.1), false);
+    for _ in 0..15 {
+        world.step_empty(TICK, Location::ZERO);
+    }
+    assert!(
+        bodies.rests(&world, remote),
+        "remote sleeper on coarse slope should stay asleep"
+    );
+    for tick in 0..45 {
+        world.step_empty(TICK, far_spot);
+        assert!(
+            bodies.rests(&world, remote),
+            "refining sloped tile under laid sleeper must not wake it (tick {tick})"
+        );
+    }
+    world.brush(far_spot, cut, 0.5);
+    for _ in 0..60 {
+        world.step_empty(TICK, far_spot);
+    }
+    let remote_after = height(&world, &bodies, remote);
+    assert!(
+        remote_after < far_y + 0.14,
+        "remote sleeper should wake and drop on later excavation (before={}, after={remote_after})",
+        far_y + 0.2
+    );
+    // Excavating beneath a coarse-laid sleeper *before* focus ever reaches it must also wake it.
+    let pre_spot = Location::new(-300.1, 0., 0.1);
+    let pre_y = world.sample(pre_spot).height;
+    let pre_stone = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 2200.);
+    let pre_cut = bodies.lay(&mut world, pre_stone, at(-300.1, pre_y + 0.2, 0.1), false);
+    for _ in 0..10 {
+        world.step_empty(TICK, far_spot);
+    }
+    assert!(bodies.rests(&world, pre_cut));
+    world.brush(pre_spot, cut, 0.6);
+    for _ in 0..60 {
+        world.step_empty(TICK, pre_spot);
+    }
+    let pre_after = height(&world, &bodies, pre_cut);
+    assert!(
+        pre_after < pre_y + 0.14,
+        "coarse-laid sleeper excavated before focus arrival should wake and drop (before={}, after={pre_after})",
+        pre_y + 0.2
+    );
+}
+
+/// Fast-spinning bodies stay clean above soft soil and on hard ground, and still dig a pit
+/// when dropped fast onto soft sand.
+#[test]
+fn dig_precheck_preserves_soft_impact_and_hard_ground_stops() {
+    let part_a = Part::new(Shape::cuboid([0.25, 0.2, 0.25]), 1600.).at([0., -0.1, 0.]);
+    let part_b = Part::new(Shape::cuboid([0.2, 0.15, 0.2]), 1600.).at([0., 0.2, 0.]);
+    let boulder = Solid::of([part_a, part_b]);
+
+    // 1. Tumbling drop onto soft sand must still dig in and settle below undisturbed surface.
+    let mut soft = soil([0., 2., 0., 0.]);
+    let bodies = Bodies::join(&mut soft);
+    let dropped = bodies.throw(
+        &mut soft,
+        boulder.clone(),
+        at(0., 3.2, 0.),
+        [0., -3., 0.],
+        [4., 0., 2.],
+    );
+    run(&mut soft, 1.5);
+    let pit_bed = soft.sample(Location::ZERO).height;
+    let settled_y = height(&soft, &bodies, dropped);
+    assert!(
+        pit_bed < -0.05 && settled_y < 0.35,
+        "fast tumbling drop onto soft sand should dig a pit (bed={pit_bed:.4}, y={settled_y:.4})"
+    );
+
+    // 2. Same tumbling drop onto bare rock must not excavate or sink below the surface.
+    let mut hard = soil([0.; 4]);
+    let hard_bodies = Bodies::join(&mut hard);
+    let on_rock = hard_bodies.throw(
+        &mut hard,
+        boulder,
+        at(0., 1.8, 0.),
+        [0., -3., 0.],
+        [4., 0., 2.],
+    );
+    run(&mut hard, 1.5);
+    let rock_y = height(&hard, &hard_bodies, on_rock);
+    assert!(
+        rock_y > 0.1,
+        "tumbling body on bare rock must stay above rock surface (y={rock_y:.4})"
+    );
+}
+
+/// A non-frail 2 m horizontal timber rotating at 24 rad/s with stationary COM must rebuild
+/// a cached heightfield slab when a fresh ridge sits inside its angular sweep (outside linear + 5 cm).
+#[test]
+fn rotating_timber_hits_freshly_edited_ridge_in_its_sweep() {
+    let flat_rock = |_: [f64; 2]| Column {
+        height: 0.,
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(flat_rock, [[-1., -1.], [4., 4.]]);
+    let bodies = Bodies::join(&mut world);
+    // Warm and cache tile [0, 0]'s flat heightfield slab via a nearby awake body in the same bubble.
+    let anchor = Solid::new(Shape::cuboid([0.15; 3]), 800.);
+    let _seed = bodies.add(&mut world, anchor, at(0.4, 0.25, 0.4));
+    world.step_empty(TICK, Location::new(1., 0., 1.));
+
+    // Raise a +0.6 m ridge at cell [13, 4] (x ~= 1.898 m, z ~= 0.633 m): strictly outside
+    // the timber's start-of-tick z in [0.92, 1.08] + 0.05 m margin (z >= 0.87 -> vertex row z >= 5),
+    // yet squarely inside the +X end's 1-tick sweep at 24 rad/s (z down to ~0.53 m).
+    let cell = oxel_ground::CELL;
+    let ridge_at = Location::at_cell(13, 4).translated([0.5 * cell, 0., 0.5 * cell]);
+    let disk_r = 0.05;
+    let factor = cell * cell / (std::f64::consts::PI * disk_r * disk_r);
+    world.release_column(ridge_at, disk_r, 0.6 * factor, Material::Sand);
+    assert!(
+        world.sample(ridge_at).height > 0.5,
+        "ridge should stand > 0.5 m high (got {})",
+        world.sample(ridge_at).height
+    );
+
+    let timber = Solid::new(Shape::cuboid([1.0, 0.08, 0.08]), 600.);
+    let one = bodies.throw(
+        &mut world,
+        timber,
+        at(1.0, 0.09, 1.0),
+        [0., 0., 0.],
+        [0., 24., 0.],
+    );
+    world.step_empty(TICK, Location::new(1., 0., 1.));
+
+    let wy = bodies.state(&world, one).unwrap().twist[4];
+    assert!(
+        wy < 16.,
+        "rotating timber swept past freshly edited ridge without rebuilding cached slab (wy={wy:.3} rad/s)"
+    );
+}
+
+/// A rotating non-frail timber whose stationary COM and start-of-tick AABB + 5 cm stay strictly
+/// inside tile [0, 0] must still load neighbouring tile [0, 1] when its angular sweep crosses into it.
+#[test]
+fn rotating_timber_loads_neighbor_tile_across_boundary() {
+    // Tile [0, 0] vertices run through z = 16 (z = 16.5 * CELL = 2.3203 m); cell row z >= 17
+    // (z >= 2.39 m) belongs strictly to neighbouring tile [0, 1].
+    let wall = |[_, z]: [f64; 2]| Column {
+        height: if z >= 2.38 { 0.6 } else { 0. },
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(wall, [[-1., 0.], [4., 4.5]]);
+    let bodies = Bodies::join(&mut world);
+    let focus = Location::new(1.0, 0., 2.25);
+
+    // Timber COM at z = 2.18 m, half_z = 0.08 m -> max z = 2.26 m; +0.05 m = 2.31 m < 2.3203 m.
+    // Spinning at -24 rad/s sweeps the +X tip to z ~= 2.57 m, deep into the +0.6 m wall on tile [0, 1].
+    let timber = Solid::new(Shape::cuboid([1.0, 0.08, 0.08]), 600.);
+    let one = bodies.throw(
+        &mut world,
+        timber,
+        at(1.0, 0.09, 2.18),
+        [0., 0., 0.],
+        [0., -24., 0.],
+    );
+    world.step_empty(TICK, focus);
+
+    let wy = bodies.state(&world, one).unwrap().twist[4];
+    assert!(
+        wy > -16.,
+        "rotating timber swept into neighbouring tile [0, 1] wall without loading tile (wy={wy:.3} rad/s)"
     );
 }

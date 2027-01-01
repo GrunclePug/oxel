@@ -1255,6 +1255,7 @@ impl Dynamics {
         let steady = before == weather;
         let soil = self.bank.soil;
         crate::workers::zip(&mut map.patches, &mut self.totals, |tile, row| {
+            let fed_film = std::mem::take(&mut tile.fed_film);
             if !tile.active {
                 return;
             }
@@ -1541,7 +1542,8 @@ impl Dynamics {
                 let c = &tile.data[i];
                 let w = &c.env.water;
                 wet |= w.depth > 0.;
-                if w.depth > least && tile.film.contains(i) {
+                if w.depth > least && tile.film.contains(i) || w.depth > 0. && fed_film.contains(i)
+                {
                     film.mark(i);
                 }
                 let u = w.vx.hypot(w.vz);
@@ -1755,11 +1757,15 @@ fn silted(was: &[f64; 4], now: &[f64; 4]) -> f64 {
     moved / (DIAMETER_M + was.iter().sum::<f64>()).min(0.05)
 }
 
-/// Films keep their tiles busy until they are as thin as this, m. Under a sky that is a
-/// thousandth of a millimetre, which dries up in seconds. On bare rock nothing soaks in,
-/// and thinner ones ran on over the land for ever, a cell with each tick.
+/// A submicron residue stays in the water inventory. Outside an enclosed
+/// test bed it no longer needs a fine hydraulic stencil to move runoff.
+/// New melt and discharges still get their receiving faces.
 fn least_film(map: &Atlas) -> f64 {
-    if map.under_sky { 1e-6 } else { 0. }
+    if map.under_sky || map.site.walls().is_none() {
+        1e-6
+    } else {
+        0.
+    }
 }
 
 /// Local sources act on the connected stocks in this column only.
@@ -2155,7 +2161,8 @@ mod tests {
         }
         let src = &mut map.patches[left];
         let i = 8 * 16 + 15;
-        src.data[i].env.water.depth = 1e-7;
+        let pulse = 1e-5;
+        src.data[i].env.water.depth = pulse;
         src.data[i].env.water.vx = 0.25;
         src.draining = true;
         src.film.mark(i);
@@ -2190,7 +2197,7 @@ mod tests {
             .flat_map(|t| &t.data)
             .map(|c| c.env.water.depth)
             .sum::<f64>();
-        assert!((total - (384. * 0.375 + 1e-7)).abs() < 1e-12);
+        assert!((total - (384. * 0.375 + pulse)).abs() < 1e-12);
     }
     #[test]
     fn a_film_hands_off_to_the_receiver_when_the_source_soaks_in() {
@@ -2219,7 +2226,8 @@ mod tests {
                 c.sync();
             }
             let c = &mut t.data[i];
-            c.env.water.depth = 1e-7;
+            let pulse = 1e-5;
+            c.env.water.depth = pulse;
             c.env.water.vx = sign as f64 * 0.2;
             t.wet = true;
             t.draining = true;
@@ -2237,10 +2245,13 @@ mod tests {
                 &mut trace,
             );
             let received = m.patches[b].data[j].env.water.depth;
-            assert!(received > 0.);
+            assert!(
+                received > 0. && received < 1e-6,
+                "receiver got {received:e} m"
+            );
             assert_eq!(m.patches[a].data[i].env.water.depth, 0.);
             assert!(!m.patches[a].draining);
-            assert!((trace.water_m3 - 1e-7 * CELL * CELL).abs() < 1e-20);
+            assert!((trace.water_m3 - pulse * CELL * CELL).abs() < 1e-20);
             assert!(
                 m.patches[b].draining && m.patches[b].film.any(),
                 "lost {received:e} m heading {sign}"
@@ -2253,10 +2264,9 @@ mod tests {
             }
         }
     }
-    /// Nothing soaks into rock, so the last of a film there runs on, ever thinner. Under
-    /// a sky, which dries it up, that keeps no tile busy.
+    /// The residue stays on bare rock, without keeping the hydraulic stencil.
     #[test]
-    fn a_trace_of_water_on_rock_keeps_no_tile_busy_under_a_sky() {
+    fn a_trace_of_water_on_rock_keeps_no_tile_busy() {
         use crate::{Column, Domain, Location};
         let busy = |depth: f64, sky: bool| {
             let mut w = Domain::new_empty(|[x, _]: [f64; 2]| Column {
@@ -2283,7 +2293,7 @@ mod tests {
             w.bed.map.patches.iter().filter(|t| t.film.any()).count()
         };
         assert!(busy(1e-3, true) > 0);
-        assert!(busy(1e-8, false) > 0);
+        assert_eq!(busy(1e-8, false), 0);
         assert_eq!(busy(1e-8, true), 0);
     }
     #[test]

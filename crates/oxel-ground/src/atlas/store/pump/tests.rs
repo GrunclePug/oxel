@@ -4,6 +4,7 @@ use crate::{Column, Domain, Imprints, Texel};
 
 mod edits;
 mod errors;
+mod moored;
 mod stalls;
 mod timing;
 

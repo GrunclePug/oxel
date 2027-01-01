@@ -168,3 +168,72 @@ pub fn profile() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "three complete eight-driver mud drives"]
+fn the_host_keeps_the_same_poses_and_ground_at_every_worker_count() -> Result<()> {
+    // The solver pool is shared for the life of the process. Give every
+    // size a fresh host, with the same commands and stores as --profile-traffic.
+    const CHILD: &str = "OXEL_MUD_DRIVE";
+    const STAMP: &str = "host-state ";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = tempfile::tempdir()?;
+        let mut game = Game::open(&dir.path().join("mud"), 5, Scene::GROUNDS)?;
+        let mut poses = Vec::new();
+        for (name, count) in PHASES {
+            for k in 0..count {
+                for i in 0..SEATS {
+                    game.apply(i, command(name, i, k))?;
+                }
+                for _ in 0..3 {
+                    game.step();
+                    if name == "drive" {
+                        let frame = game.guests.view(&game.domain);
+                        ensure!(frame.len() == SEATS);
+                        poses.extend(frame.into_iter().map(|row| row.pose));
+                    }
+                }
+            }
+        }
+        ensure!(poses.len() == 180 * SEATS && game.dug == [20; SEATS]);
+        let vehicles = oxel_chunks::digest(&state::encode(*b"POSE", 1, &poses)?);
+        let ground = oxel_chunks::digest(&game.domain.checkpoint_with_body_rows()?);
+        game.saves.finish()?;
+        println!("{STAMP}{vehicles:02x?} {ground:02x?}");
+        return Ok(());
+    }
+    let drive = |threads: usize| -> Result<String> {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--nocapture",
+                "the_host_keeps_the_same_poses_and_ground_at_every_worker_count",
+            ])
+            .env(CHILD, "1")
+            .env("OXEL_GROUND_WORKERS", threads.to_string())
+            .env("RAYON_NUM_THREADS", threads.to_string())
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{threads} workers: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = String::from_utf8(output.stdout)?;
+        let stamp = report
+            .lines()
+            .find_map(|l| l.split_once(STAMP).map(|(_, stamp)| stamp))
+            .context("child did not finish the drive")?;
+        println!("{threads} workers {stamp}");
+        Ok(stamp.to_owned())
+    };
+    let serial = drive(1)?;
+    for n in [6, 8] {
+        assert_eq!(
+            drive(n)?,
+            serial,
+            "{n} workers changed a pose or the ground"
+        );
+    }
+    Ok(())
+}

@@ -222,6 +222,8 @@ pub struct FullStep<'a> {
 }
 
 struct Kick<const W: usize> {
+    /// Most wheel torque the clutch can take on overrun, N m.
+    drag: f64,
     motion: Motion<W>,
     brakes: [f64; W],
     free_guides: [bool; W],
@@ -322,7 +324,14 @@ impl Vehicle {
         if !controls.throttle.is_finite() {
             controls.throttle = 0.;
         }
-        self.pedal.read(&mut controls, &self.build.aids, dt);
+        if self.build.rider.is_some() {
+            // The rider always has the same controls, clutch and brake valves.
+            // A second press changes neither the gearing nor the hand on the lever.
+            controls.help = DrivingHelp::Some;
+            self.seat_rider(controls.engine_off);
+        } else {
+            self.pedal.read(&mut controls, &self.build.aids, dt);
+        }
         self.tyre = controls.tyre;
         let reaction = if detail == Detail::Far && self.can_simplify() {
             self.far(dt, controls, ground)
@@ -430,14 +439,22 @@ impl Vehicle {
     ) -> Kick<W> {
         let pulled = |a: &&Axle| a.pulls(controls.four_wheel_drive);
         let driven = || build.axles.iter().filter(pulled).flat_map(Axle::all);
-        let hands = self.drives(controls);
-        let hands = match &build.rider {
-            Some(rider) => self.rides(rider, hands, ground, h),
-            None => self.loose_help(hands, driven()).0,
+        self.swing_stand(h);
+        let mut hands = self.drives(controls);
+        let riding = match &build.rider {
+            Some(rider) => self.takes_bars(rider, &mut hands, h).then_some(rider),
+            None => {
+                hands = self.loose_help(hands, driven()).0;
+                None
+            }
         };
-        let bites = h / build.aids.bites.max(h);
         let pressed = f64::from(u8::from(hands.controls.brake));
-        self.braking += (pressed - self.braking).clamp(-bites, bites);
+        if build.rider.is_some() {
+            self.braking = pressed;
+        } else {
+            let bites = h / build.aids.bites.max(h);
+            self.braking += (pressed - self.braking).clamp(-bites, bites);
+        }
         self.pressed = hands.controls.brake || hands.controls.handbrake;
         let mean = driven().map(|i| self.wheels[i].omega).sum::<f64>() / count;
         let around = Around {
@@ -450,8 +467,16 @@ impl Vehicle {
             dries: build.aids.dries,
             idle_release: build.aids.idle_release,
             unhurried: controls.help.shifts(controls.keys, &build.aids),
+            rider_roll: build.rider.as_ref().map(|r| self.rolls(r)),
+            keeps: build
+                .rider
+                .as_ref()
+                .is_some_and(|r| self.shaken(r, hands.controls.steer)),
         };
         self.power.step(hands.controls, around, h);
+        if let Some(rider) = riding {
+            hands = self.rides(rider, hands, ground, h);
+        }
         self.substep::<W>(h, hands, build, ground)
     }
     /// Steering and throttle on loose ground, and whether to keep controlling
@@ -531,13 +556,14 @@ impl Vehicle {
         let rolls = self.wheels.iter().any(|w| w.grounded);
         let against = controls.throttle * ahead < 0.;
         let back = rolls && against && ahead.abs() > self.build.aids.turns_back;
-        if back && self.build.rider.is_some() {
-            // Who balances takes both brakes, and as much of them as the front wheel holds.
+        let rides = self.build.rider.is_some();
+        if back && rides && controls.throttle < 0. {
+            // Who balances takes both brakes.
             (controls.throttle, controls.brake) = (0., true);
         } else if back && controls.throttle < 0. {
             // The pedal for the way back holds the rear axle until it nearly stands.
             (controls.throttle, controls.handbrake) = (0., true);
-        } else if back {
+        } else if back && !rides {
             // The brakes help an engine that pulls against the roll.
             controls.brake = true;
         }
@@ -557,7 +583,8 @@ impl Vehicle {
             brakes: 1.,
             eases: 1.,
             bears: f64::INFINITY,
-            leans: 0.,
+            posture: [0.; 3],
+            leg: Default::default(),
         }
     }
     /// Whether nothing holds a wheel up, neither the ground nor a body that lies on it. The
@@ -580,7 +607,11 @@ impl Vehicle {
         // stop. Under support put both spring and damper at the same
         // time as the normal impulse, keeping static equilibrium exact.
         let bites = self.braking * hands.brakes * h;
-        let mut brakes: [f64; W] = from_fn(|i| self.wheels[i].mount.brake * bites);
+        let mut brakes: [f64; W] = from_fn(|i| {
+            let w = &self.wheels[i];
+            let rolls = w.mount.tyre.loss * w.normal_load * w.mount.tyre.radius;
+            (w.mount.brake * bites).max((w.mount.drags - rolls) * h)
+        });
         if input.handbrake {
             let [_, rear] = build.end_axles();
             for i in rear.all() {
@@ -589,19 +620,25 @@ impl Vehicle {
         }
         let free_guides: [bool; W] = from_fn(|i| self.hangs(i));
         self.drift(0.5 * h, &mut brakes, free_guides);
-        let mut motion = self.steer(hands.angle, h);
+        let mut motion = self.steer(hands, h);
+        if hands.leg.pedal > 0. {
+            brakes[1] = brakes[1].max(self.rear_pedal(hands.leg.pedal) * h);
+        }
         ground.turns(self, h);
         super::water::exchange(self, &mut motion, ground, h);
         super::drag::exchange(self, &mut motion, h);
-        if let Some(rider) = &build.rider {
+        if let Some(rider) = &build.rider
+            && !input.engine_off
+        {
             let gas = if input.brake { 0. } else { input.throttle };
-            self.stands_by(rider, &mut motion, gas.clamp(-1., 1.), ground, h);
-            // Both sides of the internal impulse must act at the same orientation.
-            self.feels.swing += hands.leans;
-            let turn = scale(self.forward(), hands.leans);
-            motion.impulse(&body_row([0.; 3], inverse(self.orientation, turn)));
+            self.stands_by(rider, &mut motion, gas.clamp(-1., 1.), hands.leg, ground, h);
         }
         Kick {
+            drag: if build.rider.is_some() {
+                hands.bears
+            } else {
+                f64::INFINITY
+            },
             motion,
             brakes,
             free_guides,
@@ -612,6 +649,7 @@ impl Vehicle {
 
     fn solve<const W: usize>(&mut self, kick: Kick<W>, ground: &impl Road) -> Loads<W> {
         let Kick {
+            drag,
             mut motion,
             mut brakes,
             free_guides,
@@ -649,7 +687,8 @@ impl Vehicle {
         let forward = dot(self.velocity, rotate(self.orientation, Z));
         let mut guides: [Guide<W>; W] = from_fn(|i| {
             let w = &self.wheels[i];
-            let hold = if input.help.abs(&build.aids) {
+            // The valve only lets go of a brake that somebody holds.
+            let hold = if self.braking > 0. && input.help.abs(&build.aids) {
                 release_speed(&build.aids, forward, w)
             } else {
                 0.
@@ -692,20 +731,23 @@ impl Vehicle {
         } else {
             12
         };
+        // Either lever or the rear pedal can leave torque on a shaft
+        // even when the contact lets go during this step.
+        let braking = brakes.iter().any(|&limit| limit > 0.);
         for pass in 0..passes {
             let before = motion.q;
             contacts.solve(&mut motion, &mut guides, pass % 2 == 1, ground, h);
             for (g, impacted) in guides.iter_mut().zip(free_guides) {
                 g.solve(&mut motion, !impacted);
             }
-            if self.braking > 0. || input.handbrake {
+            if braking {
                 for g in &mut guides {
                     let [lo, hi] = g.brake_range();
                     g.shaft.project(&mut motion, g.hold, 0., lo, hi);
                 }
             }
             if let Some(carrier) = &mut carrier {
-                self.power.solve(carrier, &mut motion, h);
+                self.power.solve(carrier, &mut motion, h, drag);
             }
             for axle in traction.iter_mut().flatten() {
                 axle.solve(&mut motion);
@@ -732,7 +774,7 @@ impl Vehicle {
     fn deliver<const W: usize>(&mut self, loads: Loads<W>, ground: &mut impl Road) {
         let Loads {
             motion,
-            contacts,
+            mut contacts,
             mut brakes,
             free_guides,
             h,
@@ -743,10 +785,11 @@ impl Vehicle {
     }
     /// Turn the wheels towards an angle of the steering, and say how all of it moves
     /// then.
-    fn steer<const W: usize>(&mut self, angle: f64, h: f64) -> Motion<W> {
+    fn steer<const W: usize>(&mut self, hands: Hands, h: f64) -> Motion<W> {
+        let angle = hands.angle;
         let build = self.build.clone();
         let wanted = |w: &Wheel| build.steering.turns(angle, &build.mounts[0], &w.mount);
-        if self.wheels.iter().all(|w| w.steer == wanted(w)) {
+        if self.stance.is_none() && self.wheels.iter().all(|w| w.steer == wanted(w)) {
             return Motion::from_body(self);
         }
         // The canonical spin includes orbital momentum of carried mass.
@@ -755,13 +798,21 @@ impl Vehicle {
         let vcm = scale(p, 1. / self.mass());
         let joint = self.joint_speeds(vcm);
         let old_com = self.com_offset();
+        self.move_rider(hands.posture, h);
         let most = build.steering.rate * h;
+        let old = self.wheels[0].steer;
         for w in &mut self.wheels {
             w.steer += (wanted(w) - w.steer).clamp(-most, most);
+        }
+        if let Some(s) = self.stance.as_deref_mut() {
+            // The rate changes only between measuring and transporting
+            // momentum, so the frame takes the opposite reaction.
+            s.fork = (self.wheels[0].steer - old) / h;
         }
         self.position = add(self.position, sub(old_com, self.com_offset()));
         let moved = Motion::transport(self, vcm, l, joint);
         moved.store(self);
+        self.bear_rider();
         moved
     }
 }
@@ -776,4 +827,70 @@ fn apart<const W: usize>(shafts: &[Row<W>; W], one: &Axle, other: &Axle) -> Row<
         row.take(-share, shaft);
     }
     row.map(|x| x / one.wheels as f64)
+}
+
+#[test]
+fn turning_a_motionless_wheel_in_air_moves_the_frame_the_other_way() {
+    let mut v = Vehicle::new(crate::fleet::motorcycle());
+    let (p, l) = v.momenta();
+    let mut hands = v.drives(Controls::default());
+    hands.angle = 0.1;
+    v.steer::<2>(hands, 1. / 240.);
+    assert!(v.wheels[0].steer > 0.);
+    assert!(dot(v.angular_velocity, v.wheels[0].mount.kingpin) < 0.);
+    let (next_p, next_l) = v.momenta();
+    assert!(norm(sub(next_p, p)) < 1e-9);
+    assert!(norm(sub(next_l, l)) < 1e-9);
+}
+
+/// A turn of the fork sweeps the hub even when the frame stands.
+/// Stopping the whole machine must stop the fork as well.
+#[test]
+fn a_stopped_fork_keeps_no_momentum() {
+    let mut v = Vehicle::new(crate::fleet::motorcycle());
+    v.stance.as_mut().unwrap().fork = 1.;
+    v.sync_wheels();
+    let w = &v.wheels[0];
+    let expected = cross(w.mount.kingpin, sub(w.local_position(), w.mount.pivot));
+    assert!(norm(expected) > 0.);
+    assert!(norm(sub(expected, w.velocity)) < 1e-12);
+    v.halt();
+    assert_eq!(v.momenta(), ([0.; 3], [0.; 3]));
+}
+
+#[test]
+fn the_moving_fork_carries_the_mud_on_the_tread() {
+    let mut v = Vehicle::new(crate::fleet::motorcycle());
+    v.wears(
+        0,
+        CoatLoad {
+            kg: 1.,
+            first: [0., 0.3, 0.],
+            second: [0., 0.09, 0., 0., 0., 0.],
+        },
+        0.3,
+    );
+    v.velocity = [0.1, -0.1, 1.];
+    v.angular_velocity = [0.2, 0.1, -0.1];
+    v.wheels[0].omega = 4.;
+    v.sync_wheels();
+    let mut hands = v.drives(Controls::default());
+    for angle in [0.1, -0.1, 0.] {
+        let (p, l) = v.momenta();
+        let com = scale(p, 1. / v.mass());
+        let joints = v.joint_speeds::<2>(com);
+        hands.angle = angle;
+        v.steer::<2>(hands, 1. / 240.);
+        let (after_p, after_l) = v.momenta();
+        assert!(norm(sub(after_p, p)) < 1e-9);
+        assert!(norm(sub(after_l, l)) < 1e-9);
+        let after = v.joint_speeds::<2>(com);
+        for (a, b) in joints
+            .into_iter()
+            .flatten()
+            .zip(after.into_iter().flatten())
+        {
+            assert!((a - b).abs() < 1e-9);
+        }
+    }
 }

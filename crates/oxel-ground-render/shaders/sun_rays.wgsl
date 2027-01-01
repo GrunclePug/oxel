@@ -6,8 +6,10 @@ const RAY_ANY=5u;
 const RAY_OUT=0x15u;
 const RAY_GROUND=1u;
 /// All rays that ask for things. A thing that turns into another shape is in the way of some
-/// of six groups only, and that in the way of the others.
-const RAY_THINGS=126u;
+/// of five groups only, and that in the way of the others.
+const RAY_THINGS=62u;
+// Distant wood for mirrors only. It casts no extra shadow.
+const RAY_REFLECTED=64u;
 /// Of a plant this is only its core, and the rest is here. Between leaves some of the sun comes
 /// through, and a few rays show that as grain that sparkles. So no ray towards the sun asks for
 /// them. The shadow maps after the first `CASCADES` have the shade of crowns alone.
@@ -17,7 +19,7 @@ const RAY_MET=0x80000000u;
 /// The ground has this with it, and the number of the piece where its vertices begin.
 const RAY_IS_GROUND=1u<<23u;
 const RAY_PIECE=(1u<<22u)-1u;
-fn ray_group(i:i32)->u32 { return 2u<<u32(i%6); }
+fn ray_group(i:i32)->u32 { return 2u<<u32(i%5); }
 const SUN_RAYS=16;
 /// Rays start from all of an area with these sides around the point: what the pixel shows, or
 /// thin shadows would break into dots and sharp ones into steps.

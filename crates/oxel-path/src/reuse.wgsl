@@ -39,7 +39,7 @@ fn collect(pixel:vec2i,p:vec3f,n:vec3f,fresh:vec3f)->vec3f {
     var sum=fresh;
     var count=1.;
     var spatial=vec4f(0.);
-    if prev.valid!=0u && previous.w>0. && all(abs(velocity)<vec2f(1e20)) {
+    if reuse_light() && previous.w>0. && all(abs(velocity)<vec2f(1e20)) {
         let at=vec2f(pixel)+0.5+prev.sampling.xy-velocity*prev.sampling.zw;
         if all(at>=vec2f(0.)) && all(at<vec2f(textureDimensions(depth))) {
             let tile=vec2i(at)/2;

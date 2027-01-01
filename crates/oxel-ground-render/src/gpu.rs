@@ -14,6 +14,25 @@ use wgpu::*;
 mod cache;
 pub use cache::{PipelineBuild, PipelineWatch};
 
+/// Premultiplied light over a surface. Only the light still visible from
+/// that surface can take its screen-space shading (see `behind_shows`).
+pub const TRANSLUCENT: BlendState = veil_blend(BlendFactor::OneMinusSrcAlpha);
+
+pub(crate) const fn veil_blend(through: BlendFactor) -> BlendState {
+    BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: through,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: through,
+            operation: BlendOperation::Add,
+        },
+    }
+}
+
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 /// Screen motion in pixels per frame, or [`MOTION_UNKNOWN`].
@@ -61,6 +80,47 @@ pub const SAMPLES: u32 = 4;
 
 pub(crate) const FLOAT: TextureSampleType = TextureSampleType::Float { filterable: true };
 
+/// Creates the surface and device from the same instance, including any
+/// Vulkan extensions registered for reconstruction at application startup.
+#[cfg_attr(not(feature = "dlss"), derive(Default))]
+pub struct Driver {
+    instance: Instance,
+    #[cfg(feature = "dlss")]
+    dlss: bool,
+}
+
+#[cfg(feature = "dlss")]
+impl Default for Driver {
+    fn default() -> Self {
+        if let Some(instance) = crate::dlss::instance() {
+            return Self {
+                instance,
+                dlss: true,
+            };
+        }
+        Self::native()
+    }
+}
+
+impl Driver {
+    /// Without the reconstruction, for pictures that never ask for it.
+    pub fn native() -> Self {
+        Self {
+            instance: Instance::default(),
+            #[cfg(feature = "dlss")]
+            dlss: false,
+        }
+    }
+
+    pub fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    pub fn open(&self, surface: Option<&Surface<'_>>) -> Result<Gpu> {
+        Gpu::open(&self.instance, surface, Some(self))
+    }
+}
+
 /// A copy of it is the same card.
 #[derive(Clone)]
 pub struct Gpu {
@@ -78,6 +138,8 @@ pub struct Gpu {
     aside: Arc<Compiling>,
     closing: Arc<AtomicBool>,
     cache: Arc<cache::Binding>,
+    #[cfg(feature = "dlss")]
+    pub(crate) dlss: Option<Arc<crate::dlss::Runtime>>,
     /// Drop last so shutdown waits for the cached texture as well.
     users: Arc<()>,
 }
@@ -144,6 +206,14 @@ fn cores() -> usize {
 
 impl Gpu {
     pub fn new(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Self> {
+        Self::open(instance, surface, None)
+    }
+
+    fn open(
+        instance: &Instance,
+        surface: Option<&Surface<'_>>,
+        _driver: Option<&Driver>,
+    ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
             power_preference: PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -166,7 +236,9 @@ impl Gpu {
                 | Features::SHADER_EARLY_DEPTH_TEST;
             wanted |= Features::INDIRECT_FIRST_INSTANCE | Features::PIPELINE_CACHE;
             wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
-            pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            // Adjacent window pixels may share a ground sample.
+            wanted.set(Features::SUBGROUP, rays);
+            DeviceDescriptor {
                 label: Some("Terrain"),
                 // Measurements use the first, and deep prints are cheaper with the second.
                 // All only where they exist.
@@ -188,17 +260,27 @@ impl Gpu {
                     ExperimentalFeatures::disabled()
                 },
                 ..Default::default()
-            }))
+            }
         };
-        let traced = adapter
+        let request = |rays| pollster::block_on(adapter.request_device(&open(rays)));
+        let can_trace = adapter
             .features()
-            .contains(Features::EXPERIMENTAL_RAY_QUERY)
-            .then(|| open(true).ok())
-            .flatten();
+            .contains(Features::EXPERIMENTAL_RAY_QUERY);
+        #[cfg(feature = "dlss")]
+        let (extended, dlss) = if can_trace && _driver.is_some_and(|d| d.dlss) {
+            crate::dlss::device(&adapter, &open(true))
+        } else {
+            (None, None)
+        };
+        #[cfg(not(feature = "dlss"))]
+        let extended = None;
+        let traced = extended.or_else(|| can_trace.then(|| request(true).ok()).flatten());
         let rays = traced.is_some();
-        let (device, queue) = traced.map_or_else(|| open(false), Ok)?;
+        let (device, queue) = traced.map_or_else(|| request(false), Ok)?;
         Ok(Self {
             cache: cache::Binding::register(&device),
+            #[cfg(feature = "dlss")]
+            dlss: dlss.map(Arc::new),
             window: surface.is_some(),
             device,
             queue,
@@ -211,6 +293,17 @@ impl Gpu {
             compiling: Compiling::on(cores().saturating_sub(2)),
             aside: Compiling::on(cores() / 4),
         })
+    }
+    /// Whether this device can request NVIDIA Ray Reconstruction.
+    pub fn supports_ray_reconstruction(&self) -> bool {
+        #[cfg(feature = "dlss")]
+        {
+            self.dlss.is_some()
+        }
+        #[cfg(not(feature = "dlss"))]
+        {
+            false
+        }
     }
     /// Counts the copies of it that are left. The driver crashes when a program ends while one of
     /// its threads still uses the card. A thread that outlives its maker needs a copy for that,
@@ -257,6 +350,7 @@ impl Gpu {
             TextureFormat::Rgba32Float => 16,
             HDR | MOTION => 8,
             DEPTH
+            | TextureFormat::Rg16Float
             | TextureFormat::Rgba8Unorm
             | TextureFormat::Rgba8UnormSrgb
             | TextureFormat::Bgra8Unorm

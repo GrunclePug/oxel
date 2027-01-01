@@ -1036,8 +1036,9 @@ impl Moving {
                 .ceil()
                 .max(1.);
             let h = left / parts;
-            self.once(h, around, guests, cables);
-            guests.iter_mut().for_each(|g| g.drift(h));
+            self.advance(h, around, guests, cables, &mut |part, guests| {
+                guests.iter_mut().for_each(|g| g.drift(part));
+            });
             left -= h;
         }
     }
@@ -1045,6 +1046,69 @@ impl Moving {
     /// guests where they are, for others to meet them, and the caller lets them
     /// [drift](Guest::drift) on.
     pub fn once(&mut self, dt: f64, around: &Around, guests: &mut [Guest], cables: &mut [Cable]) {
+        self.timed(dt, around, guests, cables, |_, _, _| {});
+    }
+    /// As in `once`, also tell the caller which impulses arrived after
+    /// the start, and how far into the step they came.
+    pub(crate) fn timed(
+        &mut self,
+        dt: f64,
+        around: &Around,
+        guests: &mut [Guest],
+        cables: &mut [Cable],
+        mut later: impl FnMut(usize, f64, [DVec3; 2]),
+    ) {
+        let mut saved = Vec::new();
+        let mut elapsed = 0.;
+        self.advance(dt, around, guests, cables, &mut |part, guests| {
+            if part == dt {
+                return;
+            }
+            // Only a split step needs the intermediate poses. The first
+            // impulse acts for the whole step, later ones for its tail.
+            if elapsed == 0. {
+                saved.extend(guests.iter().map(|g| (g.at, g.turn, g.got)));
+            } else {
+                for (i, (g, (_, _, old))) in guests.iter().zip(&mut saved).enumerate() {
+                    if !g.is_tree() && *old != g.got {
+                        later(i, elapsed, [g.got[0] - old[0], g.got[1] - old[1]]);
+                        *old = g.got;
+                    }
+                }
+            }
+            guests.iter_mut().for_each(|g| g.drift(part));
+            elapsed += part;
+        });
+        for (g, (at, turn, _)) in guests.iter_mut().zip(saved) {
+            (g.at, g.turn) = (at, turn);
+        }
+    }
+    /// Let guests move once for each accepted interval, even when a
+    /// half needs splitting again.
+    fn advance(
+        &mut self,
+        dt: f64,
+        around: &Around,
+        guests: &mut [Guest],
+        cables: &mut [Cable],
+        accepted: &mut impl FnMut(f64, &mut [Guest]),
+    ) {
+        if self.try_once(dt, around, guests, cables) {
+            accepted(dt, guests);
+        } else {
+            let half = 0.5 * dt;
+            self.advance(half, around, guests, cables, accepted);
+            self.advance(half, around, guests, cables, accepted);
+        }
+    }
+    /// Ask for a shorter interval before booking any impulses.
+    fn try_once(
+        &mut self,
+        dt: f64,
+        around: &Around,
+        guests: &mut [Guest],
+        cables: &mut [Cable],
+    ) -> bool {
         if around.gravity != self.gravity {
             self.feel(around.gravity);
         }
@@ -1066,6 +1130,7 @@ impl Moving {
         let mut u = start;
         let mut last = f64::INFINITY;
         let mut ease = 1.;
+        let mut settled = false;
         for turn in 0..12 {
             let p = self.pose(&u, dt);
             let mut s = System::new(n);
@@ -1081,14 +1146,37 @@ impl Moving {
                 ease = (0.5f64 * ease).max(0.1);
             }
             last = size;
+            // The forces from turning grow as spin squared. Beyond one
+            // radian their change can outweigh the inertia in the solve.
+            // Shorten the whole correction, then form the forces again.
+            let mut by = ease;
+            for &spin in s.b[3..s.n].as_chunks::<3>().0 {
+                let [x, y, z] = spin.map(|w| dt * w);
+                // The sum of the magnitudes bounds the length from above.
+                if by * (x.abs() + y.abs() + z.abs()) > 1. {
+                    by = by.min(x.hypot(y).hypot(z).recip());
+                }
+            }
             for (u, b) in u.iter_mut().zip(&s.b) {
-                *u += ease * b;
+                *u += by * b;
             }
             if size < 1e-7 || (turn > 5 && size < 1e-4) {
+                settled = true;
                 break;
             }
         }
         let p = self.pose(&u, dt);
+        // A light piece can alternate between missing a tyre and pressing
+        // deep into it. Booking that last trial would give the whole impulse
+        // to the piece even though its motion never answered the blow.
+        // Retry only loose wood. A palm crown has already advanced here.
+        if !settled
+            && self.plate.is_none()
+            && self.fronds.is_none()
+            && self.needs_shorter(&p, dt, guests)
+        {
+            return false;
+        }
         let (had, before) = (self.momentum(self.at)[0], self.books.sum());
         self.keep(&p, dt, around, guests, cables);
         self.at = p.foot[0];
@@ -1100,6 +1188,25 @@ impl Moving {
         // in from outside is exact, so the tree gets just that.
         let want = had + self.books.sum() - before;
         self.speed += (want - self.momentum(self.at)[0]) / self.goes_along();
+        true
+    }
+    /// Does a contact spring respond faster than this step? A blow across
+    /// the link moves the point of contact by translation and rotation.
+    /// The spring unloads over only the part of the dent that springs back,
+    /// so its fastest response has stiffness `hard / springs`.
+    fn needs_shorter(&self, p: &Pose, dt: f64, guests: &[Guest]) -> bool {
+        // A neighbouring stem takes its impulse on its own step. Only
+        // independently moving guests can follow both halves of a blow.
+        guests.iter().filter(|g| !g.is_tree()).any(|g| {
+            let mut stiff = false;
+            self.meets(p, dt, g, &mut |x, _, bump| {
+                let link = &self.links[x.link];
+                let arm = x.arm - link.centre * (p.turn[x.link] * DVec3::Y);
+                let mobility = link.mass.recip() + arm.length_squared() / link.inertia[0];
+                stiff |= bump.hard * dt * dt * mobility > g.shapes[bump.shape].springs;
+            });
+            stiff
+        })
     }
     /// Inertia, weight and what turning in circles asks for.
     fn masses(&self, p: &Pose, start: &[f64; SIZE], u: &[f64; SIZE], dt: f64, s: &mut System) {
@@ -1207,9 +1314,14 @@ impl Moving {
         } else {
             (DVec3::ZERO, 0., off / far)
         };
-        // Across the bend it still turns the moment. A little stiffness along it
-        // keeps the equations sound.
-        let falls = falls * share * (DMat3::IDENTITY - outer(way)) + 0.02 * falls * outer(way);
+        // With no crown or further link to turn, a yielding joint can
+        // send the light stub past straight into the opposite bend. Use
+        // the secant stiffness there to let it unload in the same step.
+        let falls = if i + 1 == self.links.len() && l.crown == 0. {
+            falls * share * DMat3::IDENTITY
+        } else {
+            falls * share * (DMat3::IDENTITY - outer(way)) + 0.02 * falls * outer(way)
+        };
         // The spring keeps of the turn what gives the moment, and the wood has given way by the
         // rest. Where only the speed of a swing asks for more it has not.
         let over = turn + moment / l.spring;
@@ -2000,8 +2112,19 @@ impl Moving {
                     // once, as another side of the box is the way out now, that would give
                     // work that nobody has done. What is too deep comes out at a crawl.
                     let done = old.map_or(0., |b| b.pressed * (b.hard / k).sqrt());
-                    let pressed = deep.min(done + dt * (EASES - past.dot(way))).max(0.);
-                    let deep = (pressed + (own - lag(own, dt)) * v.dot(way)).max(0.);
+                    let closing = EASES - past.dot(way);
+                    let pressed = deep.min(done + dt * closing).max(0.);
+                    let back = own - lag(own, dt);
+                    let deep = (pressed + back * v.dot(way)).max(0.);
+                    // A free piece can outrun the guest. At the earlier
+                    // time too, only their relative approach could have
+                    // deepened the dent. Rewinding the piece alone can
+                    // otherwise load a spring they have already left.
+                    let deep = if self.plate.is_none() && !g.is_tree() {
+                        deep.min((done + (dt - back) * closing).max(0.))
+                    } else {
+                        deep
+                    };
                     // Metal and wood give way and stay so. They let go over a shorter way than
                     // the one that they were pressed in. Bark between two stems crushes no deeper
                     // than its own thickness; solid wood beneath it springs back.

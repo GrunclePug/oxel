@@ -29,6 +29,7 @@
 //! The domain hands out plain references to its ground and its pickup, so it
 //! keeps both at hand. For its ticks they change places with stand-ins that
 //! lie in the ports.
+mod fleet;
 mod relay;
 use crate::{
     CELL, Location,
@@ -94,7 +95,7 @@ pub struct Land(pub(crate) Coupling);
 impl Land {
     /// Give wheels the rigid surfaces of this tick, before vehicles take their turn.
     pub fn set_obstacles(&mut self, pieces: Option<Box<dyn oxel_vehicle::rigid::Obstacles>>) {
-        self.0.obstacles = pieces;
+        self.0.obstacles = pieces.map(std::sync::Arc::from);
     }
     pub fn sample(&self, at: Location) -> crate::TerrainSample {
         self.0.map.look(at)
@@ -240,6 +241,10 @@ pub(crate) struct Tick {
     guests: (Node, Write<Land>),
     order: Vec<(Option<usize>, usize)>,
     pub guest_steps: usize,
+    #[cfg(test)]
+    pub(crate) serial: bool,
+    #[cfg(test)]
+    pub(crate) widest: usize,
     pickup: bool,
 }
 type Pass = Box<dyn FnMut(&Io, Span) -> Next + Send>;
@@ -591,6 +596,10 @@ impl Tick {
             guests,
             order: Vec::new(),
             guest_steps: 0,
+            #[cfg(test)]
+            serial: false,
+            #[cfg(test)]
+            widest: 0,
             pickup,
         };
         tick.flow(true);
@@ -696,10 +705,18 @@ impl Tick {
             }
         }
         self.guest_steps = 0;
+        #[cfg(test)]
+        {
+            self.widest = 0;
+        }
         if self.pickup && guests.is_empty() {
             self.graph.advance();
             return;
         }
+        #[cfg(test)]
+        let serial = self.serial;
+        #[cfg(not(test))]
+        let serial = false;
         let ((node, ground), pickup) = (&self.guests, self.pickup);
         self.graph.advance_with(*node, &mut |io, _| {
             let mut land = io.write(ground);
@@ -711,27 +728,16 @@ impl Tick {
                     .iter()
                     .filter_map(|&(first, i)| first.map(|_| tile(guests[i].at().cell))),
             );
-            for &(first, i) in order.iter() {
-                let guest = &mut *guests[i];
-                let at = guest.at();
-                land.0.map.select_road(first.map(|_| tile(at.cell)));
-                land.on_road(at, |road, origin| {
-                    if !guest.undisturbed(road, origin) {
-                        if let Some((vehicle, controls)) = guest.vehicle(origin) {
-                            debug_assert!(first.is_none_or(|n| n == vehicle.first));
-                            assert!(vehicle.first >= 4, "guest wheels start at four");
-                            // Even one guest can share water with the pickup
-                            // or vehicles that left since the last tick.
-                            road.start_vehicles();
-                            vehicle.step(dt, controls, road);
-                        } else {
-                            road.end_vehicles();
-                            guest.drive(road, origin, dt);
-                        }
-                        self.guest_steps += 1;
-                    }
-                });
-            }
+            fleet::visit_guests(
+                &mut land,
+                order,
+                guests,
+                dt,
+                serial,
+                &mut self.guest_steps,
+                #[cfg(test)]
+                &mut self.widest,
+            );
             land.0.map.select_road(None);
             land.0.end_vehicles();
         });
@@ -782,6 +788,11 @@ mod tests {
         }
         fn at(&self) -> Location {
             self.0.translated(self.1.position)
+        }
+        fn supports(&self, hold: &mut dyn FnMut(Location)) {
+            for wheel in &self.1.wheels {
+                hold(self.0.translated(wheel.position));
+            }
         }
         fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
             unreachable!()
@@ -892,11 +903,65 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_mud_drivers_share_the_solve_and_keep_serial_effects() {
+        let mud = || {
+            crate::Domain::new_empty(crate::TestBed {
+                material: crate::Material::Mud,
+                depth: 0.8,
+                moisture: 0.85,
+                ..Default::default()
+            })
+        };
+        let mut fleet = std::array::from_fn::<_, 8, _>(|i| {
+            let x = if i % 2 == 0 { -1.8 } else { 1.8 };
+            let at = Location::new(x, 0., 24. + (i / 2) as f64 * 8.);
+            Driver(
+                at,
+                Vehicle {
+                    first: 4 + 4 * i,
+                    velocity: [0., 0., 2.],
+                    ..Vehicle::default()
+                },
+                Controls {
+                    throttle: 0.65,
+                    ..Controls::default()
+                },
+            )
+        });
+        let (mut together, mut serial) = (mud(), mud());
+        serial.tick.serial = true;
+        let mut others = fleet.clone();
+        let mut widest = 0;
+        for i in 0..18 {
+            let mut shuffled = fleet.each_mut().map(|d| d as &mut (dyn Guest + Send));
+            shuffled.rotate_left(1 + i % 7);
+            let mut in_order = others.each_mut().map(|d| d as &mut (dyn Guest + Send));
+            let dt = 1. / [60., 144., 30.][i % 3];
+            together.step_among(dt, Default::default(), None, &mut shuffled);
+            serial.step_among(dt, Default::default(), None, &mut in_order);
+            widest = widest.max(together.tick.widest);
+            for (a, b) in fleet.iter().zip(&others) {
+                assert_eq!(a.at(), b.at());
+                assert!(a.1 == b.1, "wheel {} at turn {i}", a.1.first);
+            }
+        }
+        assert!(!together.imprints().is_empty());
+        assert!(together.checkpoint().unwrap() == serial.checkpoint().unwrap());
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::workers::pool().is_some() {
+            assert!(widest >= 2, "all eight trucks waited for each other");
+        }
+    }
+
+    #[test]
     fn dry_guest_prints_match_immediate_loads_on_mud_and_snow() {
         struct Immediate(Driver);
         impl Guest for Immediate {
             fn at(&self) -> Location {
                 self.0.at()
+            }
+            fn supports(&self, hold: &mut dyn FnMut(Location)) {
+                self.0.supports(hold);
             }
             fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
                 unreachable!()

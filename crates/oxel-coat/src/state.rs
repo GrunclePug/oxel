@@ -169,6 +169,8 @@ fn capture(coat: &Coat) -> SavedCoat {
         moves: _,
         departures: _,
         last_motion: _,
+        // Without it the first step looks at every side anew.
+        lit: _,
         calm: _,
         going: _,
         stats: _,

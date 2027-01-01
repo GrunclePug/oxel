@@ -95,17 +95,14 @@ impl Hold {
     }
 }
 
-/// Postures of the arms that no stride has, in the order in which a jump goes through
-/// them: the dip, the push, the flight, the landing. Then falling.
+/// The last two slots in old snapshots held the landing and fall.
 const POSTURES: usize = 5;
-const POSED: [Arm; POSTURES] = [
+const POSED: [Arm; 3] = [
     // A jump from the stand swings both arms back and then up in front (Lees, Vanrenterghem
     // and De Clercq 2004). Those who do not jump for a record stop at the chest.
     [-0.95, 0.16, 0.4, 0.1],
     [0.95, 0.2, 1.05, 0.25],
     [0.12, 0.3, 0.6, 0.15],
-    [0.15, 0.27, 0.6, 0.15],
-    [0.1, 0.65, 0.5, 0.2],
 ];
 /// The arms of somebody who crouches.
 const CROUCHED: Arm = [0.45, 0.14, 0.75, 0.3];
@@ -123,9 +120,9 @@ pub(crate) struct Limbs {
     /// out, elbow.
     off: [[[f64; 2]; 3]; 2],
     /// Velocity of the chest in the last tick.
-    was: Vec3,
+    pub(crate) was: Vec3,
     look: [[f64; 2]; 2],
-    /// Seconds since a landing.
+    /// Reserved for compatibility with earlier WALK files.
     landed: f64,
 }
 impl Default for Limbs {
@@ -188,11 +185,6 @@ impl Person {
         ]
     }
 
-    /// Whether they come up from their knees.
-    fn squats(&self) -> bool {
-        self.fall.is_some_and(|f| f.limp(self.hip).kneels[1] < 1.) && self.rises()
-    }
-
     /// How far the hips are over the foot that stands, m to the left (Orendurff et al. 2004).
     pub(crate) fn rocks(&self) -> f64 {
         let l = &self.limbs;
@@ -212,7 +204,7 @@ impl Person {
     pub(crate) fn loosen(&mut self, h: f64) {
         let manner = self.manner;
         let goes = self.goes();
-        let (grounded, squats) = (self.grounded(), self.squats());
+        let grounded = self.grounded();
         let l = &mut self.limbs;
         let share = -(-h / manner.change).exp_m1();
         for (now, goal) in l.mix.iter_mut().zip(goes) {
@@ -222,8 +214,6 @@ impl Person {
         let late = between(l.phase * TAU, self.phase * TAU) / TAU;
         l.phase = (l.phase + late * -(-h / 0.05).exp_m1()).rem_euclid(1.);
 
-        let lands = grounded && self.airborne;
-        l.landed = if lands { 0. } else { l.landed + h };
         self.airborne = !grounded && !self.floating && self.fall.is_none();
         let jump = self.spring.map(|s| usize::from(s.speed > 0.));
         let flies = self.airborne && !self.run;
@@ -231,15 +221,36 @@ impl Person {
             f64::from(u8::from(jump == Some(0) && !self.run)),
             f64::from(u8::from(jump == Some(1) && !self.run)),
             f64::from(u8::from(flies)),
-            0.8 * smooth(1. - l.landed / 0.35) * (1. - l.mix[2]),
-            f64::from(u8::from(self.fall.is_some_and(|f| f.rise.is_none()))),
+            0.,
+            0.,
         ];
         for (now, goal) in l.postures.iter_mut().zip(goal) {
             follow(now, goal, manner.quick, h);
         }
-        let low = f64::from(u8::from(self.intent.crouch && !self.floating || squats))
-            .max(if self.floating { 0. } else { self.roof });
-        follow(&mut l.stoop, low, manner.stoop, h);
+        let low = f64::from(u8::from(self.intent.crouch && !self.floating)).max(if self.floating {
+            0.
+        } else {
+            self.roof
+        });
+        let (low, time) = match self.heave.filter(|_| !self.floating) {
+            Some([down, _]) => (down / SQUAT, 0.7 * manner.stoop),
+            None => (low, manner.stoop),
+        };
+        follow(&mut l.stoop, low, time, h);
+        let [share, bow] = &mut self.heaves;
+        follow(
+            share,
+            f64::from(u8::from(self.heave.is_some())),
+            manner.stoop,
+            h,
+        );
+        if let Some([_, back]) = self.heave {
+            // From a posture that is not theirs yet it does not have to come.
+            if share[0] < 0.02 {
+                *bow = [back, 0.];
+            }
+            follow(bow, back, 0.7 * manner.stoop, h);
+        }
 
         // What the chest goes through, along itself.
         let v = self.velocity;
@@ -310,7 +321,11 @@ impl Person {
         }
     }
 
-    /// The upper body now.
+    /// How much a full run drives the limbs beyond the captured jog.
+    pub(crate) fn sprint(&self) -> f64 {
+        self.limbs.mix[2] * smooth((self.speed_over_ground() - 2.8) / 3.)
+    }
+
     pub(crate) fn holds(&self) -> Hold {
         let (l, manner) = (&self.limbs, &self.manner);
         let size = l.sizes(manner, self.speed_over_ground());
@@ -322,7 +337,11 @@ impl Person {
             sum(&|i| wave(GAITS[i]).at(l.phase, size[i]))
         };
         let still = self.rest;
-        let breath = (TAU * self.idle * (0.22 + 0.35 * (1. - self.wind_left.left))).sin();
+        let breath = self.exertion.breath();
+        let work = self.wind_left.intensity(&self.effort).min(1.5);
+        let tired = 1. - self.stamina();
+        let sprint = self.sprint();
+        let runs = l.mix[2];
         let mut arms = l.arms(manner, size);
         for (i, (arm, off)) in arms.iter_mut().zip(&l.off).enumerate() {
             // Set off with the arm opposite the swinging leg. On a cut,
@@ -336,7 +355,13 @@ impl Person {
                 };
                 arm[2] += 0.17 * shift;
             }
-            arm[1] += 0.12 * self.prep.braking;
+            // A stronger backswing opens the elbow behind the hip. On
+            // the way forward the elbow folds and the fist comes up.
+            let drive = (arm[0] + 0.396) * sprint;
+            arm[0] += 0.58 * drive + 0.13 * sprint - 0.09 * tired;
+            arm[1] += 0.12 * self.prep.braking + 0.06 * sprint;
+            arm[2] += 0.38 * drive - 0.19 * sprint - 0.32 * tired * runs;
+            arm[3] -= 0.10 * sprint;
             for (angle, [more, _]) in arm.iter_mut().zip(off) {
                 *angle += more;
             }
@@ -345,21 +370,24 @@ impl Person {
             arm[2] = arm[2].clamp(0.08, 2.45);
         }
         let (idle, fist) = (manner.grip, manner.fist);
-        let open = l.postures[2][0]
-            .max(l.postures[3][0])
-            .max(l.postures[4][0])
-            .clamp(0., 1.);
-        let runs = l.mix[2];
+        let open = l.postures[2][0].clamp(0., 1.);
+        let mut look = l.look.map(|[x, _]| x);
+        let nod = (2. * TAU * l.phase).sin();
+        look[1] += (0.009 * runs + 0.024 * sprint + 0.022 * tired * runs) * nod
+            - 0.05 * sprint
+            - 0.14 * tired;
         Hold {
             hips: turn(|g| &g.hips),
             tip: turn(|g| &g.tip),
-            breast: turn(|g| &g.breast) + self.prep.shoulders[0],
+            breast: turn(|g| &g.breast) * (1. + 0.12 * sprint) + self.prep.shoulders[0],
             lean: turn(|g| &g.lean),
             // The lean of the trunk comes from the forces. Only its nod is taken from here.
             bow: sum(&|i| GAITS[i].bow.at(l.phase, size[i]) - GAITS[i].bow.at(l.phase, 0.))
-                + 0.012 * still * breath,
+                + (0.012 * still + 0.017 * work + 0.020 * tired) * breath
+                + 0.12 * tired
+                + 0.021 * sprint * nod,
             arms,
-            look: l.look.map(|[x, _]| x),
+            look,
             grips: std::array::from_fn(|i| {
                 std::array::from_fn(|finger| {
                     let own = finger as f64 + 5. * i as f64;
@@ -371,7 +399,8 @@ impl Person {
             }),
         }
     }
-    pub(crate) fn speed_over_ground(&self) -> f64 {
+    /// Speed along the surface, discounting the motion of a moving deck.
+    pub fn speed_over_ground(&self) -> f64 {
         (self.velocity[0] - self.carried[0]).hypot(self.velocity[2] - self.carried[2])
     }
 }

@@ -1,7 +1,7 @@
 //! What the game says when the graphics card has no memory left, since other
 //! programs may have filled it before, and how it ends without a crash in the driver.
 use anyhow::{Result, bail};
-use oxel_ground_render::Gpu;
+use oxel_ground_render::{Driver, Gpu};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     process::Command,
@@ -9,7 +9,7 @@ use std::{
     thread::{panicking, sleep},
     time::{Duration, Instant},
 };
-use wgpu::{Error, Instance, Surface};
+use wgpu::{Error, Surface};
 
 /// What the player reads at the end, once the card was full.
 static FULL: OnceLock<String> = OnceLock::new();
@@ -48,8 +48,8 @@ pub fn check() -> Result<()> {
 
 /// The card, for a game that leaves with a sentence instead of a panic once
 /// it is full.
-pub fn open(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Gpu> {
-    let gpu = Gpu::new(instance, surface)?;
+pub fn open(driver: &Driver, surface: Option<&Surface<'_>>) -> Result<Gpu> {
+    let gpu = driver.open(surface)?;
     let mut users = USERS.lock().unwrap_or_else(PoisonError::into_inner);
     users.push(gpu.users());
     drop(users);
@@ -140,7 +140,7 @@ mod tests {
     }
     /// A start in which the card is full after so many milliseconds.
     fn start(after: u64) -> Result<()> {
-        let gpu = open(&Instance::default(), None)?;
+        let gpu = open(&Driver::default(), None)?;
         let alone = gpu.clone();
         // Nobody waits for this one, or knows of it.
         thread::spawn(move || drop(Figure::new(&alone)));

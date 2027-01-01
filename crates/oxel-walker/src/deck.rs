@@ -166,4 +166,8 @@ impl Deck {
             add(self.given[1], cross(arm, impulse)),
         ];
     }
+    /// A turning impulse, N m s.
+    pub(crate) fn twist(&mut self, turn: Vec3) {
+        self.given[1] = add(self.given[1], turn);
+    }
 }

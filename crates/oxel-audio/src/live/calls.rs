@@ -47,6 +47,19 @@ recordings! {
     Wings => "../../recordings/calls/wings.bank",
     Drip => "../../recordings/drips.bank",
     Trickle => "../../recordings/trickles.bank",
+    Puddle => "../../recordings/puddle.bank",
+    Wading => "../../recordings/wading.bank",
+    Slosh => "../../recordings/slosh.bank",
+    Lift => "../../recordings/lift.bank",
+    Cloth => "../../recordings/cloth.bank",
+    MudPress => "../../recordings/mud-press.bank",
+    MudChurn => "../../recordings/mud-churn.bank",
+    MudPull => "../../recordings/mud-pull.bank",
+    MudSpatter => "../../recordings/mud-spatter.bank",
+    Tread => "../../recordings/tread.bank",
+    Chain => "../../recordings/chain.bank",
+    Clutch => "../../recordings/clutch.bank",
+    Paving => "../../recordings/paving.bank",
 }
 
 pub(crate) fn prepare() {
@@ -96,15 +109,21 @@ impl Take {
     }
 
     fn pressure(self, frame: usize) -> f32 {
-        if frame >= self.frames() {
+        self.pressure_at(frame as f32)
+    }
+
+    /// Interpolate at a fractional mixer frame, returning silence outside the take.
+    pub fn pressure_at(self, frame: f32) -> f32 {
+        if !(0. ..self.frames() as f32).contains(&frame) {
             return 0.;
         }
-        let i = frame / self.stride;
+        let index = frame / self.stride as f32;
+        let i = index as usize;
         let sample =
             |p: usize| f32::from(i16::from_le_bytes([self.pcm[p], self.pcm[p + 1]])) / 32768.;
         let a = sample(2 * i);
         let b = sample((2 * i + 2).min(self.pcm.len() - 2));
-        let f = (frame % self.stride) as f32 / self.stride as f32;
+        let f = index - i as f32;
         a + (b - a) * f
     }
 }
@@ -283,6 +302,40 @@ mod tests {
             }
         }
         assert!(size < 5_000_000, "{size} bytes");
+    }
+
+    #[test]
+    fn boot_recordings_reach_silence_at_both_ends() {
+        check_gestures(&[Puddle, Wading, Slosh, Lift, Cloth], 1_200_000);
+    }
+
+    #[test]
+    fn recorded_soil_has_separate_quiet_ended_takes() {
+        check_gestures(&[MudPress, MudPull, MudChurn, MudSpatter, Tread], 950_000);
+    }
+
+    #[test]
+    fn recorded_running_gear_has_a_quiet_overlap() {
+        check_gestures(&[Chain, Clutch, Paving], 540_000);
+    }
+
+    fn check_gestures(banks: &[Kind], budget: usize) {
+        assert!(banks.iter().map(|b| b.bank().len()).sum::<usize>() < budget);
+        for &bank in banks {
+            assert!((7..=31).contains(&bank.variants()));
+            for index in 0..bank.variants() {
+                let take = bank.take(index);
+                assert!((0.09..1.).contains(&take.seconds()));
+                assert_eq!(take.pressure(0), 0.);
+                assert_eq!(take.pressure(take.frames() - 1), 0.);
+                assert_eq!(take.pressure_at(-0.5), 0.);
+                assert_eq!(take.pressure_at(take.frames() as f32), 0.);
+                let peak = (0..take.frames())
+                    .map(|n| take.pressure(n).abs())
+                    .fold(0., f32::max);
+                assert!((0.1..0.91).contains(&peak));
+            }
+        }
     }
 
     #[test]

@@ -49,21 +49,34 @@ pub(crate) struct Outside<'a, 'p> {
     pub air: &'a Field<Air>,
     pub over: Span,
 }
+/// Water level and wake margins for a sleeper sitting in or on water.
+struct WaterWatch {
+    /// Displaced cells and their surface level when the body fell asleep.
+    cells: Vec<(Cell, f64)>,
+    /// Unique tiles holding `cells`.
+    tiles: Vec<Key>,
+    rise: f64,
+    drift: f64,
+}
 /// The ground under a sleeper, and the water around one that swims.
 struct Under {
-    bed: [f64; 5],
+    /// Ground spots under the sleeper's middle and corners, and their bilinear fine bed height.
+    bed: [(Location, Option<f64>); 5],
+    /// Ground serial when the sleeper was watched, used to spot edits made before first fine read.
+    since: u64,
     /// Lowest point of the sleeping body, m above the world origin. Used to ignore small
     /// ground changes far beneath a suspended rail while still waking it if ground rises up.
     low: f64,
-    water: Option<(Cell, f64)>,
+    water: Option<WaterWatch>,
     /// Of one that is dry: the cells under its middle and its corners, and how high the
     /// water has to rise in each to wake it.
     dry: Option<[(Cell, f64); 5]>,
 }
-/// Sleepers over one tile, and the last change of it that they know.
-#[derive(Default)]
+/// Sleepers over one tile, and the last fine (`level == 0`) change of it that they know.
 struct Watch {
-    stamp: u64,
+    stamp: Option<u64>,
+    /// Representative in-tile cell used to check whether the tile is resident at `level == 0`.
+    sample: Cell,
     sleepers: Vec<Slot>,
 }
 pub(crate) struct Bubble {
@@ -76,6 +89,8 @@ pub(crate) struct Bubble {
     watch: BTreeMap<Key, Watch>,
     /// What lay under each sleeper when it fell asleep.
     beds: BTreeMap<Slot, Under>,
+    /// Number of watched sleepers currently holding water (`Under::water.is_some()`).
+    wet_sleepers: usize,
     /// Land all bodies, from the lowest to the highest corner in m.
     bounds: [[f64; 2]; 2],
     /// The same of those that others move and that come close to each other here in
@@ -90,8 +105,15 @@ pub(crate) struct Bubble {
     pub waves: bool,
     /// Sleepers that came from another bubble and do not listen here yet.
     strangers: Vec<Slot>,
+    /// Those that stand for good and have no place in the water yet, see [`moor`](Self::moor),
+    /// with the tiles that they wait for in full detail.
+    unmoored: Vec<Berth>,
+    awaited: Vec<Key>,
     /// What broke off in this tick.
     pub born: Vec<Born>,
+    /// Mobile bodies gathered for the wheels nearby, and boxes of fixed ones worked out for them.
+    #[cfg(test)]
+    gathered: [std::sync::atomic::AtomicUsize; 2],
 }
 
 impl Bubble {
@@ -126,6 +148,7 @@ impl Bubble {
             floor: Floor::default(),
             watch: BTreeMap::new(),
             beds: BTreeMap::new(),
+            wet_sleepers: 0,
             bounds: NOWHERE,
             guests: NOWHERE,
             awake: vec![],
@@ -134,7 +157,11 @@ impl Bubble {
             stirred: false,
             waves: false,
             strangers: vec![],
+            unmoored: vec![],
+            awaited: vec![],
             born: vec![],
+            #[cfg(test)]
+            gathered: Default::default(),
         }
     }
     /// All that it holds.
@@ -256,13 +283,19 @@ impl Bubble {
         if asleep {
             self.strangers.push(slot);
         }
+        if entry.fixed
+            && entry.swim.holds.is_empty()
+            && let Some(all) = self.body_aabb(&self.world.bodies[entry.handle])
+        {
+            self.unmoored.push(Berth::new(slot, self.origin, all));
+        }
     }
     /// The body itself, in the engine alone.
     pub fn embody(&mut self, slot: Slot, entry: &mut Entry, state: &Body, asleep: bool) {
         let at = state.at.relative_to(self.origin);
         let v = |a: &[f64]| engine::Vector::new(a[0], a[1], a[2]);
-        let mut weight = entry.weight;
-        weight.local_com = engine::Vector::ZERO;
+        let weight = entry.solver_weight();
+        let at = solid::origin(at, state.turn, weight.local_com.to_array());
         let led = engine::RigidBodyType::KinematicVelocityBased;
         let body = engine::RigidBodyBuilder::new(if entry.led.is_some() {
             led
@@ -281,7 +314,7 @@ impl Bubble {
                 .parts
                 .iter()
                 .filter(|p| p.touches)
-                .all(|p| norm(sub(p.at, entry.com)) + p.shape.reach() < oxel_ground::CELL)
+                .all(|p| norm(sub(p.at, entry.com())) + p.shape.reach() < oxel_ground::CELL)
             {
                 oxel_ground::CELL
             } else {
@@ -319,6 +352,7 @@ impl Bubble {
         self.basin.give(&entry.swim.holds);
         self.members.retain(|m| *m != slot);
         self.strangers.retain(|m| *m != slot);
+        self.unmoored.retain(|m| m.slot != slot);
         self.forget(slot);
     }
     pub fn wake(&mut self) {
@@ -327,7 +361,10 @@ impl Bubble {
         }
     }
     fn forget(&mut self, slot: Slot) {
-        if self.beds.remove(&slot).is_some() {
+        if let Some(under) = self.beds.remove(&slot) {
+            if under.water.is_some() {
+                self.wet_sleepers -= 1;
+            }
             self.watch
                 .values_mut()
                 .for_each(|w| w.sleepers.retain(|s| *s != slot));
@@ -365,12 +402,16 @@ impl Bubble {
             scale(entry.fall, h)
         };
         Body {
-            at: place(body.translation().to_array(), self.origin),
+            at: place(body.center_of_mass().to_array(), self.origin),
             turn,
             twist: [v[0], v[1], v[2], w[0], w[1], w[2]],
             mobility,
             free: [x, y, z, 0., 0., 0.],
         }
+    }
+    /// Whether nothing that stands here for good still waits for its tiles.
+    pub fn has_all(&self) -> bool {
+        self.awaited.is_empty()
     }
     /// Tiles that must stay at full detail.
     pub fn holds(&self, tiles: &mut Vec<Key>) {
@@ -378,13 +419,17 @@ impl Bubble {
             let [x, _, z] = body.translation().to_array();
             tiles.push(self.origin.translated([x, 0., z]).cell.map(|c| c >> 4));
         }
+        tiles.extend_from_slice(&self.basin.afar);
+        tiles.extend_from_slice(&self.awaited);
         // Wider cells know nothing of what a sleeper displaces, and the water would
         // fall into the hole.
-        tiles.extend(
-            self.beds
-                .values()
-                .filter_map(|b| Some(b.water?.0.map(|c| c >> 4))),
-        );
+        if self.wet_sleepers > 0 {
+            for under in self.beds.values() {
+                if let Some(w) = &under.water {
+                    tiles.extend_from_slice(&w.tiles);
+                }
+            }
+        }
     }
     /// Those that were awake in the last tick.
     pub fn moved(&self) -> impl Iterator<Item = Slot> {
@@ -402,6 +447,8 @@ impl Bubble {
         out: &mut Outside,
         holds: &mut [Hold],
     ) {
+        // Whoever waits for a tile in this tick says so again.
+        self.basin.afar.clear();
         let dt = out.over.dt();
         let mut visits = Vec::new();
         let mut wheels = Vec::new();
@@ -483,24 +530,6 @@ impl Bubble {
             }
         }
         for slot in std::mem::take(&mut self.strangers) {
-            if let Some(entry) = entries.get_mut(slot).filter(|e| e.lain)
-                && let Some(body) = self.world.bodies.get(entry.handle)
-            {
-                entry.lain = false;
-                let now = Motion::of(body);
-                let fall = out
-                    .gravity
-                    .at(place(now.at, self.origin), 0., out.over.from);
-                let weight = entry.weight.mass() * norm(fall);
-                entry.foot.seat = Seat::old(
-                    &entry.bases,
-                    weight,
-                    self.origin,
-                    out.land,
-                    now.turn,
-                    now.at,
-                );
-            }
             if let Some(entry) = entries.get_mut(slot).filter(|e| {
                 self.world
                     .bodies
@@ -508,7 +537,9 @@ impl Bubble {
                     .is_some_and(|b| b.is_sleeping())
             }) {
                 entry.slept.get_or_insert(out.over.from);
-                self.watch(slot, entry, out.land, out.motion);
+                // Keep entry.woke_load intact across snapshot restores and bubble transfers.
+                let pull = out.gravity.down(self.place_of(entry), out.over.from);
+                self.watch(slot, entry, out.land, out.motion, pull);
             }
         }
         self.listen(entries, out.land, out.motion);
@@ -521,6 +552,8 @@ impl Bubble {
                 .for_each(|body| self.warn(entries, body, dt, out.motion.touch));
         }
         self.waves = false;
+        self.stirred = false;
+        self.moor(entries, out, dt);
         let mut awake: Vec<Slot> = std::mem::take(&mut self.awake);
         awake.clear();
         awake.extend(
@@ -543,7 +576,6 @@ impl Bubble {
                 .map(|m| &entries.get(*m).expect("every member has an entry").swim),
             out.waves,
         );
-        self.stirred = false;
         for &slot in &awake {
             self.forget(slot);
             let entry = entries.get_mut(slot).expect("every member has an entry");
@@ -557,8 +589,23 @@ impl Bubble {
                 let elapsed = (out.over.from.seconds() - since.seconds()).max(0.);
                 entry.solid.wet *= (-elapsed / out.friction.drying).exp();
             }
-            let body = &mut self.world.bodies[entry.handle];
+            let body = &self.world.bodies[entry.handle];
             let now = Motion::of(body);
+            if entry.lain {
+                entry.lain = false;
+                let fall = out
+                    .gravity
+                    .at(place(now.at, self.origin), 0., out.over.from);
+                let weight = entry.weight.mass() * norm(fall);
+                entry.foot.seat = Seat::old(
+                    &entry.bases,
+                    weight,
+                    self.origin,
+                    out.land,
+                    now.turn,
+                    body.translation().to_array(),
+                );
+            }
             if entry.frail.is_some() {
                 self.waves = true;
                 snap::stand(entry, &mut self.world, self.origin, out.land, out.motion);
@@ -619,19 +666,20 @@ impl Bubble {
             let swims = !entry.swim.holds.is_empty();
             let pull = out.gravity.down(place(now.at, self.origin), out.over.from);
             self.basin.pull = pull;
+            let bounds = self.body_aabb(&self.world.bodies[entry.handle]);
             let raft = self.basin.enter(
                 out.land,
                 self.origin,
-                (&entry.solid, entry.com),
+                (&entry.solid, entry.frame),
                 &entry.cuts,
                 &mut entry.swim,
-                now,
+                (now, bounds),
                 dt,
             );
             self.stirred |= swims || raft.is_some();
             let floating = raft.is_some()
                 && !(entry.foot.seat.is_some()
-                    && entry.foot.bears > 0.5 * entry.weight.mass() * pull);
+                    && entry.foot.bears > 0.1 * entry.weight.mass() * pull);
             let [mut slow, mut long] = if floating {
                 [out.motion.water_sleep_speed, out.motion.water_sleep_time]
             } else {
@@ -967,7 +1015,9 @@ impl Bubble {
             let entry = entries.get_mut(slot).expect("every member has an entry");
             if self.world.bodies[entry.handle].is_sleeping() {
                 entry.slept.get_or_insert(out.over.to);
-                self.watch(slot, entry, out.land, out.motion);
+                entry.woke_load = entry.load();
+                let pull = out.gravity.down(self.place_of(entry), out.over.to);
+                self.watch(slot, entry, out.land, out.motion, pull);
             }
         }
         if !mobile_starts.is_empty() {
@@ -992,7 +1042,20 @@ impl Bubble {
                 list.push(u);
             }
         };
+        // A quay has hundreds of corners, and each part of each mobile body asks for its box.
+        let fixed: Vec<_> = fixed_members
+            .iter()
+            .flat_map(|&slot| self.body(entries, slot).colliders())
+            .map(|&handle| {
+                #[cfg(test)]
+                self.gathered[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let c = &self.world.colliders[handle];
+                (c, c.compute_aabb())
+            })
+            .collect();
         for &(slot, pos0) in mobiles {
+            #[cfg(test)]
+            self.gathered[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let entry = entries.get(slot).expect("every member has an entry");
             let body = &self.world.bodies[entry.handle];
             let mut supports = Vec::new();
@@ -1034,35 +1097,29 @@ impl Bubble {
                 let Some(mc) = c.shape().as_support_map() else {
                     continue;
                 };
-                for &fixed_slot in fixed_members {
-                    let fb = self.body(entries, fixed_slot);
-                    for &fh in fb.colliders() {
-                        let fc = &self.world.colliders[fh];
-                        let fa = fc.compute_aabb();
-                        if aabb.mins.x > fa.maxs.x + MARGIN
-                            || aabb.maxs.x < fa.mins.x - MARGIN
-                            || aabb.mins.y > fa.maxs.y + MARGIN
-                            || aabb.maxs.y < fa.mins.y - MARGIN
-                            || aabb.mins.z > fa.maxs.z + MARGIN
-                            || aabb.maxs.z < fa.mins.z - MARGIN
-                        {
-                            continue;
-                        }
-                        let Some(fshape) = fc.shape().as_support_map() else {
-                            continue;
-                        };
-                        let rel = c.position().inverse() * *fc.position();
-                        if let Some(contact) =
-                            contact_support_map_support_map(&rel, mc, fshape, MARGIN)
-                        {
-                            let into = c.position().rotation * (-contact.normal1);
-                            push_normal(&mut supports, into.to_array());
-                        }
+                for &(fc, fa) in &fixed {
+                    if aabb.mins.x > fa.maxs.x + MARGIN
+                        || aabb.maxs.x < fa.mins.x - MARGIN
+                        || aabb.mins.y > fa.maxs.y + MARGIN
+                        || aabb.maxs.y < fa.mins.y - MARGIN
+                        || aabb.mins.z > fa.maxs.z + MARGIN
+                        || aabb.maxs.z < fa.mins.z - MARGIN
+                    {
+                        continue;
+                    }
+                    let Some(fshape) = fc.shape().as_support_map() else {
+                        continue;
+                    };
+                    let rel = c.position().inverse() * *fc.position();
+                    if let Some(contact) = contact_support_map_support_map(&rel, mc, fshape, MARGIN)
+                    {
+                        let into = c.position().rotation * (-contact.normal1);
+                        push_normal(&mut supports, into.to_array());
                     }
                 }
             }
             if low_y.is_finite() {
-                let at = place(body.translation().to_array(), self.origin);
+                let at = place(body.center_of_mass().to_array(), self.origin);
                 let bed = out.land.sample(at);
                 if low_y + self.origin.local[1] <= bed.height + MARGIN {
                     push_normal(&mut supports, bed.normal);
@@ -1096,11 +1153,11 @@ impl Bubble {
         entry.slept = None;
         let body = &mut self.world.bodies[entry.handle];
         body.wake_up(true);
+        let local_com = entry.solver_weight().local_com;
         let cur = *body.position();
-        let next = engine::Pose::from_parts(
-            cur.translation + engine::Vector::from_array(pushed.delta_p),
-            (pushed.delta_rot * cur.rotation).normalize(),
-        );
+        let next_rot = (pushed.delta_rot * cur.rotation).normalize();
+        let next_com = body.center_of_mass() + engine::Vector::from_array(pushed.delta_p);
+        let next = engine::Pose::from_parts(next_com - next_rot * local_com, next_rot);
         body.set_position(next, true);
         body.set_linvel(
             body.linvel() + engine::Vector::from_array(pushed.delta_v),
@@ -1119,6 +1176,16 @@ impl Bubble {
         }
         Some(self.show(entry, dt))
     }
+    /// Use the solver's shapes, including any convex hulls it already built.
+    /// A newly attached collider may not have followed its parent yet.
+    fn body_aabb(&self, body: &engine::RigidBody) -> Option<engine::Aabb> {
+        let own = body.colliders().iter().filter_map(|c| {
+            let collider = &self.world.colliders[*c];
+            let pose = body.position() * collider.position_wrt_parent()?;
+            Some(collider.shape().compute_aabb(&pose))
+        });
+        own.reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
+    }
     /// Wakes the rods that a body can reach in this tick. Who wakes from a blow only feels it
     /// in the next one, and until then would neither bend nor break.
     fn warn(&mut self, entries: &Entries, by: engine::RigidBodyHandle, dt: f64, touch: f64) {
@@ -1127,14 +1194,10 @@ impl Bubble {
         if linvel.length_squared() < 1e-6 && angvel.length_squared() < 1e-6 {
             return;
         }
-        let own = body.colliders().iter().filter_map(|c| {
-            let collider = &self.world.colliders[*c];
-            let pose = body.position() * collider.position_wrt_parent()?;
-            Some(collider.shape().compute_aabb(&pose))
-        });
-        let Some(mut all) = own.reduce(|a, b| engine::BoundingVolume::merged(&a, &b)) else {
+        let Some(mut all) = self.body_aabb(body) else {
             return;
         };
+        let by_pos = body.center_of_mass();
         let speed = if let Some(entry) = self
             .members
             .iter()
@@ -1144,7 +1207,8 @@ impl Bubble {
         {
             goes(Motion::of(body), frail.rod.reach())
         } else {
-            linvel.length() + angvel.length() * all.half_extents().length()
+            let reach = (all.center() - by_pos).length() + all.half_extents().length();
+            linvel.length() + angvel.length() * reach
         };
         if speed < 0.5 {
             return;
@@ -1155,7 +1219,6 @@ impl Bubble {
         all.mins += goes.min(engine::Vector::ZERO) - engine::Vector::splat(pad);
         all.maxs += goes.max(engine::Vector::ZERO) + engine::Vector::splat(pad);
         let max_dist = speed * dt + touch;
-        let by_pos = body.position().translation;
         let by_colliders: Vec<_> = body
             .colliders()
             .iter()
@@ -1233,6 +1296,22 @@ impl Bubble {
     fn body(&self, entries: &Entries, slot: Slot) -> &engine::RigidBody {
         &self.world.bodies[entries.get(slot).expect("every member has an entry").handle]
     }
+    /// The cells that a member at rest in the water fills, and up to which elevation, m.
+    pub fn tops<'a>(&self, entry: &'a Entry, land: &Land) -> &'a [(Cell, f64)] {
+        entry.tops.get_or_init(|| {
+            let now = Motion::of(&self.world.bodies[entry.handle]);
+            let cuts = entry
+                .cuts
+                .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.frame)));
+            let places = cuts.placed(crate::water::upright(now.turn).0, now);
+            let high = self.origin.local[1];
+            let level = entry.swim.level.unwrap_or(0.);
+            let bed = |cell| land.bed(cell) - high;
+            let mut tops = crate::water::tops(&places, now, self.origin, level, bed);
+            tops.iter_mut().for_each(|top| top.1 += high);
+            tops
+        })
+    }
     /// What others gave.
     pub fn receive(&mut self, entries: &mut Entries, pushes: &mut Taking<Push>, over: Span) {
         for &slot in &self.members {
@@ -1240,7 +1319,7 @@ impl Bubble {
             pushes.take(slot, over, |_, more| {
                 sum = oxel_systems::Linear::plus(sum, more)
             });
-            if sum == Push::default() {
+            if sum.six == [0.; 6] {
                 continue;
             }
             let entry = entries.get_mut(slot).expect("every member has an entry");
@@ -1261,6 +1340,7 @@ impl Bubble {
         dt: f64,
         tol: f64,
     ) {
+        let had = self.floor.len();
         for &slot in awake {
             let Some((mut low, mut high)) = self.extent(entries, slot, dt) else {
                 continue;
@@ -1274,15 +1354,24 @@ impl Bubble {
             }
             let bare = breaks || !holds[slot.index() as usize].clear;
             let who = crate::guest::slot_group(slot.index());
+            let seat = holds[slot.index() as usize].seat.as_ref();
             for tile in
                 floor::tiles(self.origin, [low[0], low[2]], [high[0], high[2]]).filter(|_| bare)
             {
-                self.floor
-                    .lay(&mut self.world, self.origin, land, tile, (low[1], tol), who);
+                self.floor.lay(
+                    &mut self.world,
+                    self.origin,
+                    land,
+                    tile,
+                    (low, high, tol, seat),
+                    who,
+                );
             }
             self.bounds = reach(reach(self.bounds, low), high);
         }
-        if self.floor.len() > 64 {
+        // Only what is laid makes it larger, and who rests lays nothing. To measure all bodies in
+        // each step cost more than a millisecond in a world with many walls.
+        if self.floor.len() > had.max(64) {
             let mut used = Vec::new();
             for &slot in &self.members {
                 let Some((low, high)) = self.extent(entries, slot, dt) else {
@@ -1309,9 +1398,10 @@ impl Bubble {
             .iter()
             .map(|c| self.world.colliders[*c].compute_aabb());
         let all = boxes.reduce(|a, b| engine::BoundingVolume::merged(&a, &b))?;
-        let margin = 0.05 + dt * body.linvel().length();
-        let grow = |v: engine::Vector, by: f64| v.to_array().map(|x| x + by);
-        Some((grow(all.mins, -margin), grow(all.maxs, margin)))
+        let margin = sweep_margin(body, &all, dt).map(|m| m + 0.05);
+        let low = [0, 1, 2].map(|k| all.mins[k] - margin[k]);
+        let high = [0, 1, 2].map(|k| all.maxs[k] + margin[k]);
+        Some((low, high))
     }
     /// What the ground carried in the last step of the engine.
     fn feel(&mut self, entries: &Entries, awake: &[Slot], touch: f64) {
@@ -1345,7 +1435,9 @@ impl Bubble {
             let mut rest = &mut body[skip..];
             let body = &self.world.bodies[entry.handle];
             let (centre, turn) = (body.translation().to_array(), body.rotation().to_array());
-            rest.iter_mut().for_each(|t| t.1.at = add(t.1.at, centre));
+            // Contact arms start at the centre of mass, feet at the frame origin.
+            let com = body.center_of_mass().to_array();
+            rest.iter_mut().for_each(|t| t.1.at = add(t.1.at, com));
             // Carry the film from the point that bore most, even after lifting off.
             if out.friction.enabled
                 && entry.solid.surface.is_some()
@@ -1367,8 +1459,10 @@ impl Bubble {
                 .map(|t| dot(t.1.impulse, t.1.normal))
                 .sum::<f64>()
                 / dt;
-            let felt = out.motion.load_span;
-            entry.foot.bears += (now - entry.foot.bears) * (dt / felt).min(1.);
+            if !body.is_sleeping() {
+                let felt = out.motion.load_span;
+                entry.foot.bears += (now - entry.foot.bears) * (dt / felt).min(1.);
+            }
             let felt = if now > 0. { entry.foot.bears / now } else { 1. };
             let gave = if now > 0. {
                 std::mem::take(&mut entry.foot.gave)
@@ -1421,7 +1515,14 @@ impl Bubble {
         self.touches = touches;
     }
     /// Remember the ground under a body that falls asleep.
-    fn watch(&mut self, slot: Slot, entry: &Entry, land: &mut Land, m: &crate::tuning::Motion) {
+    fn watch(
+        &mut self,
+        slot: Slot,
+        entry: &Entry,
+        land: &Land,
+        m: &crate::tuning::Motion,
+        pull: f64,
+    ) {
         // The ground does not bear what is led. A wall in a lake would wake with all that
         // leans on it whenever the water moves the mud at its foot.
         if entry.led.is_some() {
@@ -1436,11 +1537,76 @@ impl Bubble {
             return;
         };
         let (low, high) = (all.mins, all.maxs);
-        let at = body.translation().to_array();
+        let at = body.center_of_mass().to_array();
         let cell = place(at, self.origin).cell;
         let swims = !entry.swim.holds.is_empty();
         let water = if swims {
-            surface(land, cell).map(|level| (cell, level))
+            let cells: Vec<(Cell, f64)> = entry
+                .swim
+                .holds
+                .iter()
+                .filter_map(|&(c, _)| Some((c, surface(land, c)?)))
+                .collect();
+            (!cells.is_empty()).then(|| {
+                let mut tiles: Vec<Key> = cells.iter().map(|&(c, _)| c.map(|k| k >> 4)).collect();
+                tiles.sort_unstable();
+                tiles.dedup();
+                let max_was = cells
+                    .iter()
+                    .map(|&(_, was)| was)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let bears = entry.foot.bears;
+                let (rise, drift) = if bears > 0. && entry.foot.seat.is_some() {
+                    let g = norm(entry.fall);
+                    let pull = if g > 0. { g } else { pull }.max(1e-3);
+                    let aabb_area = (high.x - low.x) * (high.z - low.z);
+                    // Upper bound on horizontal cross-section at any water height, without
+                    // AABB yaw inflation: sum of each collider's oriented box projection.
+                    let obb_area: f64 = body
+                        .colliders()
+                        .iter()
+                        .map(|c| {
+                            let col = &self.world.colliders[*c];
+                            let [dx, dy, dz] =
+                                col.shape().compute_local_aabb().extents().to_array();
+                            let up = col.position().rotation.inverse() * engine::Vector::Y;
+                            dy * dz * up.x.abs() + dx * dz * up.y.abs() + dx * dy * up.z.abs()
+                        })
+                        .sum();
+                    let area = obb_area.min(aabb_area).max(1e-4);
+                    // Wake well before rising buoyancy lifts a seated body off the bed.
+                    let rise =
+                        (0.5 * bears / (crate::water::DENSE * pull * area)).max(m.wake_swell);
+                    let span = (high.x - low.x).max(high.z - low.z).max(m.bed_close);
+                    let top_water = entry
+                        .swim
+                        .level
+                        .map_or(max_was, |l| max_was.max(l + self.origin.local[1]));
+                    let depth =
+                        (top_water + rise - (low.y + self.origin.local[1])).max(m.bed_close);
+                    let grip = entry
+                        .foot
+                        .grip
+                        .min(if entry.solid.surface.is_some() {
+                            0.1
+                        } else {
+                            entry.solid.friction
+                        })
+                        .max(0.);
+                    let drift = (0.25 * grip * bears / (crate::water::DENSE * span * depth))
+                        .sqrt()
+                        .max(m.wake_drift);
+                    (rise, drift)
+                } else {
+                    (m.wake_swell, m.wake_drift)
+                };
+                WaterWatch {
+                    cells,
+                    tiles,
+                    rise,
+                    drift,
+                }
+            })
         } else {
             None
         };
@@ -1454,56 +1620,201 @@ impl Bubble {
                 (at.cell, m.wake_swell + at.local[1].max(now))
             })
         });
-        let ground = bed(self.origin, land, low, high);
+        let ground = spots.map(|spot| {
+            let at = low_at(spot);
+            (at, bed_at(land, at))
+        });
+        let water_tiles: Vec<(Key, Cell)> = water
+            .as_ref()
+            .map(|w| {
+                w.tiles
+                    .iter()
+                    .map(|&tile| {
+                        let sample = w
+                            .cells
+                            .iter()
+                            .map(|&(c, _)| c)
+                            .find(|c| c.map(|k| k >> 4) == tile)
+                            .expect("each water tile comes from a displaced cell");
+                        (tile, sample)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.forget(slot);
+        if water.is_some() {
+            self.wet_sleepers += 1;
+        }
         self.beds.insert(
             slot,
             Under {
                 bed: ground,
+                since: land.serial(),
                 low: low.y + self.origin.local[1],
                 water,
                 dry,
             },
         );
+        let tile_sample =
+            |tile: Key| [0, 1].map(|k| cell[k].clamp(tile[k] << 4, (tile[k] << 4) + 15));
         let edge = 0.2;
         let (first, last) = ([low.x - edge, low.z - edge], [high.x + edge, high.z + edge]);
         for tile in floor::tiles(self.origin, first, last) {
-            let watch = self.watch.entry(tile).or_default();
-            watch.stamp = land.stamp(tile);
+            let sample = tile_sample(tile);
+            let watch = self.watch.entry(tile).or_insert_with(|| Watch {
+                stamp: land.pool(sample).map(|_| land.stamp(tile)),
+                sample,
+                sleepers: Vec::new(),
+            });
             watch.sleepers.push(slot);
         }
-    }
-    /// Wake those whose ground has moved.
-    fn listen(&mut self, entries: &Entries, land: &mut Land, m: &crate::tuning::Motion) {
-        let mut stirred = Vec::new();
-        let mut swept = Vec::new();
-        self.watch.retain(|tile, watch| {
-            let now = land.stamp(*tile);
-            if now != watch.stamp {
-                watch.stamp = now;
-                stirred.extend(&watch.sleepers);
+        for (tile, sample) in water_tiles {
+            let watch = self.watch.entry(tile).or_insert_with(|| Watch {
+                stamp: land.pool(sample).map(|_| land.stamp(tile)),
+                sample,
+                sleepers: Vec::new(),
+            });
+            if !watch.sleepers.contains(&slot) {
+                watch.sleepers.push(slot);
             }
-            if land.flows(*tile) || land.swells() {
+        }
+    }
+    /// What stands there for good takes its place in the water as soon as there is some. It
+    /// sleeps from the start, so nothing else would ever ask for it, and the lake would run
+    /// through a quay until somebody bumps into that.
+    fn moor(&mut self, entries: &mut Entries, out: &mut Outside, dt: f64) {
+        self.awaited.clear();
+        let mut left = std::mem::take(&mut self.unmoored);
+        let mut begun = false;
+        left.retain_mut(|berth| {
+            let entry = entries.get_mut(berth.slot);
+            let entry = entry.expect("every member has an entry");
+            if !entry.fixed {
+                return false;
+            }
+            if entry.swim.known() {
+                if !berth.floods(out.land, out.motion.water_film, &mut self.awaited) {
+                    return true;
+                }
+            } else {
+                // Wider cells and previews do not know which of their water is in its place.
+                let tiles = || berth.tiles.iter().map(|s| s.tile);
+                if tiles().any(|t| out.land.wet_afar(t) || out.land.previews(t)) {
+                    self.awaited.extend(tiles());
+                    return true;
+                }
+                if !tiles().any(|t| out.land.wet(t)) {
+                    // It stands dry. From here on water has to come to it, and it waits for no
+                    // tile any more. Else a film there that dries in full detail alone would
+                    // refine and widen its tile for ever.
+                    if tiles().all(|t| out.land.pool(t.map(|k| k << 4)).is_some()) {
+                        entry.swim.met();
+                    }
+                    return true;
+                }
+            }
+            let body = &self.world.bodies[entry.handle];
+            let Some(all) = self.body_aabb(body) else {
+                return false;
+            };
+            if !std::mem::replace(&mut begun, true) {
+                self.basin.motion = *out.motion;
+                let all = self.members.iter();
+                let all = all.map(|m| &entries.get(*m).expect("every member has an entry").swim);
+                self.basin.begin(all, out.waves);
+            }
+            let entry = entries.get_mut(berth.slot);
+            let entry = entry.expect("every member has an entry");
+            let now = Motion::of(body);
+            let raft = self.basin.enter(
+                out.land,
+                self.origin,
+                (&entry.solid, entry.frame),
+                &entry.cuts,
+                &mut entry.swim,
+                (now, Some(all)),
+                dt,
+            );
+            if let Some(mut raft) = raft {
+                raft.displace(&mut self.basin, now);
+                raft.rest(&mut entry.swim);
+            }
+            entry.swim.met();
+            self.stirred |= !entry.swim.holds.is_empty();
+            entry.swim.holds.is_empty()
+        });
+        self.unmoored = left;
+    }
+    /// Wake those whose ground or water has changed.
+    fn listen(&mut self, entries: &mut Entries, land: &Land, m: &crate::tuning::Motion) {
+        let mut stirred = Vec::new();
+        let mut wet_check = Vec::new();
+        let mut swept = Vec::new();
+        let swells = land.swells();
+        let check_dryout = self.wet_sleepers > 0;
+        self.watch.retain(|tile, watch| {
+            if land.pool(watch.sample).is_some() {
+                let now = land.stamp(*tile);
+                if watch.stamp != Some(now) {
+                    let was_fine = watch.stamp.is_some();
+                    watch.stamp = Some(now);
+                    if !was_fine || now != 0 {
+                        stirred.extend(&watch.sleepers);
+                    }
+                }
+            } else {
+                // Evicted or coarse tile: clear stamp so returning to fine detail
+                // re-checks any edits made while coarse without triggering weather reads.
+                watch.stamp = None;
+            }
+            // Only tiles with fine water can carry flows or swells to sleepers;
+            // dry tiles need zero wave or pool lookups.
+            let wet = land.wet(*tile);
+            if wet {
+                if swells || land.flows(*tile) {
+                    wet_check.extend(&watch.sleepers);
+                }
+            } else if check_dryout {
+                // A tile that dried completely stops flowing; wake sleepers holding water in it.
                 swept.extend(watch.sleepers.iter().filter(|s| {
-                    let under = &self.beds[s];
-                    // Water that rises to it lifts it, or takes hold of it at least.
-                    let floods = under.dry.is_some_and(|spots| {
-                        let rises = |(cell, most)| {
-                            flood(land, cell, m.water_film).is_some_and(|now| now > most)
-                        };
-                        spots.into_iter().any(rises)
-                    });
-                    floods
-                        || under.water.is_some_and(|(cell, was)| {
-                            let fast = land
-                                .pool(cell)
-                                .is_none_or(|p| p.flow[0].hypot(p.flow[1]) > m.wake_drift);
-                            fast || surface(land, cell)
-                                .is_none_or(|now| (now - was).abs() > m.wake_swell)
-                        })
+                    self.beds[s]
+                        .water
+                        .as_ref()
+                        .is_some_and(|w| w.tiles.contains(tile))
                 }));
             }
             !watch.sleepers.is_empty()
         });
+        if !wet_check.is_empty() {
+            wet_check.sort_unstable();
+            wet_check.dedup();
+            for slot in wet_check {
+                let under = &self.beds[&slot];
+                // Water that rises to it lifts it, or takes hold of it at least.
+                let floods = under.dry.is_some_and(|spots| {
+                    let rises = |(cell, most)| {
+                        flood(land, cell, m.water_film).is_some_and(|now| now > most)
+                    };
+                    spots.into_iter().any(rises)
+                });
+                let wakes = floods
+                    || under.water.as_ref().is_some_and(|w| {
+                        w.tiles.iter().any(|&t| !land.wet(t))
+                            || w.cells.iter().any(|&(c, was)| {
+                                land.pool(c).is_none_or(|p| {
+                                    p.flow[0].hypot(p.flow[1]) > w.drift
+                                        || (p.bed + p.depth + land.wave(c).height - was).abs()
+                                            > w.rise
+                                })
+                            })
+                    });
+                if wakes {
+                    swept.push(slot);
+                }
+            }
+        }
+        swept.sort_unstable();
+        swept.dedup();
         for slot in swept {
             self.world.wake_up(
                 entries.get(slot).expect("only members are watched").handle,
@@ -1513,24 +1824,45 @@ impl Bubble {
         stirred.sort_unstable();
         stirred.dedup();
         for slot in stirred {
-            let entry = entries.get(slot).expect("only members are watched");
-            let body = &self.world.bodies[entry.handle];
-            let boxes = body
-                .colliders()
-                .iter()
-                .map(|c| self.world.colliders[*c].compute_aabb());
-            let all = boxes
-                .reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
-                .expect("a body without a form is not watched");
-            let now = bed(self.origin, land, all.mins, all.maxs);
-            let under = &self.beds[&slot];
-            let moved = now
-                .iter()
-                .zip(&under.bed)
-                .any(|(a, b)| (a - b).abs() > STIR);
-            let near_ground = entry.root().is_some()
-                || under.bed.iter().chain(&now).any(|&h| under.low <= h + 0.05);
-            if moved && near_ground {
+            let entry = entries.get_mut(slot).expect("only members are watched");
+            let under = self.beds.get_mut(&slot).expect("only watched are stirred");
+            let mut moved = false;
+            let mut near_ground = entry.root().is_some();
+            let mut newly_touched = false;
+            let mut any_missing = false;
+            for (at, was) in &mut under.bed {
+                // Only inspect resident fine cells so coarsened or evicted tiles
+                // never trigger procedural weather regeneration or false wakes.
+                let peak = match (bed_at(land, *at), *was) {
+                    (Some(now), Some(prev)) => {
+                        if (now - prev).abs() > STIR {
+                            moved = true;
+                        }
+                        prev.max(now)
+                    }
+                    (Some(now), None) => {
+                        *was = Some(now);
+                        if land.stamp(at.cell.map(|c| c >> 4)) >= under.since {
+                            newly_touched = true;
+                        }
+                        now
+                    }
+                    (None, Some(prev)) => {
+                        any_missing = true;
+                        prev
+                    }
+                    (None, None) => {
+                        any_missing = true;
+                        continue;
+                    }
+                };
+                if under.low <= peak + 0.05 {
+                    near_ground = true;
+                }
+            }
+            let undercut = entry.lain && newly_touched && !any_missing && !near_ground;
+            if (moved && near_ground) || undercut {
+                entry.lain = false;
                 self.world.wake_up(entry.handle, true);
             }
         }
@@ -1696,7 +2028,6 @@ fn stand(
             entry.bases[seat.base].feet(body.rotation().to_array(), body.translation().to_array());
         let even = seat.follow(origin, land, &feet);
         if even && dot(feet[0].out, up(seat.slope)) < -0.95 {
-            let held = Held::new(seat, &feet, dt * body.linvel().length());
             let boxes = body
                 .colliders()
                 .iter()
@@ -1704,7 +2035,11 @@ fn stand(
             let all = boxes
                 .reduce(|a, b| engine::BoundingVolume::merged(&a, &b))
                 .expect("a seat needs a side");
-            hold.clear = held.is_clear(origin, land, all.mins.to_array(), all.maxs.to_array());
+            let travel = sweep_margin(body, &all, dt);
+            let held = Held::new(seat, &feet, travel[0].max(travel[2]));
+            let low = [0, 1, 2].map(|k| all.mins[k] - travel[k]);
+            let high = [0, 1, 2].map(|k| all.maxs[k] + travel[k]);
+            hold.clear = held.is_clear(origin, land, low, high);
             hold.seat = Some(held);
         } else {
             entry.foot.seat = None;
@@ -1796,11 +2131,21 @@ fn dig(
         return;
     }
     let [x, y, z, a, b, c] = now.twist;
-    let far = world.bodies[entry.handle]
-        .colliders()
-        .iter()
-        .map(|c| world.colliders[*c].compute_aabb().half_extents().length())
-        .fold(0., f64::max);
+    let body = &world.bodies[entry.handle];
+    let (mut far, mut all): (f64, Option<engine::Aabb>) = (0., None);
+    for &ch in body.colliders() {
+        let collider = &world.colliders[ch];
+        let aabb = if let Some(rel) = collider.position_wrt_parent() {
+            collider.shape().compute_aabb(&(body.position() * rel))
+        } else {
+            collider.compute_aabb()
+        };
+        far = far.max(aabb.half_extents().length());
+        all = Some(match all {
+            Some(prev) => engine::BoundingVolume::merged(&prev, &aabb),
+            None => aabb,
+        });
+    }
     let fast = -y + far * norm([a, b, c]);
     if fast < motion.dig_entry {
         return;
@@ -1810,9 +2155,24 @@ fn dig(
     if now.at[1] - under > 2. * far + 2. + dt * norm([x, y, z]) {
         return;
     }
+    if let Some(all) = all {
+        let com = engine::Vector::from_array(now.at);
+        let reach = (all.center() - com).length() + all.half_extents().length();
+        let drop = (-y + reach * norm([a, b, c])).max(0.) * dt;
+        if !Dig::can_reach(
+            land,
+            origin,
+            all.mins.to_array(),
+            all.maxs.to_array(),
+            drop,
+            motion.touch,
+        ) {
+            return;
+        }
+    }
     let cuts = entry
         .cuts
-        .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.com)));
+        .get_or_init(|| Arc::new(Cuts::new(&entry.solid, entry.frame)));
     if let Some(dig) = Dig::begin(land, origin, cuts, now, dt, motion) {
         entry.dig = Some(dig);
         entry.foot.seat = None;
@@ -1857,7 +2217,7 @@ fn gone(
         });
     }
     let pit = entry.pit.as_mut()?;
-    if pit.is_left(world.bodies[entry.handle].translation().to_array()) {
+    if pit.is_left(world.bodies[entry.handle].center_of_mass().to_array()) {
         world.remove_collider(pit.collider);
         entry.pit = None;
         return None;
@@ -1917,14 +2277,123 @@ fn surface(land: &Land, cell: Cell) -> Option<f64> {
 }
 /// The same where there is more than a film of it.
 fn flood(land: &Land, cell: Cell, water_film: f64) -> Option<f64> {
-    surface(land, cell).filter(|_| land.pool(cell).is_some_and(|p| p.depth > water_film))
+    land.pool(cell)
+        .filter(|p| p.depth > water_film)
+        .map(|p| p.bed + p.depth + land.wave(cell).height)
 }
-/// The ground under the middle and the corners of a box.
-fn bed(origin: Location, land: &mut Land, low: engine::Vector, high: engine::Vector) -> [f64; 5] {
-    land.meet(origin.translated(low.to_array()), |ground, local| {
-        let [x, _, z] = origin.relative_to(local);
-        spots(low, high).map(|[a, b]| ground.height(x + a, z + b))
-    })
+/// Bilinear solid surface height at `at` from resident fine (`level == 0`) tiles only.
+fn bed_at(land: &Land, at: Location) -> Option<f64> {
+    let [fx, fz] = [
+        at.local[0] / oxel_ground::CELL - 0.5,
+        at.local[2] / oxel_ground::CELL - 0.5,
+    ];
+    let [dx, dz] = [fx.floor() as i128, fz.floor() as i128];
+    let [tx, tz] = [fx - dx as f64, fz - dz as f64];
+    let c = [at.cell[0] + dx, at.cell[1] + dz];
+    let h00 = land.pool(c)?.bed;
+    let h10 = land.pool([c[0] + 1, c[1]])?.bed;
+    let h01 = land.pool([c[0], c[1] + 1])?.bed;
+    let h11 = land.pool([c[0] + 1, c[1] + 1])?.bed;
+    let h0 = h00 + (h10 - h00) * tx;
+    let h1 = h01 + (h11 - h01) * tx;
+    Some(h0 + (h1 - h0) * tz)
+}
+/// The place of something that stands for good and that no water has reached yet.
+struct Berth {
+    slot: Slot,
+    /// The cells under it, the last ones included.
+    cells: [Cell; 2],
+    /// The tiles of those.
+    tiles: Vec<Stretch>,
+    /// Elevation of its lowest point, m.
+    low: f64,
+    /// The one it looked at last.
+    next: usize,
+}
+/// What it knows of the water in one tile.
+struct Stretch {
+    tile: Key,
+    /// Whether it has seen that water since it came to rest.
+    seen: bool,
+    /// The level in wider cells for which it needs the tile in full detail, m.
+    asks: Option<f64>,
+    /// The highest one at which it still stood dry there.
+    dry: f64,
+}
+/// The level in wider cells goes so much higher until a wall that stood dry looks again, m.
+const RISES: f64 = 0.02;
+impl Berth {
+    fn new(slot: Slot, origin: Location, all: engine::Aabb) -> Self {
+        let cells = [all.mins, all.maxs].map(|p| place(p.to_array(), origin).cell);
+        let along = |k: usize| cells[0][k] >> 4..=cells[1][k] >> 4;
+        let tiles = along(0).flat_map(|x| along(1).map(move |z| [x, z]));
+        let look = |tile| Stretch {
+            tile,
+            seen: false,
+            asks: None,
+            dry: f64::NEG_INFINITY,
+        };
+        Self {
+            slot,
+            cells,
+            tiles: tiles.map(look).collect(),
+            low: all.mins.y + origin.local[1],
+            next: 0,
+        }
+    }
+    /// Whether water has come to it, over its lowest point. In each step it looks at one of the
+    /// tiles where water moves. Wider cells only know a mean. When that rises over its lowest
+    /// point, it waits for the tile in full detail. Each time it stands dry after all, the mean
+    /// has to rise further, so it does not ask for ever.
+    fn floods(&mut self, land: &Land, water_film: f64, awaited: &mut Vec<Key>) -> bool {
+        for look in &self.tiles {
+            let coarse = land.wet_afar(look.tile) || land.previews(look.tile);
+            awaited.extend((look.asks.is_some() && coarse).then_some(look.tile));
+        }
+        let ([low, high], bottom) = (self.cells, self.low);
+        let count = self.tiles.len();
+        for _ in 0..count {
+            self.next = (self.next + 1) % count;
+            let look = &mut self.tiles[self.next];
+            let tile = look.tile;
+            let along = |k: usize| low[k].max(tile[k] << 4)..=high[k].min((tile[k] << 4) + 15);
+            let mut cells = along(0).flat_map(|x| along(1).map(move |z| [x, z]));
+            if land.wet_afar(tile) {
+                look.seen = false;
+                if look.asks.is_some() {
+                    continue;
+                }
+                // A ditch may be as narrow as one cell, and fills so much faster than the mean.
+                let stage = cells.filter_map(|cell| land.stage(cell));
+                let [stage, share] = stage
+                    .max_by(|a, b| a[0].total_cmp(&b[0]))
+                    .unwrap_or([f64::NEG_INFINITY, 1.]);
+                look.asks = (stage > bottom && stage > look.dry + RISES * share).then_some(stage);
+                return false;
+            }
+            if land.previews(tile) {
+                continue;
+            }
+            if land.wet(tile) {
+                if std::mem::replace(&mut look.seen, !land.flows(tile)) && look.seen {
+                    continue;
+                }
+                let over = |cell| flood(land, cell, water_film).is_some_and(|level| level > bottom);
+                if cells.any(over) {
+                    return true;
+                }
+            } else {
+                look.seen = false;
+            }
+            if let Some(stage) = look.asks.take() {
+                look.dry = look.dry.max(stage);
+            }
+            if land.wet(tile) {
+                return false;
+            }
+        }
+        false
+    }
 }
 /// The middle and the corners of a box along X and Z.
 fn spots(low: engine::Vector, high: engine::Vector) -> [[f64; 2]; 5] {
@@ -1948,4 +2417,215 @@ fn reach([low, high]: [[f64; 2]; 2], [x, _, z]: Vec3) -> [[f64; 2]; 2] {
         [low[0].min(x), low[1].min(z)],
         [high[0].max(x), high[1].max(z)],
     ]
+}
+/// Conservative per-axis linear and angular travel of any collider point about the actual COM over `dt`, m.
+fn sweep_margin(body: &engine::RigidBody, all: &engine::Aabb, dt: f64) -> Vec3 {
+    let linear = dt * body.linvel().length();
+    let angvel = body.angvel();
+    let omega = angvel.length();
+    if omega == 0. {
+        return [linear; 3];
+    }
+    let com = body.center_of_mass();
+    let radius = (all.mins - com).abs().max((all.maxs - com).abs()).length();
+    let arc = (dt * omega).min(2.) * radius;
+    let axis = (angvel / omega).to_array();
+    axis.map(|a| linear + arc * (1. - a * a).max(0.).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bodies, Pose, Shape, Solid};
+    use oxel_ground::{Column, Domain, Material};
+    use oxel_systems::{Io, Next, Span, Step};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn mobile_bodies_ask_once_in_a_step_for_the_box_of_a_wall() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        });
+        let bodies = Bodies::join(&mut world);
+        let block = |half: f64| Solid::new(Shape::cuboid([half; 3]), 600.);
+        for i in 0..5 {
+            let at = Location::new(-2. + f64::from(i), 0.25, 3.2);
+            bodies.lay(&mut world, block(0.25), Pose::at(at), true);
+        }
+        for i in 0..4 {
+            let at = Location::new(-1.5 + f64::from(i), 0.15, 2.6);
+            bodies.add(&mut world, block(0.15), Pose::at(at));
+        }
+        for step in 0..8 {
+            world.step(1. / 60., Default::default());
+            let mut yard = world.graph_mut().edit(&bodies.yard);
+            let mut counts = [0; 2];
+            for bubble in yard.bubbles.values_mut() {
+                for (sum, n) in counts.iter_mut().zip(&mut bubble.gathered) {
+                    *sum += std::mem::take(n.get_mut());
+                }
+            }
+            // Where the wheels are is known from the step before.
+            if step >= 4 {
+                assert_eq!(
+                    counts,
+                    [4, 5],
+                    "step {step}: crates near a wheel, and boxes of five blocks for them"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extent_and_seat_bound_angular_sweep_about_actual_com() {
+        let dt = 1. / 60.;
+        let flat_rock = |_: [f64; 2]| Column {
+            height: 0.,
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        };
+        let mut world = Domain::new_box(flat_rock, [[-1., -1.], [4., 4.]]);
+        let bodies = Bodies::join(&mut world);
+        let timber = Solid::new(Shape::cuboid([1.0, 0.08, 0.08]), 600.);
+        let slot = bodies.add(&mut world, timber, Pose::at(Location::new(1.0, 0.081, 1.0)));
+
+        let inspect_extent = |world: &mut Domain, lin: Vec3, ang: Vec3| -> (Vec3, Vec3) {
+            let mut yard = world.graph_mut().edit(&bodies.yard);
+            let (bid, handle) = {
+                let e = yard.entries.get(slot).unwrap();
+                (e.bubble, e.handle)
+            };
+            {
+                let b = &mut yard.bubbles.get_mut(&bid).unwrap().world.bodies[handle];
+                b.set_linvel(engine::Vector::from_array(lin), true);
+                b.set_angvel(engine::Vector::from_array(ang), true);
+            }
+            let bubble = &yard.bubbles[&bid];
+            bubble.extent(&yard.entries, slot, dt).unwrap()
+        };
+
+        // 1. Non-rotating fast path: exact linear + 0.05 m padding on every axis.
+        let (lo0, hi0) = inspect_extent(&mut world, [3., 0., 0.], [0.; 3]);
+        assert!((hi0[0] - lo0[0] - (2.0 + 2. * (0.05 + 3. * dt))).abs() < 1e-9);
+        assert!((hi0[1] - lo0[1] - (0.16 + 2. * (0.05 + 3. * dt))).abs() < 1e-9);
+        assert!((hi0[2] - lo0[2] - (0.16 + 2. * (0.05 + 3. * dt))).abs() < 1e-9);
+
+        // 2. Pure Y-spin at 24 rad/s: X/Z expand by >= 0.40 m, Y keeps exact 0.05 m (no vertical bloat).
+        let (lo_y, hi_y) = inspect_extent(&mut world, [0.; 3], [0., 24., 0.]);
+        let pad_z = (hi_y[2] - lo_y[2] - 0.16) * 0.5;
+        let pad_y = (hi_y[1] - lo_y[1] - 0.16) * 0.5;
+        assert!(pad_z > 0.45 && pad_z < 0.50, "unexpected Z pad {pad_z}");
+        assert!(
+            (pad_y - 0.05).abs() < 1e-9,
+            "pure Y-spin should not pad Y: {pad_y}"
+        );
+
+        // 3. Pitch/roll spin about Z at 24 rad/s: Y expands by >= 0.40 m for vertical reach.
+        let (lo_z, hi_z) = inspect_extent(&mut world, [0.; 3], [0., 0., 24.]);
+        let pad_y_roll = (hi_z[1] - lo_z[1] - 0.16) * 0.5;
+        assert!(
+            pad_y_roll > 0.45,
+            "roll spin must expand vertical reach: {pad_y_roll}"
+        );
+
+        // 4. Extreme spin is capped at 2 * radius (no giant global padding).
+        let (lo_fast, hi_fast) = inspect_extent(&mut world, [0.; 3], [0., 500., 0.]);
+        let pad_fast = (hi_fast[2] - lo_fast[2] - 0.16) * 0.5;
+        assert!(
+            pad_fast > 2.0 && pad_fast < 2.2,
+            "extreme spin pad should cap near 2*R + 0.05: {pad_fast}"
+        );
+
+        // 5. Coat-shifted COM: shifting COM by -0.5 m along X increases far-tip radius to ~1.5 m.
+        let base_kg = 2.0 * 0.16 * 0.16 * 600.;
+        let coat_kg = base_kg;
+        bodies.weigh(
+            &mut world,
+            slot,
+            coat_kg,
+            [-coat_kg, 0., 0.],
+            [0.5, 1.0, 1.0, 0., 0., 0.],
+        );
+        let (lo_c, hi_c) = inspect_extent(&mut world, [0.; 3], [0., 24., 0.]);
+        let pad_z_coat = (hi_c[2] - lo_c[2] - 0.16) * 0.5;
+        assert!(
+            pad_z_coat > 0.65,
+            "coat-shifted COM should enlarge angular radius to ~1.5 m (pad_z={pad_z_coat})"
+        );
+        bodies.weigh(&mut world, slot, 0., [0.; 3], [0.; 6]);
+
+        // 6. Seated spinning timber: stand() keeps hold.clear=true on flat ground, and returns
+        //    hold.clear=false when an edited ridge sits inside the angular sweep (25 cm sideways).
+        let clear_flag: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
+        let armed = Arc::new(Mutex::new(false));
+        let ground = world.ground();
+        let yard_port = bodies.yard.clone();
+        let armed_run = armed.clone();
+        let flag_run = clear_flag.clone();
+        world.graph_mut().add("seat-probe", Step::new(0), move |w| {
+            w.rank(Domain::TOUCH - 1);
+            let land = w.writes(&ground);
+            let yard_w = w.writes(&yard_port);
+            move |io: &Io, _: Span| {
+                if std::mem::take(&mut *armed_run.lock().unwrap()) {
+                    let land = io.write(&land);
+                    let mut yard = io.write(&yard_w);
+                    let yard = &mut *yard;
+                    let entry = yard.entries.get_mut(slot).unwrap();
+                    let bubble = yard.bubbles.get_mut(&entry.bubble).unwrap();
+                    let body = &mut bubble.world.bodies[entry.handle];
+                    body.set_position(
+                        engine::Pose::from_translation(engine::Vector::new(1.0, 0.081, 1.0)),
+                        true,
+                    );
+                    body.set_linvel(engine::Vector::ZERO, true);
+                    body.set_angvel(engine::Vector::new(0., 24., 0.), true);
+                    bubble
+                        .world
+                        .bodies
+                        .propagate_modified_body_positions_to_colliders(
+                            &mut bubble.world.colliders,
+                        );
+                    let body = &bubble.world.bodies[entry.handle];
+                    let base = (0..entry.bases.len())
+                        .find(|&i| entry.bases[i].feet[0].out[1] < -0.9)
+                        .expect("cuboid has bottom face");
+                    let feet = entry.bases[base]
+                        .feet(body.rotation().to_array(), body.translation().to_array());
+                    entry.foot.seat = Some(Seat::new(base, &feet));
+                    let hold = stand(
+                        entry,
+                        &mut bubble.world,
+                        slot,
+                        bubble.origin,
+                        &land,
+                        dt,
+                        2e-3,
+                    );
+                    *flag_run.lock().unwrap() = Some(hold.clear);
+                }
+                Next::Again
+            }
+        });
+        *armed.lock().unwrap() = true;
+        world.step_empty(dt, Location::new(1., 0., 1.));
+        assert!(
+            clear_flag.lock().unwrap().take().unwrap(),
+            "spinning seated timber on flat ground should stay clear"
+        );
+        let cell = oxel_ground::CELL;
+        let ridge_at = Location::at_cell(13, 4).translated([0.5 * cell, 0., 0.5 * cell]);
+        let disk_r = 0.05;
+        let factor = cell * cell / (std::f64::consts::PI * disk_r * disk_r);
+        world.release_column(ridge_at, disk_r, 0.6 * factor, Material::Sand);
+        *armed.lock().unwrap() = true;
+        world.step_empty(dt, Location::new(1., 0., 1.));
+        assert!(
+            !clear_flag.lock().unwrap().take().unwrap(),
+            "spinning seated timber with ridge in angular sweep must clear=false"
+        );
+    }
 }

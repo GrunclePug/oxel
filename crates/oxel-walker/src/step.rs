@@ -4,7 +4,7 @@ mod prepare;
 use crate::{
     effort::{self, Way},
     footing::{self, AREA, Bed, SOLE},
-    gait::{Gait, walk_to_run},
+    gait::{Gait, covers, walk_to_run},
     person::*,
     stride,
     swim::{Breaks, Edge, Swim},
@@ -17,6 +17,15 @@ pub(crate) use prepare::Preparation;
 pub(crate) use prepare::Start;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::sync::LazyLock;
+
+/// Height to the ankle. Present the sole to vertical motion and the
+/// toe of the boot to the current (Hoerner 1965).
+const HIGH: f64 = 0.1;
+fn boot_area(velocity: Vec3) -> f64 {
+    const TIP: f64 = HIGH * SOLE[1];
+    let ahead = velocity[0].hypot(velocity[2]);
+    (TIP * ahead + 2. * AREA * velocity[1].abs()) / norm(velocity).max(1e-9)
+}
 
 /// Water in which somebody who stands swims, up to the neck, m, and how deep the hips
 /// of a swimmer are under its surface at first.
@@ -64,6 +73,8 @@ impl Person {
     /// back to the ground and to the decks before it returns.
     pub fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.rebase(origin);
+        self.remember_stride();
+        self.boot_water = [None; 6];
         self.ease(dt);
         if !std::mem::replace(&mut self.placed, true) {
             let [x, y, z] = self.hip;
@@ -94,7 +105,11 @@ impl Person {
             }
         }
         self.span = dt;
+        self.down = if self.lies() { self.down + dt } else { 0. };
         self.roof = self.headroom();
+        if self.heave.is_some() {
+            self.still = 0.;
+        }
         if self.fall.is_some() || self.floating {
             self.mount = None;
         }
@@ -117,6 +132,9 @@ impl Person {
         self.ticks = self.ticks.wrapping_add(1);
         for k in 0..steps {
             let ahead = k as f64 * h;
+            if let Some(last) = &mut self.last {
+                last.elapsed = ahead + h;
+            }
             if self.fall.is_some() {
                 self.tumble(ground, ahead, h);
             } else if self.floating {
@@ -129,10 +147,12 @@ impl Person {
             self.grasp(h, ahead);
             self.loosen(h);
         }
-        let moved = sub(self.hip, from);
-        self.tire((moved[0].hypot(moved[2]) / dt).min(10.), dt);
+        let moved = sub(sub(self.hip, from), scale(self.carried, dt));
+        let speed = (moved[0].hypot(moved[2]) / dt).min(10.);
+        self.tire(if self.lies() { 0. } else { speed }, dt);
         self.press(ground, dt);
         self.leant = 0.;
+        self.heave = None;
     }
 
     /// Go over into standing and out of it, never at once.
@@ -157,12 +177,6 @@ impl Person {
                 f.from = add(f.from, by);
                 f.bed.top += by[1];
                 f.seen += by[1];
-            }
-            if let Some(fall) = &mut self.fall {
-                fall.floor += by[1];
-                if let Some(rise) = &mut fall.rise {
-                    (rise.from, rise.to) = (add(rise.from, by), add(rise.to, by));
-                }
             }
             self.origin = origin;
         }
@@ -209,14 +223,18 @@ impl Person {
         let s = ground.sample(x, z);
         self.wet = water::surface(ground, &s, x, z);
         self.way.rough = if s.snow_depth > 0.004 { 0.3 } else { 0. };
-        let deck = self
-            .feet
-            .iter()
-            .filter(|f| f.down && f.deck.is_some())
-            .map(|f| f.at[1])
-            .reduce(f64::min);
+        let deck = if self.fall.is_some() {
+            let (deck, floor, _) = self.under_hips(ground, 0.);
+            deck.map(|_| floor)
+        } else {
+            self.feet
+                .iter()
+                .filter(|f| f.down && f.deck.is_some())
+                .map(|f| f.at[1])
+                .reduce(f64::min)
+        };
         if let Some(floor) = deck {
-            // Water below the planks does not slow a walker on top.
+            // Water below the planks neither slows a walker on top nor carries who lies there.
             self.wet.depth = self.wet.depth.min((self.wet.top - floor).max(0.));
         }
         // Who wants to go somewhere swims once the water is at their chest, where
@@ -229,6 +247,13 @@ impl Person {
             (false, false) => SWIMS,
             (true, false) => 1.22,
         };
+        // Whoever fell into it rights themselves with arms and legs, and gets their feet down
+        // once all of them goes along with that.
+        let deep = if self.fall.is_some() {
+            deep.min(0.95)
+        } else {
+            deep
+        };
         // Somebody who lies in the water has the hips at its surface.
         let sunk = self.wet.top - self.hip[1]
             > if was || self.fall.is_some() {
@@ -238,7 +263,11 @@ impl Person {
             };
         // Who loses their balance there falls first.
         let falls = !was && self.sway[0].hypot(self.sway[1]) > self.habit.lost;
-        self.floating = s.water_depth > deep && deck.is_none() && sunk && !falls;
+        let carries = match deck {
+            Some(_) => self.fall.is_some() && self.wet.depth > deep,
+            None => s.water_depth > deep,
+        };
+        self.floating = carries && sunk && !falls;
         if self.fall.is_none() {
             if self.floating && !was {
                 self.mount = None;
@@ -286,10 +315,10 @@ impl Person {
         });
         self.aim = facing;
         if want < 0.02 {
-            self.wish = [0.; 2];
+            self.choose_pace([0.; 2]);
             self.way = Way {
                 grade: 0.,
-                load: self.build.load / self.build.mass,
+                load: (self.build.load + self.coat_kg) / self.build.mass,
                 weight,
                 ..self.way
             };
@@ -311,7 +340,7 @@ impl Person {
             0.5 * (halves[0] + halves[1])
         };
         self.way.grade += (grade - self.way.grade) * -(-dt / 0.35).exp_m1();
-        self.way.load = self.build.load / self.build.mass;
+        self.way.load = (self.build.load + self.coat_kg) / self.build.mass;
         self.way.weight = weight;
         // Nobody runs where every step goes in up to the knee, nor into that.
         let far = 0.75 + 0.6 * norm(self.velocity);
@@ -327,20 +356,25 @@ impl Person {
         let turned = 0.65 + 0.35 * along.max(0.);
         let fast = self.build.run * weight.powf(0.25).min(1.);
         let speed = if self.intent.crouch || self.roof > 0.5 {
-            effort::stroll_with(0.8 * want, self.way, &self.effort)
+            self.stroll(0.8 * want)
         } else if self.intent.run {
-            let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
-            let runs = self
-                .wind_left
-                .run_with(most.max(0.5), self.way, &self.effort);
-            if self.wades {
-                runs.min(effort::stroll_with(
-                    self.build.walk * want,
-                    self.way,
-                    &self.effort,
-                ))
+            // Use the ground under this step, including the first one in or
+            // out of deep mud. Both peers still have the full stick here.
+            let fast = if self.run_mode() == effort::Run::Distance && !self.wades && !self.floating
+            {
+                fast * ((self.effort.critical() + 0.07) / self.build.run).min(1.)
             } else {
-                runs
+                fast
+            };
+            let most = fast * want * if along < 0.5 { 0.5 } else { 1. };
+            let walks = self.stroll(most.min(self.build.walk * want));
+            if self.wades {
+                walks
+            } else {
+                let runs = self.finds_pace(most.max(0.5), |v, way| {
+                    self.wind_left.run_with(v, way, &self.effort)
+                });
+                walks.max(runs * self.exertion.endurance(&self.effort.tires))
             }
         } else {
             // Short steps push less along the ground. People take them where
@@ -348,11 +382,7 @@ impl Person {
             // with a friction of 0.12 (Hsu et al. 2016). Steps grow with the
             // friction, and the pace with their square.
             let careful = 0.36 + 21. * self.hold * self.hold;
-            effort::stroll_with(
-                (self.build.walk * want).min(careful),
-                self.way,
-                &self.effort,
-            )
+            self.stroll((self.build.walk * want).min(careful))
         };
         // Nobody wades faster than they can lean against the water. What flows along with
         // them does not count: they stir that themselves.
@@ -364,7 +394,39 @@ impl Person {
             self.gravity,
             &self.water_body,
         ) + against;
-        self.wish = dir.map(|d| d * (speed * turned).min(wades.max(0.2)));
+        self.choose_pace(dir.map(|d| d * (speed * turned).min(wades.max(0.2))));
+    }
+
+    /// What the ground takes belongs to a step, and `way` has it per metre at the pace they chose.
+    fn choose_pace(&mut self, wish: [f64; 2]) {
+        let [was, now] = [self.wish, wish].map(|v| self.covers(v[0].hypot(v[1])));
+        self.way.drag *= was / now;
+        self.wish = wish;
+    }
+
+    fn covers(&self, pace: f64) -> f64 {
+        covers(pace, self.way.weight, self.intent.run)
+    }
+
+    /// The fastest of the paces up to `most` that `fits` still allows for what the last steps
+    /// took. Longer steps spread that over more metres.
+    fn finds_pace(&self, most: f64, fits: impl Fn(f64, Way) -> f64) -> f64 {
+        let chose = self.wish[0].hypot(self.wish[1]);
+        let step = self.way.drag * self.covers(chose);
+        let mut pace = most;
+        for _ in 0..12 {
+            let drag = step / self.covers(pace) + self.wading / self.build.mass;
+            let next = fits(most, Way { drag, ..self.way });
+            if next > pace - 0.005 {
+                break;
+            }
+            pace = next;
+        }
+        pace
+    }
+
+    fn stroll(&self, most: f64) -> f64 {
+        self.finds_pace(most, |v, way| effort::stroll_with(v, way, &self.effort))
     }
 
     /// Standing still costs nothing once the ground has settled under the feet.
@@ -376,7 +438,7 @@ impl Person {
             && self.feet.iter().all(|f| f.deck.is_none())
     }
 
-    fn legs(&mut self, ground: &mut dyn Ground, ahead: f64, h: f64) {
+    pub(crate) fn legs(&mut self, ground: &mut dyn Ground, ahead: f64, h: f64) {
         let (g, m) = (self.gravity, self.mass());
         let weight = g / GRAVITY;
         self.stand_on_decks(ahead);
@@ -413,9 +475,9 @@ impl Person {
         self.jump(ahead, h);
         let walks = want > 0.02 || speed > self.habit.stands;
         self.lift(gait, walks);
-        let was = self.feet.map(|f| f.at);
+        let was = self.feet.map(|f| (f.at, f.gone));
         self.swing(ground, gait, rel, ahead, h);
-        self.wet_feet(was, h);
+        self.wet_feet(ground, was, ahead, h);
 
         // Push: how hard, and how the two feet share it.
         let down = self.feet.map(|f| f.down);
@@ -633,20 +695,33 @@ impl Person {
         }
         let off = self.sway[0].hypot(self.sway[1]);
         // The legs gave way. Snow and mud that they sink into are no floor yet.
-        let floor = if grounded {
-            self.level
+        let (floor, deck) = if grounded {
+            (self.level, None)
         } else {
             let [x, y, z] = self.hip;
-            self.under(ground, x, y, z, ahead).1.floor()
+            let (deck, bed) = self.under(ground, x, y, z, ahead);
+            (bed.floor(), deck)
         };
         let deep = self.hip[1] < floor + 0.28 && self.velocity[1] < 0.;
-        if off > self.habit.lost || deep {
-            let way = if off > 0.05 {
-                self.sway.map(|s| s / off)
-            } else {
-                crate::person::heading(self.yaw)
-            };
-            self.topple(way);
+        // A short drop can be arrested by the same leg force as a
+        // landing after a jump. Start trying to break a worse fall in
+        // the air, before the soles have used up the whole compression.
+        let over = if !grounded && self.wet.depth < 0.35 {
+            let descent = deck.map_or(0., |i| {
+                let d = &self.decks[i];
+                let arm = sub(self.hip, d.world([0.; 3], self.origin, ahead));
+                d.velocity_at(arm)[1]
+            }) - self.velocity[1];
+            let left = (STAND - self.habit.squat).max(0.);
+            let drop = (self.hip[1] - floor - STAND).max(0.);
+            let needed = m * (0.5 * descent * descent + g * (drop + left));
+            descent > 0.6 && needed > self.build.legs * left
+        } else {
+            false
+        };
+        if off > self.habit.lost || deep || over {
+            self.topple();
+            return;
         }
         self.collide(ground, ahead, h);
 
@@ -1248,8 +1323,9 @@ impl Person {
             }
             self.feet[i] = f;
         }
-        self.phase =
-            (self.phase + h / (2. * gait.step) * smooth(3. * speed.max(want))).rem_euclid(1.);
+        let steps = h / gait.step * smooth(3. * speed.max(want));
+        self.phase = (self.phase + 0.5 * steps).rem_euclid(1.);
+        self.gone += steps;
 
         // Loaded soles go down as far as the ground lets them.
         for i in 0..2 {
@@ -1260,7 +1336,11 @@ impl Person {
                     (0.95 * smooth(2. * s.time / s.push - 0.9), 0.008)
                 } else if self.prep.first.is_none() && (want > 0.02 || speed > 0.3) {
                     let part = f.time / gait.contact;
-                    (stride::along(&self.limbs.mix, part, |g| &g.stands), 0.03)
+                    let flat = self.strike_angle() * (1. - smooth(part / 0.34));
+                    (
+                        stride::along(&self.limbs.mix, part, |g| &g.stands) + flat,
+                        0.03,
+                    )
                 } else {
                     (0., 0.03)
                 };
@@ -1333,6 +1413,17 @@ impl Person {
         flies.max(0.) + if second { gait.step } else { 0. }
     }
 
+    /// The boot arrives flatter at speed. Carry the same adjustment
+    /// through touchdown, then let it roll on the ball as usual.
+    fn strike_angle(&self) -> f64 {
+        // Accelerating and changing direction also call for the ball
+        // of the foot. Use the closing speed as well as the pace.
+        let v = sub(self.velocity, self.carried);
+        let change = (v[0] - self.wish[0]).hypot(v[2] - self.wish[1]);
+        let pace = v[0].hypot(v[2]).max(self.wish[0].hypot(self.wish[1]));
+        -0.065 * self.limbs.mix[2] * smooth((4.4 - pace) / 1.35) * smooth(1. - change / 2.)
+    }
+
     /// Move a foot through the air as people do, to a place where it lands in `soon` seconds.
     fn carry(&self, f: &mut Foot, i: usize, goal: Vec3, soon: f64, h: f64) {
         let (at, pitch, yaw) = (f.at, f.pitch, f.yaw);
@@ -1355,7 +1446,10 @@ impl Person {
             add(at, [on * x, up, on * z])
         };
         let ankle = if self.grounded() || self.run {
-            let tips = |part: f64| stride::along(mix, part, |g| &g.tips);
+            let flat = self.strike_angle();
+            let tips = |part: f64| {
+                stride::along(mix, part, |g| &g.tips) + flat * smooth((part - 0.72) / 0.28)
+            };
             let late = 1. - part;
             f.pitch = tips(part) + (f.from_pitch - tips(0.)) * late * late;
             // Up first and then forward, by as much as the foot is stuck.
@@ -1376,7 +1470,10 @@ impl Person {
                 } else {
                     1.6 * part - 0.6
                 });
-            let rise = stride::along(mix, part, |g| &g.rise) * size.clamp(0.1, 1.7).sqrt();
+            let lift = 1.
+                + (0.12 * self.sprint() - 0.12 * mix[2] * (1. - self.stamina()))
+                    * smooth((0.80 - part) / 0.24);
+            let rise = stride::along(mix, part, |g| &g.rise) * size.clamp(0.1, 1.7).sqrt() * lift;
             // The way out of its hole, where the next place does not lead up as far anyway.
             let stuck = 0.9 * f.sink * (PI * part).sin().max(0.).powf(0.8);
             let stuck = (stuck - step.max(0.)).max(0.);
@@ -1548,7 +1645,7 @@ impl Person {
         // Gently at the top, or a high step ends in a hop.
         let eases = (5. * (floor - self.level).max(0.)).sqrt() * h;
         self.level += (floor - self.level).clamp(-pace.max(2. * h), pace.min(eases.max(0.1 * h)));
-        let rate = (self.level - before) / h - 0.34 * self.limbs.stoop[1];
+        let rate = (self.level - before) / h - SQUAT * self.limbs.stoop[1];
         // To the speed `to` when `whole` seconds on the ground are over.
         let kick = |time: f64, whole: f64, to: f64| {
             let part = (PI * (time / whole).min(1.)).cos();
@@ -1561,7 +1658,12 @@ impl Person {
         {
             return kick(s.time, s.push, s.speed).clamp(0., self.build.legs * 1.1);
         }
-        let crouch = 0.34 * (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.);
+        let crouch = SQUAT
+            * if self.heave.is_some() {
+                self.limbs.stoop[0].max(0.)
+            } else {
+                (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.)
+            };
         // Lower the centre of mass on the approach to a stop or a cut.
         let braking = 0.06 * self.prep.braking;
         if self.run && !both && !self.hard && self.spring.is_none() {
@@ -1727,16 +1829,39 @@ impl Person {
     pub(crate) fn around(&self) -> (Vec3, Vec3, f64) {
         self.forces(self.velocity)
     }
+    /// Whether whoever gets onto their feet here stays on them: the water neither pushes the
+    /// boots along nor tips them, as in [`Self::legs`]. `share` is how much of that is enough.
+    pub(crate) fn finds_footing(&self, ground: &dyn Ground, ahead: f64, share: f64) -> bool {
+        if self.wet.depth <= 0. {
+            return true;
+        }
+        let (_, wade, wet) = self.forces_at(self.carried, self.wet.depth.min(1.78));
+        let g = self.gravity;
+        let all = self.mass() * g;
+        let lifted = water::lift_with(self.build.mass, water::sunk(wet), g, &self.water_body);
+        let weight = (all - lifted).max(0.15 * all);
+        let [x, _, z] = self.hip;
+        let push = norm(wade);
+        let holds = match self.under_hips(ground, ahead).0 {
+            Some(d) => self.decks[d].grip * weight,
+            None => footing::grip(ground, x, z, weight, 0.),
+        };
+        push <= share * holds && 0.5 * wet * push <= share * self.habit.catch * weight
+    }
     /// The same for somebody who moves with `velocity`.
     fn forces(&self, velocity: Vec3) -> (Vec3, Vec3, f64) {
-        let w = sub(self.wind, velocity);
-        let w = [w[0], 0., w[2]];
-        let blow = scale(w, 0.5 * self.air * 0.60 * norm(w));
         let level = if self.wet.depth > 0. {
             (self.wet.top - self.hip[1] + STAND).clamp(0., 1.78)
         } else {
             0.
         };
+        self.forces_at(velocity, level)
+    }
+    /// The same for somebody upright in water up to this level.
+    fn forces_at(&self, velocity: Vec3, level: f64) -> (Vec3, Vec3, f64) {
+        let w = sub(self.wind, velocity);
+        let w = [w[0], 0., w[2]];
+        let blow = scale(w, 0.5 * self.air * 0.60 * norm(w));
         if level <= 0. {
             return (blow, [0.; 3], 0.);
         }
@@ -1782,6 +1907,7 @@ impl Person {
 
     /// Hand the loads of the tick to the ground.
     fn press(&mut self, ground: &mut dyn Ground, dt: f64) {
+        crate::fall::press(&mut self.printed, ground, dt);
         for i in 0..2 {
             let f = &mut self.feet[i];
             let (given, pressed, heel) = (
@@ -1846,11 +1972,12 @@ impl Person {
         }
         if let Some((at, normal, force)) = self.laid.take() {
             let load = dot(force, normal).abs() / dt;
-            let contact = Contact {
+            let mut contact = Contact {
                 point: at,
                 normal,
                 forward: [normal[1], -normal[0], 0.],
                 impulse: force,
+                moment: std::mem::take(&mut self.laid_turn),
                 normal_load: load,
                 pressure: load / (BACK[0] * BACK[1]),
                 length: BACK[0],
@@ -1858,6 +1985,16 @@ impl Person {
                 dt,
                 ..Contact::default()
             };
+            if normal[1] > 0.5
+                && let Some((_, spin)) = self.tumbles()
+            {
+                // A rolling body can be at rest at its support even while
+                // the hips move. Report the velocity at the print.
+                let speed = add(self.velocity, cross(spin, sub(at, self.hip)));
+                let along = unit_or(contact.forward, X);
+                contact.slip_speed = dot(speed, along);
+                contact.lateral_speed = dot(speed, cross(normal, along));
+            }
             // Whoever leans on a wall touches it with their side.
             if normal[1] > 0.5 {
                 ground.apply_shape(contact, &BACK_SIDE);
@@ -1867,23 +2004,122 @@ impl Person {
         }
     }
 
+    // The waterline under the hips can be different, or absent, at the
+    // leading boot. Interpolate the signed gap at each end of its swing
+    // segment. Toe-off and the middle of a submerged stroke are distinct.
+    fn boot_crossing(
+        &self,
+        ground: &dyn Ground,
+        i: usize,
+        (was, gone): (Vec3, f64),
+        elapsed: f64,
+        h: f64,
+    ) -> Option<BootWater> {
+        let f = &self.feet[i];
+        if f.at == was {
+            return None;
+        }
+        let surface = |[x, _, z]: Vec3| water::surface(ground, &ground.sample(x, z), x, z);
+        let delta = sub(f.at, was);
+        let mut before = surface(was);
+        let mut after = surface(f.at);
+        let motion = match (
+            before.depth > 0. && was[1] < before.top,
+            after.depth > 0. && f.at[1] < after.top,
+        ) {
+            (false, true) => BootMotion::Enter,
+            (true, false) => BootMotion::Leave,
+            (true, true) if gone < 0.5 && f.gone >= 0.5 => BootMotion::Stride,
+            _ => return None,
+        };
+        // Clip to the wet side before solving for the surface. A dry
+        // bed flush with the sole has zero gap but no water to displace.
+        // Only a crossing at the shore needs the extra ground samples.
+        let mut lo = 0.;
+        let mut hi = 1.;
+        if before.depth <= 0. || after.depth <= 0. {
+            let (mut dry, mut wet, edge) = if before.depth <= 0. {
+                (0., 1., after)
+            } else {
+                (1., 0., before)
+            };
+            let mut shore = edge;
+            for _ in 0..12 {
+                let mid = 0.5 * (dry + wet);
+                let water = surface(add(was, scale(delta, mid)));
+                if water.depth > 0. {
+                    wet = mid;
+                    shore = water;
+                } else {
+                    dry = mid;
+                }
+            }
+            if before.depth <= 0. {
+                (lo, before) = (wet, shore);
+            } else {
+                (hi, after) = (wet, shore);
+            }
+        }
+        let start = was[1] + delta[1] * lo - before.top;
+        let end = f.at[1] - delta[1] * (1. - hi) - after.top;
+        let part = match motion {
+            BootMotion::Stride => (0.5 - gone) / (f.gone - gone),
+            BootMotion::Enter if start <= 0. => 0.,
+            BootMotion::Leave if end <= 0. => 1.,
+            _ => start / (start - end),
+        };
+        let fraction = lo + (hi - lo) * part;
+        let blend = |a: f64, b: f64| a + (b - a) * part;
+        let depth = blend(before.depth, after.depth);
+        let mut at = add(was, scale(delta, fraction));
+        at[1] = blend(before.top, after.top);
+        let mut velocity = scale(delta, 1. / h);
+        velocity[0] -= blend(before.flow[0], after.flow[0]);
+        if hi > lo {
+            // A slope of the water adds to the way down. What is steeper than
+            // one in one is a front that they walk into, and counts as that.
+            let wet = hi - lo;
+            let run = wet * delta[0].hypot(delta[2]);
+            velocity[1] -= (after.top - before.top).clamp(-run, run) / (wet * h);
+        }
+        velocity[2] -= blend(before.flow[1], after.flow[1]);
+        let area = boot_area(velocity);
+        let spray = match motion {
+            BootMotion::Enter => oxel_hydro::spray(norm(velocity), area, self.gravity),
+            _ => 0.,
+        };
+        Some(BootWater {
+            spray: spray * FRAC_1_SQRT_2,
+            foot: i,
+            at: self.origin.translated(at),
+            when: elapsed + fraction * h,
+            velocity,
+            area,
+            depth,
+            motion,
+        })
+    }
+
     /// Boots that come down into water. They throw it up as hands and feet of swimmers do.
-    fn wet_feet(&mut self, was: [Vec3; 2], h: f64) {
-        // Height of a boot up to the ankle, the area of its front, and how much water
-        // holds back a block (Hoerner 1965).
-        const HIGH: f64 = 0.1;
-        const TIP: f64 = HIGH * SOLE[1];
+    fn wet_feet(&mut self, ground: &dyn Ground, was: [(Vec3, f64); 2], elapsed: f64, h: f64) {
+        for (i, from) in was.into_iter().enumerate() {
+            if let Some(hit) = self.boot_crossing(ground, i, from, elapsed, h)
+                && let Some(slot) = self.boot_water.iter_mut().find(|s| s.is_none())
+            {
+                *slot = Some(hit);
+            }
+        }
+        // Keep the same minimum depth and bulk flow for the solver's jet.
         const HOLDS: f64 = 1.05;
         if self.wet.depth < 0.005 {
             return;
         }
         let flow = [self.wet.flow[0], 0., self.wet.flow[1]];
-        for (i, was) in was.into_iter().enumerate() {
+        for (i, (was, _)) in was.into_iter().enumerate() {
             let f = &self.feet[i];
             let velocity = sub(scale(sub(f.at, was), 1. / h), flow);
             let speed = norm(velocity);
-            let ahead = velocity[0].hypot(velocity[2]);
-            let area = (TIP * ahead + 2. * AREA * velocity[1].abs()) / speed.max(1e-9);
+            let area = boot_area(velocity);
             let wet = ((self.wet.top - f.at[1]) / HIGH).clamp(0., 1.);
             let [x, z] = heading(f.yaw);
             let edge = Edge {
@@ -2034,34 +2270,58 @@ impl Person {
 
     /// Breath, and what the ground and the water took per metre.
     fn tire(&mut self, speed: f64, dt: f64) {
-        self.gone += speed * dt;
-        if self.gone > 0.8 {
-            let drag = std::mem::take(&mut self.crushed) / (self.gone * self.build.mass);
-            self.books.ground += drag * self.gone * self.build.mass;
-            self.way.drag += (drag + self.wading / self.build.mass - self.way.drag) * 0.4;
-            self.gone = 0.;
+        if self.gone > 1. {
+            self.books.ground += self.crushed;
+            let step = std::mem::take(&mut self.crushed) / std::mem::take(&mut self.gone);
+            let chose = self.wish[0].hypot(self.wish[1]);
+            // One step into a hole, or the first after a run, says little about the way.
+            let known = self.way.drag * self.build.mass * self.covers(chose);
+            let [a, b] = self.took.unwrap_or([known; 2]);
+            self.took = Some([b, step]);
+            let step = a.min(b).max(a.max(b).min(step));
+            let drag = step / (self.build.mass * self.covers(chose));
+            // Steps on the way to a pace push harder than those that hold it.
+            let near = (speed / chose.max(0.3)).min(1.).powi(2);
+            self.way.drag += (drag - self.way.drag) * self.effort.tires.learns * near;
         } else if speed < 0.05 {
             self.crushed = 0.;
         }
         let (blow, wade, _) = self.around();
-        let hinder = add(blow, wade);
-        let along = -(hinder[0] * self.velocity[0] + hinder[2] * self.velocity[2])
-            / norm(self.velocity).max(0.1);
+        // The reference paces are outdoors. Charge the extra work against
+        // a headwind, without charging for still air a second time.
+        let v = sub(self.velocity, self.carried);
+        let speed_over_ground = v[0].hypot(v[2]);
+        let wind = -(blow[0] * v[0] + blow[2] * v[2]) / speed_over_ground.max(0.1);
+        let extra = (wind - 0.5 * self.air * 0.60 * speed_over_ground.powi(2)).max(0.);
+        let along = extra - (wade[0] * v[0] + wade[2] * v[2]) / speed_over_ground.max(0.1);
         self.wading += (along.max(0.) - self.wading) * -(-dt / 0.5).exp_m1();
-        let power = if self.floating {
+        // Each step takes as much on the way to that pace and on the way to a stop.
+        let chose = self.wish[0].hypot(self.wish[1]);
+        let step = self.way.drag * self.covers(chose);
+        let way = Way {
+            drag: step / self.covers(speed) + self.wading / self.build.mass,
+            ..self.way
+        };
+        let work = std::mem::take(&mut self.muscle_work);
+        let power = if self.lies() || work > 0. {
+            self.effort.standing + work / (self.build.mass * dt * effort::MUSCLE)
+        } else if self.floating {
             let [x, z] = [0, 1].map(|k| self.velocity[2 * k] - self.wet.flow[k]);
             effort::swimming_with(x.hypot(z), self.swim.flat, &self.effort)
         } else if self.run {
-            effort::running_with(speed, self.way, &self.effort)
+            effort::running_with(speed, way, &self.effort)
         } else {
-            effort::walking_with(speed, self.way, &self.effort)
+            effort::walking_with(speed, way, &self.effort)
         };
         self.books.burned += power * self.build.mass * dt;
         self.wind_left.spend_with(power, dt, &self.effort);
+        self.exertion.advance(self.wind_left, &self.effort, dt);
     }
 
     pub(crate) fn lay(&mut self, at: Vec3, normal: Vec3, back: Vec3) {
-        let before = self.laid.map_or([0.; 3], |l| l.2);
+        let (was, before) = self.laid.map_or((at, [0.; 3]), |l| (l.0, l.2));
+        // The same moment as before about the new place.
+        self.laid_turn = add(self.laid_turn, cross(sub(was, at), before));
         self.laid = Some((at, normal, add(before, back)));
     }
 
@@ -2120,6 +2380,164 @@ impl Person {
                 self.velocity = add(self.velocity, scale(n, into));
                 self.books.feet = add(self.books.feet, j);
                 self.decks[i].push(low, scale(j, -1.), self.origin, ahead);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod boots {
+    use super::*;
+
+    // A wet strip apart from the hips. Its surface rises 5 cm along x.
+    struct Strip(f64);
+    impl Ground for Strip {
+        fn sample(&self, x: f64, _: f64) -> oxel_systems::ground::Surface {
+            let depth = if x > 0.5 { self.0 } else { 0. };
+            oxel_systems::ground::Surface {
+                height: 0.4 + 0.05 * (x - 1.) - depth,
+                water_depth: depth,
+                water_velocity: [0.3, -0.4],
+                ..Default::default()
+            }
+        }
+    }
+    /// Move one sole through a known waterline with the hips still.
+    /// The crossing falls strictly inside a leg substep at every rate.
+    #[test]
+    fn the_sole_crosses_at_the_same_instant_at_each_step_rate() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let steps = (dt * 240_f64).ceil() as usize;
+            let h = dt / steps as f64;
+            for (normal, depth) in [(-1.7, 0.4), (1.7, 0.4), (1.7, 0.003)] {
+                let mut p = Person::new(Location::ZERO, 0.);
+                let ground = Strip(depth);
+                let time = 0.07313;
+                let sole = |t: f64| {
+                    [
+                        1. + 0.7 * t,
+                        0.4 + 0.035 * t + normal * (t - time),
+                        2. - 0.2 * t,
+                    ]
+                };
+                p.feet[0].at = sole(0.);
+                for k in 0..(hz / 5) {
+                    let start = f64::from(k) * dt;
+                    for n in 0..steps {
+                        let ahead = n as f64 * h;
+                        let was = p.feet.map(|f| (f.at, f.gone));
+                        p.feet[0].at = sole(start + ahead + h);
+                        p.wet_feet(&ground, was, ahead, h);
+                    }
+                    let hits = p.boot_water().collect::<Vec<_>>();
+                    if (start..start + dt).contains(&time) {
+                        assert_eq!(hits.len(), 1);
+                        let hit = hits[0];
+                        assert_eq!(hit.foot, 0);
+                        assert_eq!(
+                            hit.motion,
+                            if normal < 0. {
+                                BootMotion::Enter
+                            } else {
+                                BootMotion::Leave
+                            }
+                        );
+                        assert_eq!(hit.depth, depth);
+                        assert!((start + hit.when - time).abs() < 1e-10);
+                        assert!(norm(sub(hit.at.relative_to(p.origin), sole(time))) < 1e-10);
+                        assert!(norm(sub(hit.velocity, [0.4, normal, 0.2])) < 1e-10);
+                        assert_eq!(p.velocity, [0.; 3]);
+                    } else {
+                        assert!(hits.is_empty());
+                    }
+                    p.boot_water = Default::default();
+                }
+            }
+        }
+    }
+
+    // A level shore with a sharp change in depth. Either slide in at
+    // bed level or step over the lip and meet the surface a little later.
+    struct Shore(f64);
+    impl Ground for Shore {
+        fn sample(&self, x: f64, _: f64) -> oxel_systems::ground::Surface {
+            oxel_systems::ground::Surface {
+                water_depth: if x > 0.5 { self.0 } else { 0. },
+                water_velocity: [0.3, -0.4],
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_sole_crosses_the_shore_once_each_way() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let steps = (dt * 240_f64).ceil() as usize;
+            let h = dt / steps as f64;
+            for depth in [0.03, 0.20] {
+                for direction in [1., -1.] {
+                    for raised in [false, true] {
+                        let mut p = Person::new(Location::ZERO, 0.);
+                        let ground = Shore(depth);
+                        let time = 0.07313;
+                        let speed = 1.25 * direction;
+                        let vertical = if raised { -direction } else { 0. };
+                        let place = if raised { 0.500125 } else { 0.5 };
+                        let sole = |t: f64| {
+                            [
+                                place + speed * (t - time),
+                                if raised {
+                                    depth + vertical * (t - time)
+                                } else {
+                                    0.
+                                },
+                                0.,
+                            ]
+                        };
+                        p.feet[0].at = sole(0.);
+                        let mut count = 0;
+                        for frame in 0..hz / 6 {
+                            let start = f64::from(frame) * dt;
+                            for n in 0..steps {
+                                let was = p.feet.map(|f| (f.at, f.gone));
+                                let ahead = n as f64 * h;
+                                p.feet[0].at = sole(start + ahead + h);
+                                p.wet_feet(&ground, was, ahead, h);
+                            }
+                            for hit in p.boot_water() {
+                                count += 1;
+                                assert_eq!(hit.foot, 0);
+                                assert_eq!(hit.depth, depth);
+                                assert!((start + hit.when - time).abs() < 2e-6);
+                                assert!(
+                                    norm(sub(hit.at.relative_to(p.origin), [place, depth, 0.]))
+                                        < 3e-6
+                                );
+                                assert!(
+                                    norm(sub(hit.velocity, [speed - 0.3, vertical, 0.4])) < 1e-9
+                                );
+                                assert!(hit.area > 0.);
+                                // The hips are still over dry land. The boot splashes all the same.
+                                assert_eq!(hit.spray > 0., direction > 0.);
+                                assert_eq!(
+                                    hit.motion,
+                                    if direction > 0. {
+                                        BootMotion::Enter
+                                    } else {
+                                        BootMotion::Leave
+                                    }
+                                );
+                            }
+                            p.boot_water = Default::default();
+                        }
+                        assert_eq!(
+                            count, 1,
+                            "{hz} Hz, {depth} m, direction {direction}, raised {raised}"
+                        );
+                    }
+                }
             }
         }
     }

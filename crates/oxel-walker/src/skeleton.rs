@@ -69,6 +69,10 @@ pub const JOINTS: usize = 51;
 /// Thumb, index, middle, ring and little finger.
 pub const FINGERS: usize = 5;
 
+/// Pivots with independent mass, from the pelvis through the two boots.
+/// The toes and fingers follow the boot or hand when seen from a distance.
+pub const MAJOR_JOINTS: usize = Joint::ToesL as usize;
+
 impl Joint {
     /// Joint `k` of 3 of a finger, counted from the thumb, of the left hand or the right.
     pub const fn finger(finger: usize, k: usize, right: bool) -> Self {

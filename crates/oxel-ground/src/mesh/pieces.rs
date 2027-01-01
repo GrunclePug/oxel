@@ -484,6 +484,23 @@ impl Piece {
         };
         self.step * along(0).max(along(1))
     }
+    /// Keep a feature that projects to more than a pixel until the outer
+    /// part of the transition. The boundary still meets its parent exactly.
+    fn relief_weight(&self, [x, z]: [usize; 2], fine: &Vertex, ends: [&Vertex; 2], w: f32) -> f32 {
+        if self.step != CELL as f32 || self.turns[0] * self.step < 9.5 || w >= 1. {
+            return w;
+        }
+        let coarse = 0.5 * (ends[0].position[1] + ends[1].position[1]);
+        let error = (fine.position[1] - coarse).abs();
+        let distance = (self.away[0] + x as f32).hypot(self.away[1] + z as f32) * self.step;
+        // Three quarters of a pixel at 1440p with a vertical field of view of 48°.
+        let pixel = distance * (1.5 * 0.4452287 / 1440.);
+        let keep = (pixel / error.max(1e-6)).min(w);
+        let seam = ((w - 0.45) / 0.55).clamp(0., 1.);
+        let fade = seam * seam * (3. - 2. * seam);
+        keep + (w - keep) * fade
+    }
+
     /// The vertex of the grid that takes the place of another one, see [`Self::sides`] and
     /// [`Self::rim`], and which part of the way to the parent it has gone. `post_of` in
     /// `ground.wgsl` is the same.
@@ -546,7 +563,9 @@ impl Mesh {
                 };
                 let delta = [x, z].map(|k| (k & 1) as f32 * piece.step);
                 if w < 1. || (x | z) & 1 != 0 {
-                    blend(own, [of(0), of(1)], w, delta)
+                    let ends = [of(0), of(1)];
+                    let w = piece.relief_weight([x, z], own, ends, w);
+                    blend(own, ends, w, delta)
                 } else {
                     Vertex {
                         position: [own.position[0], of(0).position[1], own.position[2]],

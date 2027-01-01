@@ -2,6 +2,9 @@
 // sky light, corner shade, wetness, raindrop crowns, clearcoat, translucency
 // and haze.
 
+/// Share of the sky tested for obstructions after drawing opaque surfaces.
+var<private> sheltered: f32;
+
 // Only the first material evaluation in a G-buffer fragment can offer
 // diffuse light to the path pass. Styles without a diffuse term offer none.
 var<private> path_share: f32;
@@ -126,8 +129,16 @@ fn light_gbuf(m: Material, p: vec3f, vis: f32) -> vec3f {
     return light;
 }
 
+/// Direct and sky light on a submerged bed behind an occlusion, without ray queries,
+/// globe, skin, clearcoat, or raindrop splash branches.
+fn light_bed(m: Material, p: vec3f, vis: f32) -> vec3f {
+    let n = m.n;
+    let env = sky_irradiance(p, n, m.outer, m.owner) * m.open;
+    return style_light(m, p, n, vis * m.sun, env) + local_lights_surface(m, p, n, 1.);
+}
+
 /// The same where `vis` of the sun arrives. Used by non-G-buffer raster passes
-/// (including 4x MSAA actor coverage), which keep a single opaque mirror ray.
+/// (including 4x MSAA actor coverage), which keep a single mirror ray.
 fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     if raw.kind == SURFACE_GLOBE {
         return globe_light(raw, p);
@@ -151,7 +162,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
             let way = reflect(-view, n);
             var seen = style_sky(way);
             if r < 0.5 { seen = mix(sky_smeared(p, way, r * r), seen, smoothstep(0.3, 0.5, r)); }
-            light += (mirror_once(p, outer, way, seen, false) - seen) * (1. - r) * path_refl * gloss;
+            light += (mirror_once(p, outer, way, seen) - seen) * (1. - r) * path_refl * gloss;
         }
     }
     let replaced=select(0.,path_share,any(path_weight>vec3f(0.)));
@@ -178,7 +189,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
         // Paint is never as even as glass.
         let way = reflect(-view, outer);
         var mirrored = sky_smeared(p, way, 0.02);
-        if primary { mirrored = mirror_once(p, outer, way, mirrored, false); }
+        if primary { mirrored = mirror_once(p, outer, way, mirrored); }
         light = mix(light, mirrored, clearcoat * m.coat);
         path_weight *= 1. - clearcoat * m.coat;
         keep_mirror(mirrored, clearcoat * m.coat);
@@ -227,6 +238,12 @@ struct GbufferOut {
     @location(2) normal: vec4f,
     @location(3) albedo: vec4f,
     @location(4) mirror: vec4f,
+}
+
+/// Roughness alone, or while the scene for rays is there what `pack_finish` puts below it.
+fn packed_finish(m: Material) -> f32 {
+    if frame.lens.w >= 0. { return m.roughness; }
+    return pack_finish(m.roughness, m.coat, m.metal, m.open, m.kind == SURFACE_GROUND);
 }
 
 /// Screen motion in pixels per frame (`current_px - prev_px`), or `MOTION_UNKNOWN`.
@@ -297,15 +314,7 @@ fn gbuffer_finish(
     let motion = vertex_motion(clip_xy,prev_p,known);
     let guide_n = select(resolved.n, resolved.outer, resolved.coat > 0.);
     let guide = surface_guide(m,guide_n,motion.z,share);
-    var rough = resolved.roughness;
-    if frame.lens.w < 0. && m.kind == SURFACE_GROUND {
-        // Positive slot 11 in the combined pass. Binary16 represents every k/2048
-        // up to one. Keep roughness within 1/128 and the sky between grains in
-        // the four low bits. Filter the light before applying this local shade.
-        let bin = min(127.,floor(128.*saturate(rough)));
-        rough = (16.*bin + round(15.*saturate(resolved.open))) / 2048.;
-    }
-    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, rough), mirror);
+    return GbufferOut(colour, motion.xy, guide, vec4f(resolved.albedo, packed_finish(resolved)), mirror);
 }
 
 /// Lit colour, motion, world normal, base colour + roughness, and deferred mirror
@@ -351,12 +360,6 @@ fn gbuffer_glazed(raw: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, known:
         m.coat = -1.;
     }
     return gbuffer_out(m, p, prev_p, clip_xy, known, alpha);
-}
-
-fn pane_light(p:vec3f,outer:vec3f,way:vec3f)->vec3f {
-    let sky=sky_mirrored(p,way);
-    if frame.lens.w>=0. || water_down(p)>0. {return sky;}
-    return mirror_once(p,outer,way,sky,true);
 }
 
 /// Specialized G-buffer path for ground (`SURFACE_GROUND`, wet/snow already applied,
@@ -432,10 +435,5 @@ fn ground_gbuffer_out(m: Material, p: vec3f, prev_p: vec3f, clip_xy: vec2f, know
     }
     let motion = vertex_motion(clip_xy, prev_p, known);
     let guide = surface_guide(m, n, motion.z, share);
-    var rough = m.roughness;
-    if frame.lens.w < 0. {
-        let bin = min(127., floor(128. * saturate(rough)));
-        rough = (16. * bin + round(15. * saturate(m.open))) / 2048.;
-    }
-    return GbufferOut(vec4f(light, coverage), motion.xy, guide, vec4f(m.albedo, rough), mirror);
+    return GbufferOut(vec4f(light, coverage), motion.xy, guide, vec4f(m.albedo, packed_finish(m)), mirror);
 }

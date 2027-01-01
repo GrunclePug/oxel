@@ -7,10 +7,6 @@
 @group(3) @binding(1) var cloud_rain: texture_3d<f32>;
 
 const BILLOWS_STEPS=400;
-/// A ray gives up when so little gets through.
-const BILLOWS_LEFT=0.015;
-/// Width of the convection volume in m.
-fn billows_wide()->f32 { return 1./frame.deck[0].z; }
 // What a player may turn is in `CloudLook` in `deck.rs`.
 /// So far away a pixel is as wide as a cell, m, and from there on a ray goes through copies of
 /// the clouds with wider ones.
@@ -69,84 +65,6 @@ fn billows_thick(thick:f32, place:vec3f, high:f32, least:f32, how:f32)->f32 {
     let bulges=billows_bulges(place,high,least,how);
     return dense*saturate(base+ragged*bulges);
 }
-/// What the wakes of engines do at a place on a ray. `groups` are those that it passes, one
-/// bit for each.
-struct Trail {
-    dries:vec2f,  // water that is dried up in a cloud and beside one, kg/m3
-    haze:vec2f,   // smoke and mineral extinction, 1/m
-    shade:f32,    // optical depth toward the sun inside the puff
-    away:f32,     // no puff is nearer than this, m
-}
-fn trail_at(groups:u32, p:vec3f, torn:f32)->Trail {
-    var out=Trail(vec2f(0.),vec2f(0.),0.,1e6);
-    let count=u32(frame.deck[12].y);
-    var left=groups;
-    for(var n=0u;n<16u;n++) {
-        if left==0u { break; }
-        let group=firstTrailingBit(left);
-        left&=left-1u;
-        let ball=frame.trail_groups[group];
-        let to_ball=distance(p,ball.xyz)-ball.w;
-        // Steps that get ever smaller would never come to the ball.
-        if to_ball>0. { out.away=min(out.away,max(to_ball,0.5)); continue; }
-        for(var i=8u*group;i<min(8u*group+8u,count);i++) {
-            let a=frame.trail_puffs[2u*i];
-            let has=frame.trail_puffs[2u*i+1u];
-            var b=a;
-            var other=has;
-            if has.z>0. && i+1u<count { b=frame.trail_puffs[2u*i+2u]; other=frame.trail_puffs[2u*i+3u]; }
-            let way=b.xyz-a.xyz;
-            let s=saturate(dot(p-a.xyz,way)/max(dot(way,way),1.));
-            let wide=max(mix(a.w,b.w,s),0.01);
-            let offset=p-(a.xyz+way*s);
-            let far=length(offset);
-            let load=mix(has.w,other.w,s);
-            // A dispersed plume must leave steps for the cloud behind it.
-            // Sample in proportion to its radius even after it grows wide.
-            let step=select(max(0.3*wide,4.),max(0.14*wide,0.2),load!=0.);
-            out.away=min(out.away,max(step,0.7*(far-1.9*wide)));
-            // Most in the middle, and next to nothing at twice the radius.
-            let out_there=far/wide*torn;
-            let share=exp(-out_there*out_there);
-            let dries=mix(has.xy,other.xy,s)*share;
-            out.dries=select(out.dries,dries,abs(dries)>abs(out.dries));
-            if load!=0. && far<2.5*wide {
-                // Multi-scale wind-advected billows matching plume width without
-                // wrap seams (32, 80 and 160 m all divide 3200 m evenly).
-                let at=deck_place(p.xz,p.y);
-                let rise=select(16000.,6400.,load<0.)*frame.deck[3].z;
-                let base_p=vec3f(at.xy*billows_wide(),p.y-rise);
-                let w_hi=smoothstep(5.,18.,wide);
-                let n_fine=textureSampleLevel(noise_volume,pack_sampler,base_p/32.,0.);
-                let n_mid=textureSampleLevel(noise_volume,pack_sampler,base_p/80.,0.);
-                let n_wide=textureSampleLevel(noise_volume,pack_sampler,base_p/160.,0.);
-                let coarse=mix(n_mid,n_wide,w_hi);
-                let detail=mix(n_fine,n_mid,w_hi);
-                let shaped=select(offset,vec3f(offset.x,offset.y*1.25,offset.z),load<0.);
-                let r=length(shaped)/wide;
-                let turb=0.65*coarse.w+0.35*detail.w;
-                let amp=select(0.58,0.72,load<0.);
-                let d=max(0.,r+amp*turb);
-                let edge=(1.-smoothstep(1.05,2.05,d))*(1.-smoothstep(2.1,2.5,r));
-                let haze=load*exp(-1.15*d*d)*edge;
-                if abs(haze)>1e-6 {
-                    out.haze=max(out.haze,vec2f(haze,-haze));
-                    // Rotate the analytic eddy gradient from wind (east, north, up) into
-                    // world (x, y, z) so protruding billows catch direct sunlight.
-                    let bearing=frame.deck[1].yz;
-                    let grad=0.65*coarse.xyz+0.35*detail.xyz;
-                    let grad_w=vec3f(grad.y*bearing.x-grad.x*bearing.y,grad.z,grad.x*bearing.x+grad.y*bearing.y);
-                    let bump=grad_w/(length(grad_w)+2.5);
-                    let along=dot(offset/wide+0.65*bump,frame.solar.xyz);
-                    let column=abs(load)*wide*1.77245*exp(min(0.,along*along-d*d));
-                    let crevice=max(0.,0.65*turb);
-                    out.shade=max(out.shade,column*(1.-smoothstep(-1.3,1.3,along))+0.7*crevice);
-                }
-            }
-        }
-    }
-    return out;
-}
 /// The water behind a number of `Billows::thick`, kg/m3, and the number behind water.
 fn trail_water(thick:f32)->f32 { return pow(max(thick,0.)/11.2,1.5); }
 fn trail_thick(water:f32)->f32 { return 11.2*pow(max(water,0.),2./3.); }
@@ -155,6 +73,7 @@ struct Billows {
     light:vec3f,  // of clouds, and of the air before them
     through:f32,  // share of what lies behind them that gets to the eye
     far:f32,      // how far away they are, m
+    spread:f32,   // standard deviation of the visible plume along the ray, m
 }
 // Fade each contribution where it lies. A bank leaving the far edge
 // must not change the weight or depth of a cloud in front of it.
@@ -184,8 +103,8 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32, sunlit:f32)->Billo
     let cut=cover*bank_cut(bank.y);
     let local=(1.-chart)*seen;
     let blocked=chart*cut+local;
-    if blocked<=1e-6 { return Billows(vec3f(0.),1.,1e9); }
-    if cut<=0. { return Billows((1.-chart)*heaps.light,1.-local,heaps.far); }
+    if blocked<=1e-6 { return Billows(vec3f(0.),1.,1e9,0.); }
+    if cut<=0. { return Billows((1.-chart)*heaps.light,1.-local,heaps.far,heaps.spread); }
     let c=dot(up,frame.sun.xyz);
     let beam=GLOBE_SUN*globe_sunlight(bank.z,c)*max(c,0.);
     let white=bank_white(c,bank.z);
@@ -215,7 +134,7 @@ fn bank_resolved(ray:vec3f, end:f32, heaps:Billows, face:f32, sunlit:f32)->Billo
     globe_below=vec4f(0.);
     let light=cover*sent*folds*air.through+cut*air.light;
     let depth=mix(heaps.far,t,chart*cut/blocked);
-    return Billows(mix(heaps.light,light,chart),1.-blocked,depth);
+    return Billows(mix(heaps.light,light,chart),1.-blocked,depth,heaps.spread);
 }
 /// Only recessed patches inside the dense cloud core (positive base density)
 /// are shaded as creases. Outer wisps protruding past the rim stay bright.
@@ -225,7 +144,7 @@ fn billows_recess(full:f32, fill:f32, t:f32)->f32 {
 }
 /// The clouds on a ray that ends at `end`. `dice` is a number of its own for each pixel.
 fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
-    var out=Billows(vec3f(0.),1.,1e9);
+    var out=Billows(vec3f(0.),1.,1e9,0.);
     if frame.deck[2].w<=0. { return out; }
     var span=deck_span(frame.deck[0].w,ray);
     let trail_bounds=trail_bounds_on(ray);
@@ -250,6 +169,8 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     var seen=0.;
     var lit=0.;
     var far=0.;
+    var second=0.;
+    var dusty=false;
     var first=true;
     // What the last sample took, and how far back it is. So each part of the way counts by
     // the mean of its ends, and nobody sees where its steps begin.
@@ -258,12 +179,12 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
     // So many short steps are left, behind the place where a cloud begins.
     var slow=0;
     for(var i=0;i<BILLOWS_STEPS;i++) {
-        if t>=span.y || out.through<=BILLOWS_LEFT { break; }
+        if t>span.y || out.through<=BILLOWS_LEFT { break; }
         var fine=billows_step(t,span.y,BILLOWS_STEPS-i);
         if slow>0 { fine*=0.25; slow-=1; }
         if first {
             // The first cloud step can span a whole narrow trail.
-            let offset=dice*select(fine,min(fine,0.25),groups!=0u && t+fine>=wakes.x);
+            let offset=min(span.y-t,dice*select(fine,min(fine,0.25),groups!=0u && t+fine>=wakes.x));
             t+=offset;
             since=offset;
             first=false;
@@ -306,6 +227,7 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             out.light+=weight*(frame.deck[4].rgb*sunlight
                 +above/(1.+0.3*depths.y)+below*0.25);
             far+=weight*distance;
+            second+=weight*distance*distance;
             seen+=weight;
             out.through*=passes;
             continue;
@@ -348,26 +270,34 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             continue;
         }
         let takes=0.5*(was+thick)*since;
+        // Put the dust at the centroid of the trapezoid just integrated.
+        // Using its far end shifts the whole profile away by half a step.
+        let centre=select(t,t-since*(2.*was+thick)/max(3.*(was+thick),1e-6),haze>0.);
         was=thick;
         since=fine;
         if takes>1e-5 {
             // The way to the sun: its bulges nearby, and all else from the cells.
-            let step_sun=vec3f(16.,54.,128.);
-            var depth=0.;
-            for(var k=0;k<3;k++) {
-                let away=step_sun[k];
-                let up=high+sun.y*away;
-                let there=deck_place(ray.xz*t+sun.xz*away,up);
-                let neighbour=deck_at(quilt,there);
-                var full=neighbour.r;
-                if near && full>0. {
-                    let at=vec3f(ray.x*t+sun.x*away,up,ray.z*t+sun.z*away);
-                    full=trail_thick(trail_water(full)-trail_at(groups,at,trail_torn(there,up)).dries.x);
+            // The cell already knows the shadow of the sky. A plume
+            // with two empty cells around it has no nearer cloud.
+            var depth=cell.g;
+            if cell.a>0.01 || haze<=0. {
+                let step_sun=vec3f(16.,54.,128.);
+                depth=0.;
+                for(var k=0;k<3;k++) {
+                    let away=step_sun[k];
+                    let up=high+sun.y*away;
+                    let there=deck_place(ray.xz*t+sun.xz*away,up);
+                    let neighbour=deck_at(quilt,there);
+                    var full=neighbour.r;
+                    if near && full>0. {
+                        let at=vec3f(ray.x*t+sun.x*away,up,ray.z*t+sun.z*away);
+                        full=trail_thick(trail_water(full)-trail_at(groups,at,trail_torn(there,up)).dries.x);
+                    }
+                    depth+=billows_thick(full,there,up,max(0.32*away,scale),neighbour.a)*vec3f(30.,56.,90.)[k];
                 }
-                depth+=billows_thick(full,there,up,max(0.32*away,scale),neighbour.a)*vec3f(30.,56.,90.)[k];
+                let beyond=deck_at(quilt,deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
+                depth+=beyond.g;
             }
-            let beyond=deck_at(quilt,deck_place(ray.xz*t+sun.xz*190.,high+sun.y*190.));
-            depth+=beyond.g;
             let recess=billows_recess(cell.r*deck_full(),fill,t);
             let visible=1./(1.+deck_creases()*recess);
             let open=visible/(1.+0.55*cell.b);
@@ -376,31 +306,35 @@ fn billows_dry(ray:vec3f, end:f32, dice:f32)->Billows {
             var sent=frame.deck[4].rgb*sunlight
                 +above*open+below*(0.33*exp(-deep/350.)+0.06);
             if haze>0. {
-                // Dry grains attenuate with the droplets but return less
-                // light. Coarse sand scatters more red than blue.
-                let tint=(trail.haze.x*vec3f(0.11,0.112,0.118)
-                         +trail.haze.y*vec3f(0.25,0.18,0.105))/haze;
-                let shaft=frame.deck[4].rgb*deck_sunlit(turns,depth+trail.shade);
-                let diffuse=(above+0.25*below)/(1.+0.45*trail.shade);
-                sent=mix(sent,tint*(shaft+diffuse),haze/thick);
+                dusty=true;
+                sent=mix(sent,trail_light(trail,turns,depth,above,below),haze/thick);
             }
             let passes=exp(-takes);
             let weight=billows_weight(out.through,passes,t);
             lit+=weight*sunlight;
             out.light+=weight*sent;
-            far+=weight*t;
+            far+=weight*centre;
+            second+=weight*centre*centre;
             seen+=weight;
             out.through*=passes;
         }
-        t+=fine;
+        // Count every metre of haze before a solid, even when the last
+        // regular step would land behind it. End on the surface itself.
+        if near && t<span.y && t+fine>=span.y {
+            since=span.y-t;
+            t=span.y;
+        } else {
+            t+=fine;
+        }
     }
-    if seen<=0. { return bank_resolved(ray,end,Billows(vec3f(0.),1.,1e9),0.,0.); }
+    if seen<=0. { return bank_resolved(ray,end,Billows(vec3f(0.),1.,1e9,0.),0.,0.); }
     let reference=deck_sunlit(turns,1.);
     let mean=seen*(above.g+frame.deck[4].g*reference);
     let face=(out.light.g-mean)/max(out.light.g+mean,1e-6);
     far/=seen;
     out.through=1.-saturate(seen);
     out.far=far;
+    if dusty { out.spread=sqrt(max(0.01,second/seen-far*far)); }
     let clear=deck_clear(frame.deck[0].w,ray,far);
     out.light=out.light*clear+style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z))*((1.-clear)*(1.-out.through));
     // The march weights the direct term by how many drops are seen.
@@ -515,11 +449,11 @@ fn billows_rain(ray:vec3f, end:f32, dice:f32)->Billows {
         far=1e9;
     }
     light+=arcs*frame.deck[4].rgb*bow;
-    return Billows(clouds.light*before+light,through,min(clouds.far,far));
+    return Billows(clouds.light*before+light,through,min(clouds.far,far),clouds.spread);
 }
 /// Thin ice crystals at the jet level. Their long veils follow the weather fronts.
 fn ice_light(ray:vec3f, begins:f32, to:f32)->Billows {
-    let none=Billows(vec3f(0.),1.,1e9);
+    let none=Billows(vec3f(0.),1.,1e9,0.);
     if to<=begins { return none; }
     let far=0.5*(begins+to);
     let radius=frame.globe.x+frame.globe.y;
@@ -544,12 +478,12 @@ fn ice_light(ray:vec3f, begins:f32, to:f32)->Billows {
     let gain=mix(frame.gains.w,1.,frame.globe.w);
     let sun=gain*GLOBE_SUN*globe_sunlight(9000.,sun_up);
     let forward=deck_turn(dot(ray,frame.solar.xyz),0.67);
-    let sky=mix(frame.ambient.rgb,globe_daylight(sun_up),frame.globe.w);
+    let sky=mix(frame.table_sky.rgb,globe_daylight(sun_up),frame.globe.w);
     let sent=sun*(0.6*forward+0.065)+0.12*sky;
     let through=exp(-depth);
     let clear=deck_clear(frame.globe.y,ray,far);
     let air=style_sky(vec3f(ray.x,max(ray.y,0.02),ray.z));
-    return Billows(mix(air,sent,clear)*(1.-through),through,far);
+    return Billows(mix(air,sent,clear)*(1.-through),through,far,0.);
 }
 fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
     let wet=billows_rain(ray,end,dice);
@@ -558,14 +492,14 @@ fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
     let far=ice_light(ray,span.z,span.w);
     var out=wet;
     if far.far<wet.far {
-        out=Billows(far.light+far.through*wet.light,far.through*wet.through,far.far);
+        out=Billows(far.light+far.through*wet.light,far.through*wet.through,far.far,0.);
     } else {
-        out=Billows(wet.light+wet.through*far.light,wet.through*far.through,wet.far);
+        out=Billows(wet.light+wet.through*far.light,wet.through*far.through,wet.far,wet.spread);
     }
     if near.far<out.far {
-        return Billows(near.light+near.through*out.light,near.through*out.through,near.far);
+        return Billows(near.light+near.through*out.light,near.through*out.through,near.far,0.);
     }
-    return Billows(out.light+out.through*near.light,out.through*near.through,out.far);
+    return Billows(out.light+out.through*near.light,out.through*near.through,out.far,out.spread);
 }
 /// Temporal reprojection and depth-aware entry points.
 struct CloudReproj {
@@ -664,7 +598,8 @@ fn billows_dice(h: vec2i, beat: u32) -> f32 {
     }
     let clouds = billows_on(ray, end_dist, billows_dice(h, beat));
     let far_km = select(-1., clamp(clouds.far * 0.001, 1e-4, 60000.), clouds.far < 5e5);
-    return BillowsOut(vec4f(clouds.light, clouds.through), vec4f(end_km, far_km, 1., f32(pick)));
+    // Zero marks an unvisited ray. Positive values carry its spread in metres.
+    return BillowsOut(vec4f(clouds.light, clouds.through), vec4f(end_km, far_km, 1.+min(clouds.spread,60000.), f32(pick)));
 }
 
 /// Full half-resolution march for frame 0, camera cuts, resize, or major weather/lighting jumps.
@@ -676,13 +611,12 @@ fn billows_dice(h: vec2i, beat: u32) -> f32 {
     let over_land = cloud_reproj.drift_and_over.w > 0.5;
     let end_dist = billows_end_dist(uv, d.x);
     let end_km = billows_encode_km(d.x, end_dist);
-    let edge = select(0., 1., (d.x <= 0. && d.y > 0.) || (d.x > 0. && d.y > d.x * 1.15));
     if !billows_can_hit(ray, d.x, end_dist, over_land) {
-        return BillowsOut(vec4f(0., 0., 0., 1.), vec4f(end_km, -1., 0., edge));
+        return BillowsOut(vec4f(0., 0., 0., 1.), vec4f(end_km, -1., 0., 0.));
     }
     let clouds = billows_on(ray, end_dist, pixel_dice(vec2f(h)));
     let far_km = select(-1., clamp(clouds.far * 0.001, 1e-4, 60000.), clouds.far < 5e5);
-    return BillowsOut(vec4f(clouds.light, clouds.through), vec4f(end_km, far_km, 1., edge));
+    return BillowsOut(vec4f(clouds.light, clouds.through), vec4f(end_km, far_km, 1., clouds.spread*0.001));
 }
 
 /// Depth-aware sky cloud upsample from the half-resolution cloud buffer, excluding solid cells
@@ -714,7 +648,7 @@ fn billows_sky_at(uv: vec2f) -> vec4f {
 
 /// Before whatever stands or lies in them or beyond them: depth-aware bilateral upsample
 /// from the half-resolution cloud buffer with a wider 3x3 edge search and cloud-distance
-/// gating on thin silhouettes, avoiding any duplicate full-resolution raymarch.
+/// gating on thin silhouettes. The march records both the depth and spread of dust.
 struct VeilSample {
     colour: vec4f,
     km: f32,
@@ -747,8 +681,8 @@ fn billows_over(f: Fullscreen) -> VeilSample {
         let off = vec2i(k & 1, k >> 1);
         let cell = clamp(base + off, vec2i(0), last);
         let info = textureLoad(behind_clouds, cell, 0);
-        if info.x > 0. {
-            let tol = max(0.025, 0.10 * max(here_km, info.x));
+        if info.x > 0. && info.z > 0. {
+            let tol = cloud_depth_tolerance(here_km, info.x, info.yw);
             let gap = abs(here_km - info.x);
             if gap <= tol {
                 let b = mix(1. - frac, frac, vec2f(off));
@@ -770,41 +704,38 @@ fn billows_over(f: Fullscreen) -> VeilSample {
         let center = clamp(vec2i(round(fcoord)), vec2i(0), last);
         var best_gap = 1e9;
         var found_solid = false;
-        var sky_sum = vec4f(0.);
-        var sky_far_sum = 0.;
-        var sky_w = 0.;
+        var beyond = vec4f(0.);
+        var beyond_far = 0.;
+        var beyond_w = 0.;
         for (var dy = -1; dy <= 1; dy++) {
             for (var dx = -1; dx <= 1; dx++) {
                 let cell = clamp(center + vec2i(dx, dy), vec2i(0), last);
                 let info = textureLoad(behind_clouds, cell, 0);
-                let tol = max(0.05, 0.20 * max(here_km, info.x));
-                if info.x > 0. {
-                    let gap = abs(here_km - info.x);
-                    if gap <= tol && gap < best_gap {
+                let tol = 2. * cloud_depth_tolerance(here_km, info.x, info.yw);
+                let gap = abs(here_km - info.x);
+                if info.x > 0. && info.z > 0. && gap <= tol {
+                    if gap < best_gap {
                         best_gap = gap;
                         drawn = textureLoad(behind, cell, 0);
                         km = info.y;
                         found_solid = true;
                     }
-                } else if info.y > 0. {
+                } else if info.y > 0. && (info.x < 0. || info.x > here_km) {
                     let c = textureLoad(behind, cell, 0);
                     let w = 1. / (1. + f32(dx * dx + dy * dy));
-                    sky_sum += w * c;
-                    sky_far_sum += w * info.y;
-                    sky_w += w;
+                    // No sample ended on this thin object. Take only
+                    // the part of the neighbouring ray in front of it.
+                    var part = smoothstep(0.55 * info.y, 1.15 * info.y, here_km);
+                    if info.w>0. { part=plume_fraction(here_km,info,c.a); }
+                    beyond += w * vec4f(part*c.rgb, mix(1.,c.a,part));
+                    beyond_far += w * info.y;
+                    beyond_w += w;
                 }
             }
         }
-        // Isolated 1-pixel thin feature surrounded only by sky cells: gate by cloud distance so
-        // foreground branches stay clear while distant ridges behind clouds take the cloud veil.
-        if !found_solid && sky_w > 0. {
-            let cloud_km = sky_far_sum / sky_w;
-            let behind_cloud = smoothstep(0.55 * cloud_km, 1.15 * cloud_km, here_km);
-            if behind_cloud > 1e-3 {
-                km = cloud_km;
-                let sky_c = sky_sum / sky_w;
-                drawn = vec4f(sky_c.rgb * behind_cloud, mix(1., sky_c.a, behind_cloud));
-            }
+        if !found_solid && beyond_w > 0. {
+            km=beyond_far/beyond_w;
+            drawn=beyond/beyond_w;
         }
     }
     if drawn.a >= 0.9999 && dot(drawn.rgb, vec3f(1.)) <= 1e-6 { discard; }
@@ -821,6 +752,17 @@ fn billows_over(f: Fullscreen) -> VeilSample {
 }
 @fragment fn billows_over_fs(f: Fullscreen) -> @location(0) vec4f {
     return billows_over(f).colour;
+}
+/// A brush is a mark on the picture. Restore its alpha only where
+/// the ground carried one, or where a nearer water surface shows it.
+@fragment fn cloud_brush_fs(f:Fullscreen)->@location(0) vec4f {
+    let pixel=vec2i(f.clip.xy);
+    let z=behind_depth(f.uv);
+    let wet=brush_at(unproject(f.uv,max(z,1e-8)));
+    let land=textureLoad(cloud_land_depth,pixel,0);
+    let a=select(textureLoad(behind,pixel,0).a,wet,z>land);
+    if z<=0. || a<=1. { discard; }
+    return vec4f(0.,0.,0.,a);
 }
 @fragment fn billows_motion_fs(f: Fullscreen) -> @location(0) vec2f {
     let cloud = billows_over(f);

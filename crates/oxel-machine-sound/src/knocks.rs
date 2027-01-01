@@ -1,6 +1,9 @@
 //! Route measured contacts to short voices. Keep the tools and gear lever
 //! independent so a shower of stones cannot swallow a shift or a footfall.
-use crate::contacts::{Contact, Impact, Material};
+use crate::{
+    contacts::{Contact, Impact, Material},
+    passage::{Boots, Earth, Passage},
+};
 use oxel_audio::live::{
     Voice,
     impacts::{Cursor, Event, Events, Impacts, Material as Surface},
@@ -24,7 +27,7 @@ fn material(surface: Surface) -> Material {
 
 fn measured(event: Event) -> Option<Contact> {
     match event {
-        Event::Blow(_) => None,
+        Event::Blow(_) | Event::Wade(_) | Event::Mud(_) => None,
         Event::Contact(hit) => {
             if hit.speed < 0.18 || hit.impulse < 0.002 {
                 return None;
@@ -135,10 +138,39 @@ fn measured(event: Event) -> Option<Contact> {
     }
 }
 
+const LIMIT: usize = 120_000;
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The audio callback cannot box a new impact"
+)]
+enum Hit {
+    Contact(Impact),
+    Recorded(Passage),
+}
+
+impl Hit {
+    fn sample(&mut self) -> f32 {
+        match self {
+            Self::Contact(hit) => hit.sample(),
+            Self::Recorded(wave) => wave.sample(),
+        }
+    }
+
+    fn ended(&self, heard: usize, quiet: usize) -> bool {
+        match self {
+            Self::Contact(hit) => quiet >= 2400 || (!hit.is_active() && quiet >= 96),
+            // The drops may not have landed yet. Measure at the ear, so
+            // distance never shortens the gap between the two sounds.
+            Self::Recorded(wave) => heard >= wave.length && quiet >= 96,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     path: Voice,
-    hit: Option<Impact>,
+    hit: Option<Hit>,
     left: usize,
     flight: usize,
     ramp: [f32; 2],
@@ -148,6 +180,8 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Knocks {
     tools: Impacts,
+    boots: Boots,
+    mud: Earth,
     blows: Events,
     cursor: Cursor,
     slots: [Slot; 24],
@@ -162,15 +196,14 @@ impl Knocks {
                 slot.path.reset();
             }
             self.blows.reset();
+            self.boots = Boots::default();
+            self.mud = Earth::default();
         }
         for (serial, path, event) in arrivals {
             if let Event::Blow(blow) = event {
                 self.blows.push(path, blow);
                 continue;
             }
-            let Some(contact) = measured(event) else {
-                continue;
-            };
             // Reserve the first eight places for steps and body collisions.
             let pool = match event {
                 Event::Debris { .. } => &mut self.slots[8..],
@@ -180,19 +213,35 @@ impl Knocks {
             let Some(slot) = pool.iter_mut().find(|s| s.hit.is_none()) else {
                 continue;
             };
-            let mut voice = Impact::new(serial as u32);
-            voice.strike(contact);
-            if voice.is_active() {
+            let recorded = match event {
+                Event::Wade(w) => self.boots.cross(w, serial),
+                Event::Mud(m) => self.mud.sound(m, serial),
+                _ => None,
+            };
+            let hit = if let Some(passage) = recorded {
+                // The recordings have a lead-in of their own.
+                slot.ramp = [1.; 2];
+                Hit::Recorded(passage)
+            } else {
+                let Some(contact) = measured(event) else {
+                    continue;
+                };
+                let mut voice = Impact::new(serial as u32);
+                voice.strike(contact);
+                if !voice.is_active() {
+                    continue;
+                }
                 slot.ramp = [0.; 2];
-                slot.quiet = 0;
-                slot.left = 120_000;
-                // Leave time for the first wave to reach the listener.
-                // Two seconds exceeds the longest route within REACH.
-                slot.flight = 96_000;
-                slot.path.reset();
-                slot.path.aim(path);
-                slot.hit = Some(voice);
-            }
+                Hit::Contact(voice)
+            };
+            slot.quiet = 0;
+            slot.left = LIMIT;
+            // Leave time for the first wave to reach the listener.
+            // Two seconds exceeds the longest route within REACH.
+            slot.flight = 96_000;
+            slot.path.reset();
+            slot.path.aim(path);
+            slot.hit = Some(hit);
         }
         self.tools.tune(&self.blows);
         reset
@@ -232,7 +281,7 @@ impl Knocks {
             } else {
                 slot.quiet = 0;
             }
-            if slot.left == 0 || slot.quiet >= 2400 || (!hit.is_active() && slot.quiet >= 96) {
+            if slot.left == 0 || hit.ended(LIMIT - slot.left, slot.quiet) {
                 slot.hit = None;
             }
         }
@@ -245,6 +294,48 @@ mod tests {
     use super::*;
     use glam::DVec3;
     use oxel_audio::{Listener, live::Path};
+
+    #[test]
+    fn the_drops_arrive_after_a_quiet_gap_even_at_a_distance() {
+        let mut knocks = Knocks::default();
+        let mut events = Events::default();
+        let path = Path::new(&Listener::default(), DVec3::Z * 171.5, DVec3::ZERO, false);
+        let w = oxel_audio::live::impacts::Wade {
+            depth: 0.01,
+            speed: 2.,
+            normal: 2.,
+            area: 0.03,
+            spray: 3.1,
+            gravity: 9.81,
+            ..Default::default()
+        };
+        events.record(path, Event::Wade(w));
+        let stats = allocation_counter::measure(|| {
+            knocks.tune(&events);
+            knocks.tune(&events);
+            assert_eq!(knocks.slots.iter().filter(|s| s.hit.is_some()).count(), 1);
+            let mut early = 0.;
+            let mut late = 0.;
+            for frame in 0..96_000 {
+                let p = knocks.sample()[0].abs();
+                match frame {
+                    0..24_000 => assert_eq!(p, 0.),
+                    24_000..48_000 => early += p,
+                    51_500..53_000 => assert!(p < 1e-6),
+                    54_400.. => late += p,
+                    _ => (),
+                }
+            }
+            assert!(early > 0.001 && late > 0.001);
+            assert!(knocks.slots.iter().all(|s| s.hit.is_none()));
+            events.record(path, Event::Wade(w));
+            knocks.tune(&events);
+            events.reset();
+            assert!(knocks.tune(&events));
+            assert!(knocks.slots.iter().all(|s| s.hit.is_none()));
+        });
+        assert_eq!(stats.count_total, 0);
+    }
 
     #[test]
     fn the_first_millisecond_of_a_hit_survives_the_mixer() {

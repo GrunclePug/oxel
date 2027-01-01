@@ -467,18 +467,6 @@ impl Pipelines {
             step_mode: VertexStepMode::Instance,
             attributes: &vertex_attr_array![0=>Uint32x2],
         })];
-        let add = |src_factor, dst_factor| BlendComponent {
-            src_factor,
-            dst_factor,
-            operation: BlendOperation::Add,
-        };
-        // The last channel keeps what it all lets through of the things behind it, for
-        // those who shade things afterwards. Veils end before things by themselves,
-        // softly.
-        let left = BlendState {
-            color: add(BlendFactor::One, BlendFactor::OneMinusSrcAlpha),
-            alpha: add(BlendFactor::Zero, BlendFactor::OneMinusSrcAlpha),
-        };
         let show = Pipeline {
             label: "Thrown water",
             shader: module,
@@ -488,13 +476,9 @@ impl Pipelines {
             fragment: Some("thrown_fs"),
             format: HDR,
             depth: Some(CompareFunction::Greater),
-            blend: Some(left),
+            blend: Some(TRANSLUCENT),
             cull: None,
             samples: 1,
-        };
-        let through = BlendState {
-            color: add(BlendFactor::One, BlendFactor::SrcAlpha),
-            alpha: add(BlendFactor::Zero, BlendFactor::SrcAlpha),
         };
         Self {
             light: compute(
@@ -509,7 +493,7 @@ impl Pipelines {
                 vertex: "veil_vs",
                 fragment: Some("veil_fs"),
                 depth: None,
-                blend: Some(left),
+                blend: Some(TRANSLUCENT),
                 ..show
             }
             .create(device),
@@ -520,7 +504,7 @@ impl Pipelines {
                 vertex: "full_vs",
                 fragment: Some("veil_over_fs"),
                 depth: None,
-                blend: Some(through),
+                blend: Some(veil_blend(BlendFactor::SrcAlpha)),
                 ..show
             }
             .create(device),

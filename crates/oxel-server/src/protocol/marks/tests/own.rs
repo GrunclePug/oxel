@@ -83,6 +83,8 @@ fn own_tracks_reach_the_predicted_rear_tyre() -> io::Result<()> {
             turn: [0., 0., 0., 1.],
             velocity: [0., 0., V],
             hubs: vec![],
+            stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         correct(&mut car, &target, 0., 1.);

@@ -1589,9 +1589,9 @@ mod tests {
         Site::of(&Column::default(), 7.)
     }
     const MIXED: Plan = Plan {
-        cover,
+        cover: Some(cover),
         holds: None,
-        single,
+        single: Some(single),
         ground: flat,
         far: None,
         site,
@@ -1668,7 +1668,7 @@ mod tests {
     }
     #[test]
     fn the_first_picture_comes_first() {
-        let class = |n: u32| Class::of(&(lake().single)()[0].0, n, false);
+        let class = |n: u32| Class::of(&lake().single_trees()[0].0, n, false);
         let table = Table {
             open: Mutex::default(),
             turn: Condvar::new(),
@@ -1829,9 +1829,9 @@ mod tests {
             }
         }
         const WIDE: Plan = Plan {
-            cover: wide_cover,
+            cover: Some(wide_cover),
             holds: None,
-            single,
+            single: Some(single),
             ground: flat,
             far: None,
             site,

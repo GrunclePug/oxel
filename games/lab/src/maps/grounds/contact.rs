@@ -19,6 +19,7 @@ struct Driver {
     parts: Pieces,
     dt: f64,
     brake: bool,
+    rider: Option<VehicleControls>,
 }
 impl Guest for Driver {
     fn at(&self) -> Location {
@@ -38,9 +39,9 @@ impl Guest for Driver {
         Some((
             &mut self.v,
             VehicleControls {
-                engine_off: true,
+                engine_off: self.rider.is_none(),
                 brake: self.brake,
-                ..Default::default()
+                ..self.rider.unwrap_or_default()
             },
         ))
     }
@@ -251,6 +252,9 @@ impl Course {
             parts: build.pieces(),
             dt: 1. / f64::from(hz),
             brake: parked,
+            // The engine stays stopped. A stationary bike needs a real
+            // foot, as does one coasting at walking pace into the water.
+            rider: (build.rider.is_some() && (parked || wet)).then(VehicleControls::default),
         };
         let mut course = Self {
             world,
@@ -264,12 +268,7 @@ impl Course {
             for _ in 0..hz / 4 {
                 course.advance();
             }
-            let v = &mut course.driver.v;
-            v.velocity[2] = kmh / 3.6;
-            for w in &mut v.wheels {
-                w.omega = v.velocity[2] / (w.mount.tyre.radius - w.deflection);
-            }
-            v.sync_wheels();
+            course.driver.v.roll_at(kmh / 3.6);
         }
         course
     }
@@ -620,6 +619,213 @@ fn hit(build: Arc<Build>, obstacle: Obstacle, hz: u32, angle: f64, one: bool, km
 }
 
 #[test]
+fn the_motorcycle_walks_out_of_wheelspin_in_the_mud_lane() {
+    // At the start of the long mud run there is no firm dirt at either
+    // side of the wheel. This includes the load on each sinking boot.
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let origin = Location::new(oxel_server::grounds::strips::middle(4), 0., 62.);
+        let mut world = Domain::new_empty(oxel_server::grounds::column);
+        world.load_ground_at(origin);
+        let [x, _, z] = origin.relative_to(Location::ZERO);
+        let mut v = Vehicle::new(fleet::motorcycle());
+        v.relocate(x, z, 0., &Bed(&world));
+        v.first = 8;
+        let parts = v.build.pieces();
+        let mut driver = Driver {
+            v,
+            origin: Location::ZERO,
+            parts,
+            dt,
+            brake: true,
+            rider: None,
+        };
+        let mut steps = 0.;
+        let mut peak = 0f64;
+        let mut fastest = 0f64;
+        for tick in 1..=8 * hz {
+            let t = f64::from(tick) * dt;
+            driver.brake = t < 2.;
+            driver.rider = Some(VehicleControls {
+                throttle: if t < 0.78 {
+                    0.
+                } else if driver.brake {
+                    0.9
+                } else {
+                    1.
+                },
+                keys: true,
+                tyre: oxel_vehicle::TyreKind::AllTerrain,
+                ..Default::default()
+            });
+            world.step_among(
+                dt,
+                Controls::default(),
+                Some(driver.at()),
+                &mut [&mut driver],
+            );
+            let v = &driver.v;
+            if t >= 2. {
+                peak = peak.max(v.lean()[0].abs().to_degrees());
+                fastest = fastest.max(v.wheels[1].patch_speed.slip.abs());
+                if v.feet().iter().all(|&p| p > 0.95) {
+                    steps += dt * v.feels.walks;
+                }
+            }
+        }
+        let metres = driver.at().relative_to(origin)[2];
+        assert!(
+            metres > 0.8 && peak < 14. && fastest > 0.2 && steps > 0.3,
+            "{hz} Hz, {metres} m forward, {peak}° bank, {fastest} m/s slip, {steps} s pushing"
+        );
+    }
+}
+
+#[test]
+fn the_motorcycle_turns_off_the_rolled_apron_onto_dry_dirt() {
+    // Cross the change from the 2 cm gravel bed to the dirt trough while
+    // turning, then ask for the other side and stop. The two axles are
+    // on different beds until the rear has crossed the same boundary.
+    for hz in [30, 60, 144] {
+        for side in [-1., 1.] {
+            let mut world = Domain::new_empty(oxel_server::grounds::column);
+            let mut v = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &Bed(&world));
+            v.first = 8;
+            let parts = v.build.pieces();
+            let dt = 1. / f64::from(hz);
+            let mut driver = Driver {
+                v,
+                origin: Location::new(oxel_server::grounds::strips::middle(0), 0., 8.),
+                parts,
+                dt,
+                brake: true,
+                rider: Some(VehicleControls::default()),
+            };
+            let mut peak = 0f64;
+            let mut left = 0f64;
+            let mut right = 0f64;
+            for k in 1..=(8.4 * f64::from(hz)).round() as u32 {
+                let t = f64::from(k) * dt;
+                let steer = if t < 170. / 60. {
+                    0.
+                } else if t < 239. / 60. {
+                    side * 0.65
+                } else if t < 5. {
+                    -side * 0.65
+                } else {
+                    0.
+                };
+                let throttle = if !(1. ..5.).contains(&t) {
+                    0.
+                } else if t < 170. / 60. {
+                    1.
+                } else {
+                    0.24
+                };
+                driver.rider = Some(VehicleControls {
+                    throttle,
+                    steer,
+                    keys: true,
+                    tyre: oxel_vehicle::TyreKind::AllTerrain,
+                    ..Default::default()
+                });
+                driver.brake = throttle == 0.;
+                world.step_among(
+                    dt,
+                    Controls::default(),
+                    Some(driver.at()),
+                    &mut [&mut driver],
+                );
+                let bank = driver.v.lean()[0].to_degrees() * side;
+                peak = peak.max(bank.abs());
+                if t < 239. / 60. {
+                    left = left.max(bank);
+                } else {
+                    right = right.max(-bank);
+                }
+                assert!(
+                    peak < 32. && !driver.v.fallen,
+                    "{side} {hz} Hz at {t}s bank {bank}°"
+                );
+            }
+            assert!(
+                driver.v.speed() < 0.15,
+                "{side} {hz} Hz, still rolling at {} m/s after braking",
+                driver.v.speed()
+            );
+            let travelled = driver.at().relative_to(Location::ZERO)[2] - 8.;
+            assert!(
+                left > 3. && right > 2. && travelled > 9.,
+                "{side} {hz} Hz, banks {left}° / {right}°, advanced {travelled} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_motorcycle_rider_rises_to_cross_rocks_and_kerbs() {
+    for hz in [30, 60, 144] {
+        for obstacle in [Obstacle::Step, Obstacle::Rock, Obstacle::Stop(STOPS[0])] {
+            let mut rig = Course::new(fleet::motorcycle(), obstacle, hz, 0., false, 18.);
+            rig.driver.rider = Some(VehicleControls {
+                throttle: 0.4,
+                ..Default::default()
+            });
+            let bike = &mut rig.driver.v;
+            bike.power = oxel_vehicle::rigid::Power::new(&bike.build, bike.air);
+            // Give the rider time to see the obstacle and shift their weight.
+            bike.translate([0., 0., -2.2]);
+            let mut rise = 0_f64;
+            let mut lowest = 5_f64;
+            let mut travel = 0_f64;
+            // Before it rolls up there.
+            let low = bike.wheels[0].position[1];
+            let mut climbs = 0_f64;
+            for _ in 0..2 * hz {
+                rig.advance();
+                let v = &rig.driver.v;
+                let front = &v.wheels[0];
+                let z = rig
+                    .driver
+                    .origin
+                    .translated(front.position)
+                    .relative_to(Location::ZERO)[2];
+                if z < 0. {
+                    rise = rise.max(v.stance.as_ref().unwrap().rider_offset()[1]);
+                }
+                lowest = lowest.min(v.velocity[2]);
+                travel = travel.max(front.mount.spring.stands - front.travel);
+                climbs = climbs.max(front.position[1] - low);
+                assert!(!v.fallen && v.up()[1] > 0.85);
+                // On the pegs, give or take a few millimetres.
+                assert!(v.feet().iter().all(|&out| out < 0.01), "{:?}", v.feet());
+            }
+            let run = rig.driver.at().relative_to(Location::ZERO)[2];
+            println!(
+                "{hz} Hz {obstacle:?}, rose {rise:.3} m, compression {travel:.3} m, front wheel {climbs:.3} m up, slowest {lowest:.3} m/s, passed by {run:.3} m"
+            );
+            assert!(rise > 0.07 && lowest > 1.5 && run > 2.);
+            // Prove the wheel met the obstacle. The loose 12 cm stone can
+            // roll away. Over the others the wheel rises, and with a rider off
+            // the saddle hardly any of that goes into the fork.
+            if let Some((slot, ..)) = rig.loose {
+                let ports = rig.world.ports();
+                let rock = rig
+                    .world
+                    .graph()
+                    .look(&ports.bodies)
+                    .last(slot)
+                    .expect("loose stone")[0];
+                let [x, _, z] = rock.at.relative_to(Location::ZERO);
+                assert!(x.hypot(z) > 0.06, "stone stayed at ({x}, {z})");
+            } else {
+                assert!(climbs > 0.04, "{obstacle:?}: {climbs} m up");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_pickup_climbs_the_backfilled_kerb() {
     // NCHRP 537 Tables 20–23. The 100 mm step has no bevel. Use the
     // vertical curb's limits (150 mm) for that comparison. A short bar
@@ -943,4 +1149,50 @@ mod table {
         buggy_30 buggy 30, buggy_60 buggy 60, buggy_144 buggy 144,
         motorcycle_30 motorcycle 30, motorcycle_60 motorcycle 60, motorcycle_144 motorcycle 144,
     );
+}
+
+/// Who presses run in mud runs, and keeps running: the wet ground costs speed, but it never
+/// throws them back below a walk and up again, also when the breath runs out and they walk.
+#[test]
+fn whoever_presses_run_in_mud_runs() {
+    use oxel_walker::{Person, effort::Run};
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let went = [(Run::Distance, 1.9), (Run::Sprint, 2.4)].map(|(mode, least)| {
+            let origin = Location::new(oxel_server::grounds::strips::middle(4), 0., 62.);
+            let mut world = Domain::new_empty(oxel_server::grounds::column);
+            world.load_ground_at(origin);
+            let mut who = Person::new(origin, 0.);
+            who.intent.go = [0., 1.];
+            let mut was = 0.;
+            let paces: Vec<f64> = (0..40)
+                .map(|_| {
+                    for _ in 0..hz {
+                        who.request_run(mode);
+                        world.step_among(
+                            dt,
+                            Controls::default(),
+                            Some(who.hips()),
+                            &mut [&mut who],
+                        );
+                    }
+                    let far = who.hips().relative_to(origin)[2];
+                    far - std::mem::replace(&mut was, far)
+                })
+                .collect();
+            assert!(
+                paces[2..12].iter().all(|&pace| pace > least)
+                    && paces[12..].iter().all(|&pace| pace > 1.3)
+                    // Out of breath after nine seconds of sprinting they lose the most at once.
+                    && paces[..12].windows(2).all(|w| w[1] > 0.83 * w[0])
+                    && paces[11..].windows(2).all(|w| w[1] > 0.8 * w[0]),
+                "{mode:?} at {hz} Hz, metres in each second: {paces:.2?}"
+            );
+            paces[..12].iter().sum::<f64>()
+        });
+        assert!(
+            went[1] > 1.15 * went[0],
+            "sprint and run at {hz} Hz: {went:.1?} m"
+        );
+    }
 }

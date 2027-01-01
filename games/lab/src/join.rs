@@ -1,9 +1,7 @@
 //! The lab still integrates the local pickup each tick. Quinn and decoding
 //! run beside it. Never drop a ground delta or wait for a slow peer to draw.
 use anyhow::{Context, Result, ensure};
-#[cfg(test)]
-use glam::DQuat;
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use oxel_ground::{Controls, Domain, Location, Tool};
 use oxel_server::presentation::{Neighbours, between, blend, correct};
 use oxel_server::{Client, Input, Player};
@@ -71,6 +69,7 @@ impl GroundView {
 pub mod menu;
 use crate::craft::{Card, Craft, Helm, Shown, poles};
 use oxel_server::{Action, GuestRow, Kind, Map, Pose as Pickup, SEATS};
+use oxel_walker::motorcycle::{READS, Why};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
@@ -88,6 +87,8 @@ pub struct Remote {
     pub guests: Vec<Shown>,
     pub timber: Vec<poles::Seen>,
     pub parked: Vec<(&'static Card, Location)>,
+    /// Theirs lies on its side.
+    pub down: bool,
     leader: Option<Location>,
 }
 
@@ -107,6 +108,10 @@ pub struct Game {
     received: Instant,
     interval: f64,
     pub lagging: bool,
+    /// Why the host does not do what they want of their motorcycle.
+    pub says: Option<Why>,
+    /// When that came last.
+    said: Instant,
     tick: u64,
     dug: [u32; SEATS],
     prints: Option<Arc<oxel_ground::Imprints>>,
@@ -171,6 +176,8 @@ impl Game {
             received: Instant::now(),
             interval: std::time::Duration::from_millis(50).as_secs_f64(),
             lagging: false,
+            says: view.says,
+            said: Instant::now(),
             tick: view.tick,
             dug: view.dug,
         })
@@ -204,6 +211,11 @@ impl Game {
                 self.input.finish = Some((self.target.kind, crate::craft::coats::finish(own)));
             }
         }
+    }
+
+    /// The host looks for what of theirs is lost.
+    pub fn rescue(&mut self) {
+        self.input.action = Some(Action::Rescue);
     }
 
     pub fn clean(&mut self) {
@@ -336,10 +348,19 @@ impl Game {
         if self.target.crew.is_some_and(|c| c.recovery.is_none()) && h.lean != 0. {
             drive.steer = 0.;
         }
+        // Sample the pace separately from the unscaled stick. The host
+        // can miss either edge of a second press between two pictures.
+        let run = if h.held.has(Key::ShiftLeft) {
+            craft
+                .walker()
+                .map_or(oxel_server::Run::Walk, |p| p.run_mode())
+        } else {
+            oxel_server::Run::Walk
+        };
         let sample = Input {
             drive: drive.into(),
             look: h.look,
-            run: h.held.has(Key::ShiftLeft),
+            run,
             crouch: h.held.has(Key::Q),
             jump: helm.is_some() && h.controls.brake,
             crew: oxel_boat::skiff::Orders {
@@ -400,6 +421,22 @@ impl Game {
             self.tick = view.tick;
             self.dug = view.dug;
             let switched = mine.kind != self.target.kind;
+            // The host can remove a rider after impact. A stale request
+            // to drive that same bike must not put them straight back on.
+            if mine.kind == Kind::Person
+                && self.target.kind == Kind::Motorcycle
+                && self.input.craft == Some(Kind::Motorcycle)
+            {
+                self.input.craft = Some(Kind::Person);
+            }
+            // Nobody mounts it where it lies. Once they have picked it up they may not want to.
+            self.input.craft = still_wants(self.input.craft, view.says, mine.kind);
+            // The host takes back that there is no room as soon as they ride on. They still get
+            // the time to read it.
+            let reads = self.says == Some(Why::NoRoom) && self.said.elapsed().as_secs_f64() < READS;
+            if view.says.is_some() || !reads {
+                (self.says, self.said) = (view.says, Instant::now());
+            }
             self.target = mine;
             self.previous = std::mem::replace(&mut self.latest, view.guests);
             self.interval = self.received.elapsed().as_secs_f64().clamp(0.01, 0.25);
@@ -432,6 +469,9 @@ impl Game {
                 world.show_prints(self.prints.clone());
             }
         } else {
+            if let Some(p) = craft.walker() {
+                p.predict_alone();
+            }
             world.show_prints(self.prints.clone());
             self.tracks = None;
         }
@@ -482,11 +522,12 @@ impl Game {
             {
                 continue;
             }
-            let mut pose = self
+            let previous = self
                 .previous
                 .iter()
-                .find(|p| p.id == row.id && row.crew.is_none() && p.aboard.is_none())
-                .map_or_else(|| row.pose.clone(), |p| between(&p.pose, &row.pose, t));
+                .find(|p| p.id == row.id && row.crew.is_none() && p.aboard.is_none());
+            let mut pose =
+                previous.map_or_else(|| row.pose.clone(), |p| between(&p.pose, &row.pose, t));
             if let Some((at, local)) = reference
                 && row.trim.is_some()
             {
@@ -516,6 +557,8 @@ impl Game {
                 && let Some(card) = Card::find(row.kind.key())
             {
                 picture.parked.push((card, pose.at));
+                let up = DQuat::from_array(pose.turn) * DVec3::Y;
+                picture.down |= row.kind == Kind::Motorcycle && up.y < 0.8;
             }
             match row.kind {
                 Kind::Pickup => {
@@ -544,7 +587,14 @@ impl Game {
                         continue;
                     };
                     let craft = self.models.entry(row.id).or_insert_with(|| (card.build)());
-                    let mut shown = if row.crew.is_some() {
+                    let mut shown = if kind == Kind::Person
+                        && let Some(was) = previous
+                        && was.pose.hubs.len() != row.pose.hubs.len()
+                    {
+                        // The points can mean either grips or joint pivots.
+                        // Fit each picture separately before moving the bones.
+                        neighbour(craft.as_mut(), world, &was.pose, &row.pose, t)
+                    } else if row.crew.is_some() {
                         craft.follow(&pose, 0., 1.);
                         seats(craft.as_mut(), row, &self.latest);
                         craft.show(world)
@@ -572,6 +622,38 @@ impl Game {
             anyhow::bail!("{e}");
         }
         Ok(())
+    }
+}
+
+/// What they ask for after the host has answered. Who is told to lift the motorcycle stays what
+/// they are, and so does a rider with no room to get off. Any other vehicle that they ask for
+/// meanwhile has nothing to do with that.
+fn still_wants(asked: Option<Kind>, says: Option<Why>, now: Kind) -> Option<Kind> {
+    let refused = match says {
+        Some(Why::LiftIt) => Some(Kind::Motorcycle),
+        Some(Why::NoRoom) => Some(Kind::Person),
+        _ => None,
+    };
+    if refused.is_some() && asked == refused {
+        Some(now)
+    } else {
+        asked
+    }
+}
+#[test]
+fn a_rider_with_no_room_to_get_off_rides_on() {
+    let (says, now) = (Some(Why::NoRoom), Kind::Motorcycle);
+    assert_eq!(still_wants(Some(Kind::Person), says, now), Some(now));
+    assert_eq!(still_wants(Some(Kind::Buggy), says, now), Some(Kind::Buggy));
+}
+#[test]
+fn a_motorcycle_on_its_side_keeps_nobody_out_of_the_pickup() {
+    let lift = Some(Why::LiftIt);
+    for now in [Kind::Person, Kind::Pickup] {
+        assert_eq!(still_wants(Some(Kind::Motorcycle), lift, now), Some(now));
+        assert_eq!(still_wants(Some(Kind::Buggy), lift, now), Some(Kind::Buggy));
+        let asked = Some(Kind::Motorcycle);
+        assert_eq!(still_wants(asked, None, now), asked);
     }
 }
 
@@ -605,14 +687,34 @@ fn seats(craft: &mut dyn Craft, hull: &GuestRow, rows: &[GuestRow]) {
     craft.aboard(crew, places, swimmer);
 }
 
+fn neighbour(craft: &mut dyn Craft, world: &Domain, from: &Pickup, to: &Pickup, t: f64) -> Shown {
+    let first = guest(craft, world, from, true, 0.);
+    let last = guest(craft, world, to, true, 0.);
+    first.towards(&last, t)
+}
+
 fn guest(craft: &mut dyn Craft, world: &Domain, pose: &Pickup, manned: bool, dt: f64) -> Shown {
-    craft.follow(pose, 0., 1.);
+    // A spectator can visit both sides of an impact for every draw.
+    // It has no predicted fall to start or finish. Fit the bones below.
+    if pose.hubs.len() == oxel_walker::skeleton::MAJOR_JOINTS
+        && let Some(p) = craft.walker()
+    {
+        let f = DQuat::from_array(pose.turn) * DVec3::Z;
+        p.correct_pose(pose.at.relative_to(p.at()), f.x.atan2(f.z), pose.velocity);
+    } else {
+        craft.follow(pose, 0., 1.);
+    }
     if manned {
         craft.seat_rider(world, dt);
     } else {
         craft.steer(None, 0.);
     }
     let mut shown = craft.show(world);
+    if let Some(person) = &mut shown.person
+        && pose.hubs.len() == oxel_walker::skeleton::MAJOR_JOINTS
+    {
+        person.remote_fall(&pose.hubs);
+    }
     if !manned {
         shown.seated.clear();
     }
@@ -687,12 +789,99 @@ mod tests {
             turn: DQuat::IDENTITY.to_array(),
             velocity: [0.; 3],
             hubs: vec![],
+            stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let driving = guest(sedan.as_mut(), &world, &pose, true, 0.);
         assert!(!driving.seated.is_empty() && !driving.lights.is_empty());
         let parked = guest(sedan.as_mut(), &world, &pose, false, 0.);
         assert!(parked.seated.is_empty() && parked.lights.is_empty());
+    }
+
+    #[test]
+    fn a_remote_bike_shows_the_stand_moving_before_the_seat_empties() {
+        let world = Domain::new_empty(|_: [f64; 2]| oxel_ground::Column::default());
+        let mut bike = (Card::find("motorcycle").unwrap().build)();
+        let mut pose = Pickup {
+            at: Location::new(0., oxel_vehicle::fleet::MOTORCYCLE_MIDDLE[1], 0.),
+            turn: DQuat::IDENTITY.to_array(),
+            velocity: [0.; 3],
+            hubs: vec![],
+            stand: 0,
+            squat: [0; 2],
+            asleep: false,
+        };
+        let folded = guest(bike.as_mut(), &world, &pose, true, 0.);
+        for travel in [128, 255, 0] {
+            pose.stand = travel;
+            let seated = travel != 255;
+            let now = guest(bike.as_mut(), &world, &pose, seated, 1. / 60.);
+            assert_eq!(!now.seated.is_empty(), seated);
+            let angle = folded
+                .parts
+                .iter()
+                .zip(&now.parts)
+                .map(|(a, b)| DQuat::from_array(a.turn).angle_between(DQuat::from_array(b.turn)))
+                .fold(0_f64, f64::max);
+            assert!((angle - 0.94 * f64::from(travel) / 255.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_visitor_sees_the_boot_strokes_and_the_turn_of_the_bar_in_reverse() {
+        use oxel_walker::skeleton::Joint;
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let world = Domain::new_empty(|_| oxel_ground::Column::default());
+            let mut bike = (Card::find("motorcycle").unwrap().build)();
+            let mut v = oxel_vehicle::Vehicle::new(oxel_vehicle::fleet::motorcycle());
+            let mut pose = Pickup {
+                at: Location::new(0., 0., 0.),
+                turn: v.orientation,
+                velocity: [0., 0., -0.62],
+                hubs: vec![],
+                stand: 0,
+                squat: [0; 2],
+                asleep: false,
+            };
+            let mut low = [1_f64; 2];
+            let mut high = [0_f64; 2];
+            let mut bar = 0.;
+            for k in 1..=hz * 3 {
+                v.position[2] -= 0.62 * dt;
+                v.wheels[0].steer = 0.32;
+                for w in &mut v.wheels {
+                    w.spin -= 0.62 * dt / w.mount.tyre.radius;
+                }
+                v.sync_wheels();
+                pose.at = Location::ZERO.translated(v.position);
+                pose.hubs = v
+                    .wheels
+                    .iter()
+                    .map(|w| (Location::ZERO.translated(w.position), w.orientation))
+                    .collect();
+                let shown = guest(bike.as_mut(), &world, &pose, true, dt);
+                if k < hz {
+                    continue;
+                }
+                let seat = &shown.seated[0];
+                for (i, joint) in [Joint::ToesL, Joint::ToesR].into_iter().enumerate() {
+                    let h = seat.place.translated(seat.joints[joint as usize].at).local[1];
+                    low[i] = low[i].min(h);
+                    high[i] = high[i].max(h);
+                }
+                let left = seat.joints[Joint::HandL as usize].at;
+                let right = seat.joints[Joint::HandR as usize].at;
+                bar = left[2] - right[2];
+            }
+            assert!(
+                low.iter().all(|h| *h < 0.08) && high.iter().all(|h| (0.095..0.2).contains(h)),
+                "{hz} Hz from {low:?} m to {high:?} m, bar {bar} m"
+            );
+            assert!(bar.abs() > 0.12, "{hz} Hz bar {bar} m");
+            assert!(world.imprints().is_empty());
+        }
     }
 
     #[test]
@@ -707,6 +896,8 @@ mod tests {
                     turn: DQuat::from_rotation_z(-side * 0.06).to_array(),
                     velocity: [0.; 3],
                     hubs: vec![],
+                    stand: 0,
+                    squat: [0; 2],
                     asleep: false,
                 };
                 for _ in 0..hz / 2 {
@@ -738,6 +929,8 @@ mod tests {
             turn: pose.orientation,
             velocity: pose.velocity,
             hubs: wheels.iter().map(|w| (w.position, w.orientation)).collect(),
+            stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let trim = oxel_server::Trim {
@@ -1006,6 +1199,8 @@ mod tests {
                 turn,
                 hubs: vec![(at, turn); 4],
                 velocity: [0.; 3],
+                stand: 0,
+                squat: [0; 2],
                 asleep: false,
             }
         };
@@ -1034,7 +1229,8 @@ mod tests {
             turn: start.orientation,
             velocity: start.velocity,
             hubs: start.wheels.map(|w| (w.position, w.orientation)).to_vec(),
-
+            stand: 0,
+            squat: [0; 2],
             asleep: false,
         };
         let mut error = 1.;
@@ -1046,4 +1242,137 @@ mod tests {
         }
         assert!(error < 0.001);
     }
+}
+
+#[test]
+fn a_falling_neighbour_keeps_their_hips_and_shoulders_above_the_floor() {
+    use oxel_walker::{Person, skeleton::Joint::*};
+    let world = Domain::new_empty(oxel_server::grounds::Grounds);
+    let mut peer = (Card::find("person").unwrap().build)();
+    let mut p = Person::new(Location::ZERO, 0.);
+    p.release(
+        Location::new(0., 0.23, 0.),
+        0.,
+        [0.; 3],
+        DQuat::from_rotation_x(1.50).to_array(),
+        [0.; 3],
+    );
+    let pose = p.shown().pose();
+    let down = Pickup {
+        at: p.at(),
+        turn: DQuat::IDENTITY.to_array(),
+        velocity: [0.; 3],
+        hubs: pose.joints[..ToesL as usize]
+            .iter()
+            .map(|j| (pose.place.translated(j.at), j.turn))
+            .collect(),
+        stand: 0,
+        squat: [0; 2],
+        asleep: false,
+    };
+    let seen = guest(peer.as_mut(), &world, &down, true, 0.)
+        .person
+        .unwrap()
+        .pose();
+    for j in [Pelvis, Chest, Head, FootL, FootR] {
+        let at = seen.place.translated(seen.joints[j as usize].at);
+        let expect = pose.place.translated(pose.joints[j as usize].at);
+        let gap = DVec3::from(at.relative_to(expect)).length();
+        assert!(gap < 0.003, "{j:?} is displaced by {gap} m");
+    }
+}
+
+#[test]
+fn a_falling_neighbour_or_owner_is_released_only_once() {
+    use oxel_walker::{Person, skeleton::Joint::*};
+    let mut peer = (Card::find("person").unwrap().build)();
+    let mut actor = Person::new(Location::new(3., 0., 2.), 0.);
+    let up = Pickup {
+        at: actor.at(),
+        turn: DQuat::IDENTITY.to_array(),
+        velocity: [0.; 3],
+        hubs: vec![],
+        stand: 0,
+        squat: [0; 2],
+        asleep: false,
+    };
+    actor.release(
+        Location::new(2.7, 1.25, 2.5),
+        0.,
+        [1.2, 0., 2.],
+        DQuat::from_rotation_x(1.36).to_array(),
+        [1., 0., 1.],
+    );
+    let seen = actor.shown().pose();
+    let down = Pickup {
+        at: actor.at(),
+        velocity: actor.velocity(),
+        hubs: seen.joints[..ToesL as usize]
+            .iter()
+            .map(|j| (seen.place.translated(j.at), j.turn))
+            .collect(),
+        ..up.clone()
+    };
+    for _ in 0..4 {
+        peer.follow(&down, 0., 0.15);
+        let person = peer.walker().unwrap();
+        assert!(person.lies() && person.books().falls == 1);
+        let pose = person.shown().pose();
+        for j in [Pelvis, Head, HandL, FootR] {
+            let a = pose.place.translated(pose.joints[j as usize].at);
+            let b = seen.place.translated(seen.joints[j as usize].at);
+            assert!(DVec3::from(a.relative_to(b)).length() < 0.003);
+        }
+    }
+    peer.follow(&up, 0., 0.15);
+    let person = peer.walker().unwrap();
+    assert!(person.grounded() && !person.lies());
+    assert!(DVec3::from(person.at().relative_to(up.at)).length() < 0.003);
+    peer.follow(&down, 0., 1.);
+    assert_eq!(peer.walker().unwrap().books().falls, 2);
+}
+
+#[test]
+fn a_neighbour_moves_continuously_into_and_out_of_a_fall() {
+    use oxel_walker::{Person, skeleton::Joint::*};
+    let world = Domain::new_empty(oxel_server::grounds::Grounds);
+    let mut peer = (Card::find("person").unwrap().build)();
+    let mut p = Person::new(Location::ZERO, 0.);
+    let up = Pickup {
+        at: p.at(),
+        turn: DQuat::IDENTITY.to_array(),
+        velocity: [0.; 3],
+        hubs: vec![],
+        stand: 0,
+        squat: [0; 2],
+        asleep: false,
+    };
+    let pose = p.shown().pose();
+    p.release_pose(&pose, [0.; 3], [0.; 3]);
+    let down = Pickup {
+        at: p.at(),
+        hubs: p.falling_joints(),
+        ..up.clone()
+    };
+    let point = |s: Shown| {
+        let pose = s.person.unwrap().pose();
+        [Pelvis, Head, HandR, FootL].map(|j| pose.place.translated(pose.joints[j as usize].at))
+    };
+    let reference = point(guest(peer.as_mut(), &world, &up, true, 0.));
+    for (a, b) in [(&up, &down), (&down, &up)] {
+        for t in [0., 0.01, 0.5, 0.99, 1.] {
+            let picture = neighbour(peer.as_mut(), &world, a, b, t);
+            for (was, now) in reference.into_iter().zip(point(picture)) {
+                let shift = DVec3::from(now.relative_to(was)).length();
+                assert!(shift < 1e-5, "jump by {shift} m at {t}");
+            }
+        }
+    }
+    let actor = peer.walker().unwrap();
+    assert_eq!(
+        actor.books().falls,
+        0,
+        "drawing another seat must not eject ours"
+    );
+    assert!(!actor.lies());
 }

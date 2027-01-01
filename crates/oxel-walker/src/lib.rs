@@ -4,13 +4,16 @@ pub mod deck;
 #[cfg(feature = "draw")]
 pub mod draw;
 pub mod effort;
-mod fall;
+pub mod fall;
 pub mod footing;
 pub mod gait;
 mod habit;
 mod limbs;
+pub mod motorcycle;
 mod person;
 mod pose;
+pub mod room;
+pub mod seat;
 pub mod skeleton;
 mod solid;
 pub mod state;
@@ -22,7 +25,7 @@ pub mod water;
 pub use deck::Deck;
 pub use habit::Habit;
 pub use limbs::Manner;
-pub use person::{Books, Build, Intent, Person, Sole, Swimming, Touch};
+pub use person::{Books, BootMotion, BootWater, Build, Intent, Person, Sole, Swimming, Touch};
 pub use pose::{ReachPose, Shown};
 pub use tool::{
     ActionStyle, Bite, HandleGrip, SawRig, ToolKind, ToolMesh, ToolSpec, ToolTuning, Wield,

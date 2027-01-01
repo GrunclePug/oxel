@@ -5,5 +5,6 @@ fn across_water(p:vec3f,way:vec3f,end:f32,what:u32)->vec4f {
     let back=reflect(way,top.xyz);
     let start=p+way*top.w+top.xyz*view.bias;
     let sky=back.y>0. && open(start,back,what);
-    return vec4f(select(vec3f(0.),view.diffuse*INV_PI,sky),water_share(top,way,end));
+    let light=mix(view.diffuse*INV_PI,sky_light(back),view.sources.sky_scale.w);
+    return vec4f(select(vec3f(0.),light,sky),water_share(top,way,end));
 }

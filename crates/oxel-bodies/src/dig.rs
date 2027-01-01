@@ -51,7 +51,7 @@ pub(crate) struct Pit {
 
 /// The slices of a body where it is now, upright as far as one way of cutting goes.
 fn slices(cuts: &Cuts, now: Motion) -> Vec<Placed> {
-    cuts.placed(upright(now.turn).0, now.turn)
+    cuts.placed(upright(now.turn).0, now)
 }
 fn cell(origin: Location, x: f64, z: f64) -> Cell {
     [
@@ -65,6 +65,36 @@ fn speed([x, y, z, a, b, c]: Six, arm: Vec3) -> Vec3 {
 }
 
 impl Dig {
+    /// Conservative fine-grid check: returns `false` only when every cell under the
+    /// body's padded footprint is resident fine and lies strictly below `low[1] - drop`.
+    pub fn can_reach(
+        land: &Land,
+        origin: Location,
+        low: Vec3,
+        high: Vec3,
+        drop: f64,
+        margin: f64,
+    ) -> bool {
+        let a = cell(origin, low[0] - margin, low[2] - margin);
+        let b = cell(origin, high[0] + margin, high[2] + margin);
+        let span_x = b[0] - a[0] + 1;
+        let span_z = b[1] - a[1] + 1;
+        if span_x <= 0 || span_z <= 0 || span_x.saturating_mul(span_z) > 64 {
+            return true;
+        }
+        let floor = low[1] - drop - margin;
+        for x in a[0]..=b[0] {
+            for z in a[1]..=b[1] {
+                let Some(pool) = land.pool([x, z]) else {
+                    return true;
+                };
+                if floor < pool.bed - origin.local[1] {
+                    return true;
+                }
+            }
+        }
+        false
+    }
     /// Begin, if a body is about to hit soft ground.
     pub fn begin(
         land: &Land,
@@ -74,21 +104,57 @@ impl Dig {
         dt: f64,
         motion: &crate::tuning::Motion,
     ) -> Option<Self> {
+        let placed = slices(cuts, now);
+        // Resident fine cells share `pool.bed == land.bed == bearing.top`, so check impact
+        // speeds before paying for `land.bearing` soil-plate fits that would be discarded.
+        let mut fine_beds: BTreeMap<Cell, (Option<f64>, bool)> = BTreeMap::new();
+        let mut coarse_beds: BTreeMap<Cell, f64> = BTreeMap::new();
         let mut dig = Self::default();
         let mut hits = false;
-        for slice in slices(cuts, now) {
+        for slice in &placed {
             let fast = -speed(now.twist, slice.low)[1];
             let [x, y, z] = add(now.at, slice.low);
-            let soil = dig.soil(land, origin, cell(origin, x, z));
-            let top =
-                soil.map_or_else(|| land.bed(cell(origin, x, z)) - origin.local[1], |s| s.top);
-            if y - fast.max(0.) * dt < top {
-                // Something that does not give way stops it.
-                soil?;
-                hits |= fast > motion.dig_entry;
+            let c = cell(origin, x, z);
+            let (fine_top, touched) = fine_beds
+                .entry(c)
+                .or_insert_with(|| (land.pool(c).map(|p| p.bed - origin.local[1]), false));
+            if let Some(top) = *fine_top {
+                if y - fast.max(0.) * dt < top {
+                    *touched = true;
+                    hits |= fast > motion.dig_entry;
+                }
+            } else {
+                let soil = dig.soil(land, origin, c);
+                let top = soil.map_or_else(
+                    || {
+                        *coarse_beds
+                            .entry(c)
+                            .or_insert_with(|| land.bed(c) - origin.local[1])
+                    },
+                    |s| s.top,
+                );
+                if y - fast.max(0.) * dt < top {
+                    // Something that does not give way stops it.
+                    soil?;
+                    hits |= fast > motion.dig_entry;
+                }
             }
         }
-        hits.then_some(dig)
+        if !hits {
+            return None;
+        }
+        for (&c, &(fine_top, touched)) in &fine_beds {
+            if fine_top.is_some() && touched {
+                // Something that does not give way stops it.
+                dig.soil(land, origin, c)?;
+            }
+        }
+        for (&c, &(fine_top, touched)) in &fine_beds {
+            if fine_top.is_some() && !touched {
+                dig.soil(land, origin, c);
+            }
+        }
+        Some(dig)
     }
     fn soil(&mut self, land: &Land, origin: Location, cell: Cell) -> Option<Bearing> {
         *self.soils.entry(cell).or_insert_with(|| {

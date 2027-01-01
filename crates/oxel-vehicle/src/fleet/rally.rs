@@ -70,6 +70,7 @@ fn build() -> Build {
             mass: 38.,
             inertia: 1.2,
             brake: [2200., 1500.][behind],
+            drags: 6.,
             arch: 1.,
         };
         hangs(mount, place(hub), spring)

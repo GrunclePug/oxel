@@ -14,4 +14,5 @@ fn keep_mirror(mirrored: vec3f, share: vec3f) {}
 /// The light of a solid thing or the ground, and `brush` in alpha.
 fn shade_solid(m: Material, p: vec3f, brush: f32) -> vec4f { return vec4f(shade_material(m, p), brush); }
 fn surface_guide(m:Material,n:vec3f,z:f32,share:f32)->vec4f { return vec4f(n,z); }
-fn mirror_once(p:vec3f,n:vec3f,way:vec3f,sky:vec3f,crowns:bool)->vec3f {return sky;}
+fn mirror_once(p:vec3f,n:vec3f,way:vec3f,sky:vec3f)->vec3f {return sky;}
+fn pane_light(p:vec3f,n:vec3f,way:vec3f)->vec3f {return sky_mirrored(p,way);}

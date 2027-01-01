@@ -115,6 +115,8 @@ impl Mover for Entry {
 impl Roster {
     pub fn step(&mut self, world: &mut Domain) {
         self.man_boats();
+        self.walk_bikes();
+        self.sample_riders();
         let focus = self.plan();
         self.register(world);
         let mut met: Vec<_> = self
@@ -130,6 +132,7 @@ impl Roster {
             .collect();
         world.step_among(DT, Default::default(), focus, &mut guests);
         self.spill();
+        self.release_riders(world);
     }
 }
 

@@ -7,6 +7,7 @@ mod distance;
 pub mod impact;
 #[cfg(test)]
 mod lone;
+mod motorcycle;
 mod passenger;
 mod timber;
 use super::*;
@@ -57,20 +58,30 @@ impl Actor {
         }
     }
     fn pose(&self, bodies: &Bodies, world: &Domain) -> Pose {
+        let mut hubs = Vec::new();
+        let mut squat = [0; 2];
         let (at, turn, velocity, asleep) = match self {
             Self::Rig(v) => return v.picture(),
             Self::Boat(b) => {
                 let p = b.pose();
                 (p.at, p.turn, p.velocity.to_array(), b.rests())
             }
-            Self::Feet(p) => (p.at(), DQuat::from_rotation_y(p.yaw()), p.velocity(), false),
+            Self::Feet(p) => {
+                hubs = p.falling_joints();
+                squat = p
+                    .heaving()
+                    .map_or(squat, |v| v.map(|x| (100. * x).round() as u8));
+                (p.at(), DQuat::from_rotation_y(p.yaw()), p.velocity(), false)
+            }
             Self::Wood(w) => return w.pose(bodies, world),
         };
         Pose {
             at,
             turn: turn.to_array(),
             velocity,
-            hubs: vec![],
+            stand: 0,
+            hubs,
+            squat,
             asleep,
         }
     }
@@ -112,10 +123,10 @@ impl Actor {
                 let [yaw, down] = input.look;
                 p.intent = Intent {
                     jump: input.jump,
-                    run: input.run,
                     crouch: input.crouch,
                     ..Intent::from_view(c.throttle, c.steer, [yaw, -down])
                 };
+                p.request_run(input.run);
             }
             Self::Wood(_) => anyhow::bail!("a prop has no controls"),
         }
@@ -138,6 +149,8 @@ pub(super) struct Roster {
     fixtures: Vec<oxel_ground::systems::Slot>,
     dirty: bool,
     traffic: Traffic,
+    guides: [Option<motorcycle::Lead>; SEATS],
+    impacts: [oxel_walker::motorcycle::Impact; SEATS],
 }
 
 impl Roster {
@@ -151,6 +164,8 @@ impl Roster {
             fixtures: vec![],
             dirty: true,
             traffic: Traffic::default(),
+            guides: [None; SEATS],
+            impacts: [Default::default(); SEATS],
         }
     }
 
@@ -287,6 +302,8 @@ impl Roster {
 
     pub fn release(&mut self, seat: u8, world: &mut Domain) {
         if let Some(i) = self.current(seat) {
+            self.impacts[usize::from(seat)] = Default::default();
+            self.let_go(seat);
             self.drop_wood(seat, world, false);
             if let Some(person) = self.person(seat) {
                 self.entries[person].motion = Default::default();
@@ -304,6 +321,7 @@ impl Roster {
 
     pub fn brake(&mut self, seat: u8) {
         if let Some(i) = self.current(seat) {
+            self.let_go(seat);
             self.entries[i].actor.brake();
             self.entries[i].motion.orders = Default::default();
             if let Some(person) = self.person(seat)
@@ -316,10 +334,64 @@ impl Roster {
 
     pub fn apply(&mut self, world: &mut Domain, seat: u8, input: Input) -> Result<Location> {
         let previous = self.current(seat);
-        let kind = input
+        let mut kind = input
             .craft
             .or_else(|| previous.map(|i| self.entries[i].tag.kind))
             .unwrap_or(Kind::Pickup);
+        if let Some(on) = previous
+            && kind != self.entries[on].tag.kind
+            && self.lies_down(seat, kind)
+        {
+            // It comes out of where nobody can pick it up. Elsewhere they have to, so they
+            // go on as what they are.
+            self.rescue(seat, world);
+            if self.lies_down(seat, kind) {
+                kind = self.entries[on].tag.kind;
+            }
+        }
+        if kind == Kind::Motorcycle
+            && let Some(id) = previous
+            && let Actor::Feet(who) = &self.entries[id].actor
+            && who.lies()
+        {
+            let at = who.at();
+            // They still ask for the saddle when they press the key that gets them out.
+            if matches!(input.action, Some(crate::Action::Rescue)) {
+                self.gets_up(seat, world);
+                self.rescue(seat, world);
+                return Ok(self.location(id, world).at);
+            }
+            return Ok(at);
+        }
+        // A client keeps requesting the new craft until the host has
+        // transferred the seat. Keep the two feet on the bike while braking
+        // and lowering the stand. A dropped machine cannot use its stand.
+        if let Some(i) = previous
+            && kind != self.entries[i].tag.kind
+            && let Actor::Rig(bike) = &mut self.entries[i].actor
+            && !bike.ready_to_leave()
+        {
+            if let Some((on, finish)) = input.finish
+                && on == self.entries[i].tag.kind
+            {
+                self.entries[i].finish = Some(finish);
+            }
+            return Ok(self.location(i, world).at);
+        }
+        if let Some(i) = previous
+            && kind == self.entries[i].tag.kind
+        {
+            self.rides_on(i);
+        }
+        let leaves = previous.filter(|&i| kind == Kind::Person && self.stands(i).is_some());
+        let exit = leaves.and_then(|i| self.exit(world, seat, i));
+        if let Some(i) = leaves
+            && exit.is_none()
+        {
+            self.keeps(i);
+            self.direct(seat, input.drive);
+            return Ok(self.location(i, world).at);
+        }
         let new_id = self.entries.len();
         let id = match self
             .entries
@@ -360,14 +432,29 @@ impl Roster {
                 && let Some(was) = previous
             {
                 let origin = self.entries[was].actor.pose(&self.bodies, world);
-                let side = if seat.is_multiple_of(2) { -1.8 } else { 1.8 };
-                let mut at = origin.at.translated(
-                    (DQuat::from_array(origin.turn) * glam::DVec3::X * side).to_array(),
-                );
+                let mut yaw = 0.;
+                let turn = DQuat::from_array(origin.turn);
+                let step = if let Some(exit) = &exit {
+                    yaw = exit.yaw;
+                    exit.at.relative_to(origin.at).into()
+                } else if self.entries[was].tag.kind == Kind::Motorcycle {
+                    // A bar can be on the ground. Step out horizontally
+                    // on that side to get the lower hand under it.
+                    let left = turn * glam::DVec3::X;
+                    let forward = turn * glam::DVec3::Z;
+                    let out = glam::DVec3::Y
+                        .cross(forward)
+                        .try_normalize()
+                        .unwrap_or(glam::DVec3::X);
+                    out * if left.y > 0.5 { -1.1 } else { 1.1 }
+                } else {
+                    turn * glam::DVec3::X * if seat.is_multiple_of(2) { -1.8 } else { 1.8 }
+                };
+                let mut at = origin.at.translated(step.to_array());
                 let bed = world.sample(at);
                 at.local[1] = bed.height + bed.water;
                 if let Actor::Feet(person) = &mut self.entries[id].actor {
-                    person.relocate(at, 0.);
+                    person.relocate(at, yaw);
                 }
             }
             if kind == Kind::Person && id == new_id && self.decks.is_empty() {
@@ -380,6 +467,15 @@ impl Roster {
                 v.take(seat.into(), Keys::Owner)?;
             }
             e.driver = Some(seat);
+            if let Some(was) = previous
+                && self.stands(was).is_some()
+            {
+                // They stand there with their hands on it, unless they got off over one end.
+                match exit.and_then(|exit| exit.side) {
+                    Some(side) => self.parts(seat, was, id, side),
+                    None => self.drops(was),
+                }
+            }
         }
         if let Some((on, f)) = input.finish {
             // Only the guest driven before or after this command belongs
@@ -393,9 +489,20 @@ impl Roster {
             }
         }
         if kind == Kind::Person
+            && let Some(was) = previous
+            && self.entries[was].tag.kind == Kind::Motorcycle
+        {
+            self.entries[id].finish = self.entries[was].finish.map(crate::Finish::dismounted);
+        }
+        if matches!(input.action, Some(crate::Action::Rescue)) {
+            self.gets_up(seat, world);
+            self.rescue(seat, world);
+        } else if kind == Kind::Person
             && let Some(action) = input.action
         {
             match action {
+                crate::Action::Grab
+                    if self.entries[id].aboard.is_none() && self.grasp(seat, id) => {}
                 crate::Action::Enter => self.embark(world, id, seat),
                 crate::Action::Exit => self.disembark(id, false),
                 _ if self.entries[id].aboard.is_none() => {
@@ -411,6 +518,7 @@ impl Roster {
         {
             self.entries[i].actor.steer(seat, input)?;
         }
+        self.direct(seat, input.drive);
         let e = &mut self.entries[id];
         e.motion.orders = input.crew;
         if e.aboard.is_none() {
@@ -524,6 +632,8 @@ impl Roster {
                     driver = w.holder();
                     length = w.length();
                 }
+                let mut pose = self.location(id, world);
+                self.handlebars(id, &mut pose);
                 GuestRow {
                     id,
                     driver,
@@ -537,7 +647,7 @@ impl Roster {
                     finish: e.finish,
                     aboard: self.occupied(e),
                     crew: self.crew(e),
-                    pose: self.location(id, world),
+                    pose,
                 }
             })
             .collect()
@@ -715,6 +825,38 @@ fn first(id: usize) -> usize {
 }
 
 #[test]
+fn a_server_dismount_waits_for_the_stop_and_the_stand() -> Result<()> {
+    let mut world = (Scene::GROUNDS.create)();
+    let mut guests = Roster::new(Map::Grounds, &mut world);
+    let choose = |kind| Input {
+        craft: Some(kind),
+        ..Default::default()
+    };
+    guests.apply(&mut world, 0, choose(Kind::Motorcycle))?;
+    let id = guests.current(0).context("no motorcycle")?;
+    let Actor::Rig(mounted) = &mut guests.entries[id].actor else {
+        unreachable!()
+    };
+    mounted.body.velocity[2] = 1.4;
+    guests.apply(&mut world, 0, choose(Kind::Person))?;
+    assert_eq!(guests.current(0), Some(id));
+    for _ in 0..240 {
+        let Actor::Rig(bike) = &mut guests.entries[id].actor else {
+            unreachable!()
+        };
+        bike.step(&mut crate::restart::Concrete);
+        let ready = bike.body.stand_shoe().is_some();
+        guests.apply(&mut world, 0, choose(Kind::Person))?;
+        if guests.current(0) != Some(id) {
+            assert!(ready, "rider left before the hinge locked");
+            assert_eq!(guests.current(0), guests.person(0));
+            return Ok(());
+        }
+    }
+    anyhow::bail!("never got off")
+}
+
+#[test]
 fn dismount_reuses_the_person_beside_the_current_vehicle() -> Result<()> {
     let mut world = (Scene::GROUNDS.create)();
     let mut guests = Roster::new(Map::Grounds, &mut world);
@@ -863,4 +1005,102 @@ fn the_rest_of_a_blow_survives_one_restart_and_arrives_once() -> Result<()> {
     assert!(back.guests.view(&back.domain)[0].pose.velocity[0] > 0.1);
     back.saves.finish()?;
     Ok(())
+}
+
+#[test]
+fn a_nearby_rider_keeps_the_pose_that_left_the_seat() {
+    use oxel_walker::skeleton::Joint::*;
+    let mut world = Domain::new_empty(crate::grounds::Grounds);
+    let bodies = Bodies::join(&mut world);
+    let mut p = Person::new(Location::new(4., 0., 5.), 0.45);
+    let mut seat = p.shown().pose();
+    seat.place = seat.place.translated([0., 0.45, 0.]);
+    let arm = DQuat::from_rotation_x(-1.1);
+    for j in [UpperArmL, UpperArmR] {
+        let pivot = &mut seat.joints[j as usize];
+        pivot.turn = (DQuat::from_array(pivot.turn) * arm).to_array();
+    }
+    p.release_pose(&seat, [0.2, 0., 5.], [1., 0., 0.]);
+    let released = p.shown().pose();
+    let actor = Actor::Feet(Box::new(p));
+    let view = actor.pose(&bodies, &world);
+    assert_eq!(view.hubs.len(), ToesL as usize);
+    for ((at, turn), j) in view.hubs.iter().zip(released.joints) {
+        assert_eq!(*at, released.place.translated(j.at));
+        assert_eq!(*turn, j.turn);
+    }
+}
+
+#[test]
+fn the_host_and_prediction_agree_on_the_first_wading_step() {
+    use oxel_ground::{
+        Contact, Ground,
+        systems::ground::{Strength, Surface},
+    };
+    struct Mud(bool);
+    impl Ground for Mud {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                soil_depth: if self.0 { 0.55 } else { 0. },
+                water_depth: if self.0 { 0.14 } else { 0. },
+                ..Surface::default()
+            }
+        }
+        fn strength(&self, _: f64, _: f64, pressure: f64, _: f64) -> Option<Strength> {
+            Some(Strength {
+                sinkage: if self.0 { 0.39 } else { 0. },
+                shear_pa: pressure * 0.63,
+                ..Strength::default()
+            })
+        }
+        fn apply(&mut self, _: Contact) {}
+    }
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let at = Location::ZERO;
+        let mut p = Person::new(at, 0.);
+        p.run_button(true, true);
+        let mut actor = Actor::Feet(Box::new(Person::new(at, 0.)));
+        for tick in 0..2 * hz {
+            let deep = (hz / 2..hz).contains(&tick);
+            if tick == hz + hz / 4 || tick == hz + hz / 3 {
+                p.run_button(true, true);
+            }
+            p.intent = Intent {
+                run: true,
+                go: [0., 1.],
+                ..Default::default()
+            };
+            p.meet(&mut Mud(deep), at, dt);
+            // Input is submitted after the prediction has seen the new
+            // ground, possibly skipping button edges in the mailbox.
+            let mut input = Input {
+                run: p.run_mode(),
+                ..Input::default()
+            };
+            input.drive.throttle = 1.;
+            actor.steer(0, input).unwrap();
+            let Actor::Feet(q) = &mut actor else {
+                unreachable!()
+            };
+            q.meet(&mut Mud(deep), at, dt);
+            let requested = if tick >= hz + hz / 3 {
+                crate::Run::Sprint
+            } else {
+                crate::Run::Distance
+            };
+            assert_eq!(p.run_mode(), requested);
+            assert_eq!(q.run_mode(), requested);
+            assert_eq!(
+                p.intent.go, q.intent.go,
+                "{hz} Hz, tick {tick}, deep={deep}"
+            );
+            assert_eq!(
+                p.velocity(),
+                q.velocity(),
+                "{hz} Hz, tick {tick}, deep={deep}"
+            );
+            assert_eq!(p.hips(), q.hips());
+        }
+    }
 }

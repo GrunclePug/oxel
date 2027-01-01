@@ -55,9 +55,11 @@ fn deformation_on_a_frictionless_slope_cannot_spin_an_axle() {
             ..Default::default()
         };
         v.position[1] = (STATIC_TRAVEL + RADIUS - 0.02) / g.sample(0., 0.).normal[1];
-        // Vary only the disconnected front axle. Rear engine drag would change pitch.
+        // Vary only the disconnected front axle. Rear engine drag would change pitch. Its
+        // bearings would slow it down.
         for w in &mut v.wheels[..2] {
             w.omega = omega;
+            w.mount.drags = 0.;
         }
         v.step(
             1. / 240.,

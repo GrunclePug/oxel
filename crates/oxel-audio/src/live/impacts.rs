@@ -69,6 +69,9 @@ pub struct Blow {
 }
 
 impl Blow {
+    pub fn is_silent(&self) -> bool {
+        self.level <= 0.
+    }
     /// Effective mass times closing speed gives the impulse. Use Jv/2 as
     /// the energy scale, with a floor for resting constraints and tremor.
     pub fn hit(what: Material, radius: f64, impulse: f64, speed: f64) -> Self {
@@ -155,8 +158,62 @@ pub struct Contact {
     pub wetness: f64,
 }
 
+/// One passage of a boot through the free surface, or a submerged stride.
+/// Keep this separate from the impulse against the bed below it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wade {
+    /// Free water over the supporting surface, m.
+    pub depth: f32,
+    /// Speed along the surface relative to the current, m/s.
+    pub speed: f32,
+    /// Speed normal to the surface on entry or withdrawal, m/s.
+    pub normal: f32,
+    /// Projected area opening the surface, m².
+    pub area: f32,
+    /// Speed of the water thrown up by the edge, m/s.
+    pub spray: f32,
+    /// Local gravitational acceleration, m/s².
+    pub gravity: f32,
+    /// Seconds from the start of the game tick to this motion.
+    pub when: f32,
+    pub action: WadeAction,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WadeAction {
+    #[default]
+    Enter,
+    Leave,
+    Stride,
+}
+
+/// One contact with deformable mud. Lifting uses the last *loaded* patch.
+#[derive(Clone, Copy, Debug)]
+pub struct Mud {
+    pub action: MudAction,
+    /// Area of the contact in m² and normal force in N.
+    pub area: f32,
+    pub load: f32,
+    /// Closing, withdrawal or shear speed in m/s.
+    pub speed: f32,
+    /// Sinkage and free water over the soil, m.
+    pub sunk: f32,
+    pub water: f32,
+    /// Pore saturation, 0 to 1.
+    pub wetness: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MudAction {
+    Press,
+    Pull,
+    Shear,
+}
+
 #[derive(Clone, Copy)]
 pub enum Event {
+    Mud(Mud),
+    Wade(Wade),
     Contact(Contact),
     /// Rubber sole on the named surface. Mass in kg, body speed and slip
     /// in m/s, load in N, first tick's impulse in N s, sinkage in m.
@@ -182,6 +239,22 @@ pub enum Event {
 impl Event {
     fn blows(self) -> [Blow; 2] {
         let one = match self {
+            Self::Mud(m) => Blow::hit(
+                Material::Mud,
+                f64::from(m.area.sqrt()),
+                f64::from(0.01 * m.load),
+                f64::from(m.speed),
+            ),
+            Self::Wade(w) => {
+                let mass = 1000. * w.area * w.depth.min(0.1);
+                let speed = libm::hypotf(w.normal, 0.3 * w.speed);
+                Blow::hit(
+                    Material::Water,
+                    w.area.sqrt() as f64,
+                    (mass * speed) as f64,
+                    speed as f64,
+                )
+            }
             Self::Contact(c) => {
                 return std::array::from_fn(|i| {
                     let size = if c.size[i] > 0. { c.size[i] } else { c.size[0] };
@@ -248,7 +321,7 @@ impl Events {
     }
 
     pub fn push(&mut self, path: Path, blow: Blow) {
-        if blow.level > 0. {
+        if !blow.is_silent() {
             self.record(path, Event::Blow(blow));
         }
     }

@@ -225,6 +225,9 @@ pub struct Patch {
     /// A melt front and its receiving faces retain their original
     /// pitch until moving runoff has drained or entered an established pool.
     pub film: Film,
+    /// Fine receivers fed by a mobile film in the current hydraulic pass.
+    #[serde(skip)]
+    pub(crate) fed_film: Film,
     /// Real inward runoff since the last source pass, including a front
     /// whose opposite incident momenta cancel within this volume.
     pub received_drain: bool,
@@ -345,7 +348,7 @@ impl Fresh {
 
 /// When something last changed, and in which fine cells. The first number is the
 /// revision before that. None means a change of unknown extent.
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Revision {
     stamp: u64,
     source: Option<(u64, CellMask)>,
@@ -420,6 +423,7 @@ impl Patch {
             conducting: false,
             draining: false,
             film: Film::default(),
+            fed_film: Film::default(),
             received_drain: false,
             soil_active: false,
             snow_active: false,
@@ -1018,6 +1022,62 @@ impl Patch {
     pub(crate) fn kept(&self) -> &[Residual] {
         &self.finer
     }
+    /// True when a cloned read-only worker patch was never modified relative to `base`.
+    pub(crate) fn is_unchanged_from(&self, base: &Self) -> bool {
+        Shared::ptr_eq(&self.data, &base.data)
+            && self.born == base.born
+            && self.edits == base.edits
+            && self.leaf_edits == base.leaf_edits
+            && self.heard == base.heard
+            && self.heard_direct == base.heard_direct
+            && self.loads == base.loads
+            && self.above == base.above
+            && self.contacted == base.contacted
+            && self.awake.to_bits() == base.awake.to_bits()
+            && self.wake.map(f64::to_bits) == base.wake.map(f64::to_bits)
+            && self.wet == base.wet
+            && self.stamp == base.stamp
+            && self.shows == base.shows
+            && self.solid == base.solid
+            && self.dirty == base.dirty
+            && self.covered == base.covered
+            && self.hosts == base.hosts
+            && self.jostled == base.jostled
+            && self.altered == base.altered
+            && self.soil_active == base.soil_active
+            && self.snow_active == base.snow_active
+            && self.seeping == base.seeping
+            && self.forcing_site == base.forcing_site
+            && self.front.to_bits() == base.front.to_bits()
+            && self.calm.to_bits() == base.calm.to_bits()
+            && self.fell.to_bits() == base.fell.to_bits()
+            && self.new_rim == base.new_rim
+            && self.news == base.news
+            && self.unsent == base.unsent
+            && self.released == base.released
+            && self.snow_released == base.snow_released
+            && self.fresh.loads == base.fresh.loads
+            && self.fresh.heights == base.fresh.heights
+            && self.stands.len() == base.stands.len()
+            && self
+                .stands
+                .iter()
+                .zip(&base.stands)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.slid.len() == base.slid.len()
+            && self
+                .slid
+                .iter()
+                .zip(&base.slid)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.moored.len() == base.moored.len()
+            && self
+                .moored
+                .iter()
+                .zip(&base.moored)
+                .all(|(a, b)| a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits())
+            && self.rubble.eq_bits(&base.rubble)
+    }
     /// One fine cell with everything it holds, for a solver. A picture reads only
     /// the numbers it shows, see [`crate::view`].
     pub fn fine(&self, i: usize) -> GroundCell {
@@ -1054,6 +1114,11 @@ impl Patch {
 #[cfg(test)]
 pub(crate) static TELL_ALL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// How often all that a picture knows of a place was mixed on this thread.
+    pub(crate) static BLENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 #[inline]
 fn tells_all() -> bool {
     #[cfg(test)]
@@ -1114,6 +1179,9 @@ pub struct Atlas {
     /// Time of this tick in s, for what ages while it rests.
     pub now: f64,
     pub driver: Key,
+    /// The last tiles it was in, the present one first. They only tell which ground to work
+    /// out ahead, so no save needs them.
+    trail: [Option<Key>; 5],
     /// Time of the last crossing of a tile by the main simulation centre.
     travelling: Option<f64>,
     pub(crate) pickup: bool,
@@ -1146,6 +1214,12 @@ pub struct Atlas {
     pub(crate) holders: Vec<crate::pressure::Holder>,
     /// Water that bodies of other crates hold back.
     pub floats: crate::pressure::Floats,
+    /// What was displaced before the world opened, and nobody has claimed since.
+    pub kept: crate::pressure::Kept,
+    /// What stands in the water for good, by cell. See [`crate::Land::build`].
+    pub built: KeyMap<crate::around::Built>,
+    /// Water that comes back to these cells as soon as they are in memory, m.
+    pub owed: Vec<(Key, f64)>,
     /// Display-only fine prints. Never read by the simulation.
     pub imprints: crate::imprint::Imprints,
     /// Finer cells over some of the tiles at full resolution, see [`leaf`].
@@ -1163,6 +1237,8 @@ pub struct Atlas {
     pub(crate) under_sky: bool,
     /// Soil, pore and snow parameters synced from `Domain::set_soil_params`.
     pub(crate) soil: oxel_soil::SoilParams,
+    /// Set when a bounded worker map observes a tile lookup or edit outside its slice.
+    pub(crate) outside: Option<std::sync::atomic::AtomicBool>,
 }
 impl Atlas {
     /// Resident patches holding a separate `untouched` copy: `[altered, unaltered]`.
@@ -1203,6 +1279,7 @@ impl Atlas {
             refreshed: 0,
             now: 0.,
             driver: [0; 2],
+            trail: [None; 5],
             travelling: Some(0.),
             pickup: false,
             resolution: Coverage::default(),
@@ -1221,6 +1298,9 @@ impl Atlas {
             dug: Vec::new(),
             holders: vec![],
             floats: Default::default(),
+            kept: Default::default(),
+            built: Default::default(),
+            owed: Vec::new(),
             tide: false,
             imprints: Default::default(),
             split: leaf::Split::GROUND,
@@ -1232,7 +1312,23 @@ impl Atlas {
             damp: Default::default(),
             under_sky: false,
             soil: Default::default(),
+            outside: None,
         }
+    }
+    pub(crate) fn bound(&mut self) {
+        self.outside = Some(std::sync::atomic::AtomicBool::new(false));
+    }
+    #[inline]
+    pub(crate) fn note_outside(&self) {
+        if let Some(flag) = &self.outside {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[inline]
+    pub(crate) fn is_outside(&self) -> bool {
+        self.outside
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
     }
     #[inline]
     pub fn index(&self, c: Key) -> Option<(usize, usize)> {
@@ -1242,6 +1338,10 @@ impl Atlas {
     /// A distant wheel changes the packing without launching soil or snow.
     /// Leave the solver's support and the observer's cache where they are.
     pub(crate) fn track(&mut self, c: Key, change: Track) {
+        if self.outside.is_some() {
+            self.note_outside();
+            return;
+        }
         let key = tile(c);
         // Store-backed columns must change on the sheet that the writer
         // publishes. A separate dormant record would hide a saved edit
@@ -1306,6 +1406,10 @@ impl Atlas {
         let key = tile(c);
         let s = match self.ids.get(&key) {
             Some(&k) if self.patches[k].active => return self.patches[k].fine(local(c)),
+            _ if self.outside.is_some() => {
+                self.note_outside();
+                return GroundCell::default();
+            }
             _ if let Some(w) = weather => w.read(self, c, originals),
             Some(&k) => self.patches[k].fine(local(c)),
             None => {
@@ -1380,6 +1484,16 @@ impl Atlas {
     }
 
     pub fn ensure(&mut self, id: Key, lev: usize) -> usize {
+        if self.outside.is_some() {
+            if let Some(&i) = self.ids.get(&id)
+                && self.patches[i].active
+                && self.patches[i].level == lev
+            {
+                return i;
+            }
+            self.note_outside();
+            return 0;
+        }
         if let Some(&i) = self.ids.get(&id) {
             let t = &mut self.patches[i];
             if t.level != lev || !t.active {
@@ -1636,6 +1750,43 @@ impl Atlas {
         }
         self.activate_tiles(centre);
     }
+    /// Have the ground worked out that comes into reach if the driver goes on like this for as
+    /// many tiles as it remembers.
+    fn look_ahead(&mut self, a: Key, y: f64) {
+        self.trail.rotate_right(1);
+        self.trail[0] = Some(a);
+        // Whoever is put somewhere else comes from nowhere.
+        if self.trail[1].is_some_and(|last| distance(last, a) > 3) {
+            self.trail = [None; 5];
+            self.trail[0] = Some(a);
+        }
+        let Some(from) = self.trail[4] else { return };
+        if self.site.walls().is_some() {
+            return;
+        }
+        let Some(place) = crate::workers::Ahead::place() else {
+            return;
+        };
+        let there = [0, 1].map(|k| 2 * a[k] - from[k]);
+        let mut keys: Vec<_> = self
+            .resolution
+            .window(there)
+            .filter(|key| !self.ids.contains_key(key) && self.site.is_new(*key))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let site = self.site.clone();
+        let reach = self.resolution.clone();
+        place.work(move || {
+            // A limited reach up or down asks for the height of every tile. No tick does that here.
+            keys.retain(|&key| reach.level(&site, there, y, key).is_some());
+            keys.sort_unstable_by_key(|&key| (distance(key, a), key));
+            for key in keys.into_iter().filter(|&key| site.is_new(key)) {
+                site.tile(key);
+            }
+        });
+    }
     fn activate_tiles(&mut self, centre: Location) {
         let a = tile(centre.cell);
         let moved = self.driver != a;
@@ -1654,6 +1805,9 @@ impl Atlas {
             return;
         }
         self.driver = a;
+        if moved {
+            self.look_ahead(a, y);
+        }
         self.replan = false;
         while let Some(k) = self.climate.due() {
             let i = self.ensure(k, 0);
@@ -2234,13 +2388,16 @@ impl Atlas {
             }
         }
         #[cfg(feature = "store")]
-        self.retry_returns();
+        {
+            self.retry_returns();
+            self.finish_opening();
+        }
     }
 }
 
 /// Lower left of the four cell centres around a point. Once in the cell,
 /// the shift can only cross one boundary. Keep the rounding of Location.
-fn lower(mut p: Location) -> Location {
+pub(crate) fn lower(mut p: Location) -> Location {
     let original = p;
     for k in 0..2 {
         let d = p.local[2 * k] - 0.5 * CELL;
@@ -2295,23 +2452,20 @@ impl Atlas {
     pub fn height(&self, p: Location) -> f64 {
         self.bilinear(p, |c| c.env.water.bed)
     }
-    /// Cache token for [`Self::height`] at `p`, or `None` when time-varying drift or sleeping
-    /// snow/climate intervals prevent reusing a cached bed height across ticks.
-    pub(crate) fn height_state(&self, p: Location) -> Option<HeightState> {
-        let a = lower(p);
+    /// Cache token covering every cell in the inclusive rectangle `[lo, hi]`, or `None` when
+    /// it spans more than two tiles on an axis or any touched tile has active drift or sleeping
+    /// snow/climate intervals.
+    pub(crate) fn height_state(&self, lo: Key, hi: Key) -> Option<HeightState> {
+        let (tlo, thi) = (tile(lo), tile(hi));
+        if !(0..=1).contains(&(thi[0] - tlo[0])) || !(0..=1).contains(&(thi[1] - tlo[1])) {
+            return None;
+        }
         let weather_clock = self.weather.as_ref().map(Weathering::clock_bits);
-        let mut corners = [CornerState::Retired {
-            dormant_ptr: 0,
-            dormant_stamp: 0,
-            dormant_tracks: 0,
-        }; 4];
-        for (i, slot) in corners.iter_mut().enumerate() {
-            let c = add(a.cell, (i & 1) as i128, (i >> 1) as i128);
-            let key = tile(c);
+        let state_of = |key: Key| -> Option<CornerState> {
             if self.drifts.get(&key).is_some() || self.climate.sleeping(key) {
                 return None;
             }
-            *slot = if let Some(&t) = self.ids.get(&key) {
+            Some(if let Some(&t) = self.ids.get(&key) {
                 let patch = &self.patches[t];
                 CornerState::Live {
                     born: patch.born,
@@ -2332,11 +2486,31 @@ impl Atlas {
                     dormant_stamp: 0,
                     dormant_tracks: 0,
                 }
-            };
-        }
+            })
+        };
+        let c00 = state_of([tlo[0], tlo[1]])?;
+        let c10 = if thi[0] == tlo[0] {
+            c00
+        } else {
+            state_of([thi[0], tlo[1]])?
+        };
+        let c01 = if thi[1] == tlo[1] {
+            c00
+        } else {
+            state_of([tlo[0], thi[1]])?
+        };
+        let c11 = if thi == tlo {
+            c00
+        } else if thi[0] == tlo[0] {
+            c01
+        } else if thi[1] == tlo[1] {
+            c10
+        } else {
+            state_of([thi[0], thi[1]])?
+        };
         Some(HeightState {
             weather_clock,
-            corners,
+            corners: [c00, c10, c01, c11],
         })
     }
     pub fn rut(&self, p: Location) -> f64 {
@@ -2531,6 +2705,7 @@ impl Atlas {
         // and all four corners must still see the same tile history.
         if let Some(base) = self.site.repeated()
             && self.weather.is_none()
+            && self.outside.is_none()
             && base.env.water.depth == 0.
         {
             let first = lower(p).cell;
@@ -2639,7 +2814,7 @@ impl Atlas {
         let finest = if self.shaped(p) {
             None
         } else {
-            self.finest(p, &|leaf| self.unfold(leaf).into())
+            self.finest(p, |v, rise, at, pitch| Self::blend(p, v, rise, at, pitch))
         };
         let known = Look {
             originals: None,
@@ -2652,19 +2827,43 @@ impl Atlas {
             ..finest.unwrap_or_else(|| self.sample(p))
         }
     }
-    /// The same for someone who looks at many places and keeps what was unfolded.
-    /// None where no cell around is finer.
-    pub(crate) fn finest(
+    /// The height of [`Self::look`] with how deep the water is, both to the last bit. All the
+    /// rest takes several times as long, and who looks along a line does not need it.
+    pub fn surface(&self, p: Location) -> [f64; 2] {
+        let level = |v: [&GroundCell; 4], rise, [x, z]: [f64; 2], pitch| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let mut height = 0.;
+            for (s, w) in v.into_iter().zip(weights) {
+                height += s.env.water.bed * w;
+            }
+            let (water, _) = level_between(&Self::corners(v, rise), weights, pitch);
+            [height, water]
+        };
+        if !self.shaped(p)
+            && let Some(found) = self.finest(p, level)
+        {
+            return found;
+        }
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return [s.height, s.water];
+        }
+        self.between_cells(p, |v, at| level(v, [0.; 4], at, CELL))
+    }
+    /// What `blend` makes of four finer cells, by how much each was lifted, the place between
+    /// them and their pitch. None where no cell around is finer.
+    fn finest<T>(
         &self,
         p: Location,
-        unfolded: &impl Fn(Key) -> Arc<[GroundCell]>,
-    ) -> Option<TerrainSample> {
+        blend: impl FnOnce([&GroundCell; 4], [f64; 4], [f64; 2], f64) -> T,
+    ) -> Option<T> {
         if self.leaves.is_empty() && self.reliefs.is_empty() {
             return None;
         }
+        #[derive(Clone, Copy)]
         enum Shape {
             Leaf(usize),
-            Record(Arc<[GroundCell]>),
+            Record,
             Coarse,
         }
         let pitch = self.split.pitch();
@@ -2673,50 +2872,42 @@ impl Atlas {
         let near = [k, add(k, 1, 0), add(k, 0, 1), add(k, 1, 1)];
         let shape = |leaf: Key| match self.leaf_ids.get(&leaf) {
             Some(&i) => Shape::Leaf(i),
-            None if self.reliefs.contains_key(&leaf) => Shape::Record(unfolded(leaf)),
+            None if self.reliefs.contains_key(&leaf) => Shape::Record,
             None => Shape::Coarse,
         };
         let leaf = near.map(|k| k.map(|v| v >> 4));
-        let first = shape(leaf[0]);
-        let rest = (leaf[0] != leaf[3]).then(|| [1, 2, 3].map(|i| shape(leaf[i])));
-        let shapes: [&Shape; 4] = std::array::from_fn(|i| {
-            rest.as_ref()
-                .filter(|_| i > 0)
-                .map_or(&first, |r| &r[i - 1])
-        });
+        let mut shapes = [shape(leaf[0]); 4];
+        if leaf[0] != leaf[3] {
+            (1..4).for_each(|i| shapes[i] = shape(leaf[i]));
+        }
         if shapes.iter().all(|s| matches!(s, Shape::Coarse)) {
             return None;
         }
+        let mut v = [GroundCell::default(); 4];
+        // Their shapes were put away.
+        self.unfold_four(near, shapes.map(|s| matches!(s, Shape::Record)), &mut v);
         let mut rise = [0.; 4];
-        let v: [GroundCell; 4] = std::array::from_fn(|i| {
-            let cell = (near[i][0] & 15) as usize + SIDE * (near[i][1] & 15) as usize;
+        for i in 0..4 {
             match shapes[i] {
-                Shape::Leaf(l) => self.leaf_cell(*l, cell),
-                // Its shape was put away.
-                Shape::Record(cells) => cells[cell],
+                Shape::Leaf(l) => v[i] = self.leaf_cell(l, local(near[i])),
+                Shape::Record => {}
                 Shape::Coarse => {
                     // Just beside a leaf the coarse surface goes on where it is.
                     let mut c = self.full(self.split.cell(near[i]));
                     rise[i] = self.height(self.split.centre(near[i])) - c.env.water.bed;
                     c.layer.bed += rise[i];
                     c.env.water.bed += rise[i];
-                    c
+                    v[i] = c;
                 }
             }
-        });
+        }
         let [x, _, z] =
             a.relative_to(
                 self.split
                     .centre(k)
                     .translated([-pitch * 0.5, 0., -pitch * 0.5]),
             );
-        Some(Self::blend(
-            p,
-            v.each_ref(),
-            rise,
-            [x / pitch, z / pitch],
-            pitch,
-        ))
+        Some(blend(v.each_ref(), rise, [x / pitch, z / pitch], pitch))
     }
     /// `rise` is by how much the ground of a cell was lifted to go on beside a leaf. Its
     /// water stays where it is.
@@ -2738,6 +2929,8 @@ impl Atlas {
         [x, z]: [f64; 2],
         pitch: f64,
     ) -> TerrainSample {
+        #[cfg(test)]
+        BLENDS.with(|n| n.set(n.get() + 1));
         let mut q = TerrainSample {
             phase: p.phase(),
             ..Default::default()
@@ -2785,11 +2978,7 @@ impl Atlas {
         } else {
             [1., 0., 0., 0.]
         };
-        q.snow_density = if q.snow > 0. {
-            1000. * q.snow_swe / q.snow
-        } else {
-            150.
-        };
+        q.snow_density = Self::snow_density(q.snow, q.snow_swe);
         q.liquid = liquid;
         if liquid > 0. {
             q.flow = [mx / liquid, mz / liquid];
@@ -2819,6 +3008,172 @@ impl Atlas {
         dz[2] += pitch;
         q.label_normal = unit_or(cross(dz, dx), q.normal);
         q
+    }
+    /// Effective snowpack bulk density (kg/m³), falling back to fresh powder density when dry.
+    fn snow_density(snow: f64, snow_swe: f64) -> f64 {
+        if snow > 0. {
+            1000. * snow_swe / snow
+        } else {
+            150.
+        }
+    }
+    /// Lightweight surface sample for vehicle contact queries, bit-exact to
+    /// [`Self::sample`] for all fields of [`oxel_systems::ground::Surface`].
+    pub(crate) fn surface_sample(&self, p: Location) -> oxel_systems::ground::Surface {
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            return oxel_systems::ground::Surface {
+                height: s.height,
+                normal: s.normal,
+                material: s.dominant() as u32,
+                moisture: s.moisture,
+                compaction: s.compaction,
+                soil_depth: s.overburden,
+                snow_depth: s.snow,
+                snow_density: s.snow_density,
+                water_depth: s.water,
+                water_velocity: s.flow,
+            };
+        }
+        self.between_cells(p, |v, [x, z]| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let (mut height, mut liquid, mut mx, mut mz) = (0., 0., 0., 0.);
+            let (mut snow, mut snow_swe, mut asphalt) = (0., 0., 0.);
+            let (mut compaction, mut overburden, mut moisture) = (0., 0., 0.);
+            let mut soil = [0.; 4];
+            for (s, w) in v.into_iter().zip(weights) {
+                let (l, e) = (&s.layer, &s.env);
+                height += e.water.bed * w;
+                liquid += e.water.depth * w;
+                mx += e.water.depth * w * e.water.vx;
+                mz += e.water.depth * w * e.water.vz;
+                snow += e.snow_depth * w;
+                snow_swe += e.snow_swe * w;
+                asphalt += s.asphalt * w;
+                compaction += l.compaction * w;
+                overburden += l.depth() * w;
+                moisture += l.moisture * w;
+                for i in 0..4 {
+                    soil[i] += l.soil[i] * w;
+                }
+            }
+            let sum = soil.iter().sum::<f64>();
+            let material = if sum > 1e-12 {
+                soil.map(|n| n / sum)
+            } else {
+                [1., 0., 0., 0.]
+            };
+            let dominant = TerrainSample {
+                snow,
+                asphalt,
+                overburden,
+                material,
+                ..Default::default()
+            }
+            .dominant();
+            let snow_density = Self::snow_density(snow, snow_swe);
+            let flow = if liquid > 0. {
+                [mx / liquid, mz / liquid]
+            } else {
+                [0.; 2]
+            };
+            let normal = Self::face_normal(v.map(|s| s.env.water.bed), [x, z], CELL);
+            let water = level_between(&Self::corners(v, [0.; 4]), weights, CELL).0;
+            oxel_systems::ground::Surface {
+                height,
+                normal,
+                material: dominant as u32,
+                moisture,
+                compaction,
+                soil_depth: overburden,
+                snow_depth: snow,
+                snow_density,
+                water_depth: water,
+                water_velocity: flow,
+            }
+        })
+    }
+    /// Lightweight soil sample for bearing-plate and strength queries, bit-exact
+    /// to [`Self::sample`].
+    pub(crate) fn soil_sample(&self, p: Location) -> Option<(oxel_soil::Layer, [f64; 2])> {
+        if p.local[0] == CELL * 0.5 && p.local[2] == CELL * 0.5 {
+            let s = self.center(p);
+            if matches!(
+                s.dominant(),
+                crate::Material::Asphalt | crate::Material::Snow
+            ) {
+                return None;
+            }
+            return Some((
+                oxel_soil::Layer {
+                    bed: s.bedrock,
+                    soil: s.soil,
+                    moisture: s.moisture,
+                    compaction: s.compaction,
+                    firmness: s.firmness,
+                    rut: s.rut,
+                    passes: s.passes,
+                    ..Default::default()
+                },
+                s.substrate,
+            ));
+        }
+        self.between_cells(p, |v, [x, z]| {
+            let weights = [(1. - x) * (1. - z), x * (1. - z), (1. - x) * z, x * z];
+            let (mut snow, mut asphalt, mut overburden) = (0., 0., 0.);
+            let (mut bedrock, mut moisture, mut compaction, mut firmness, mut rut, mut passes) =
+                (0., 0., 0., 0., 0., 0.);
+            let mut soil = [0.; 4];
+            let mut substrate = [0.; 2];
+            for (s, w) in v.into_iter().zip(weights) {
+                let l = &s.layer;
+                bedrock += l.bed * w;
+                snow += s.env.snow_depth * w;
+                asphalt += s.asphalt * w;
+                for (dst, property) in substrate.iter_mut().zip(s.substrate) {
+                    *dst += w * property;
+                }
+                compaction += l.compaction * w;
+                firmness += l.firmness * w;
+                rut += l.rut * w;
+                passes += l.passes * w;
+                overburden += l.depth() * w;
+                moisture += l.moisture * w;
+                for i in 0..4 {
+                    soil[i] += l.soil[i] * w;
+                }
+            }
+            let sum = soil.iter().sum::<f64>();
+            let material = if sum > 1e-12 {
+                soil.map(|n| n / sum)
+            } else {
+                [1., 0., 0., 0.]
+            };
+            let dominant = TerrainSample {
+                snow,
+                asphalt,
+                overburden,
+                material,
+                ..Default::default()
+            }
+            .dominant();
+            if matches!(dominant, crate::Material::Asphalt | crate::Material::Snow) {
+                return None;
+            }
+            Some((
+                oxel_soil::Layer {
+                    bed: bedrock,
+                    soil,
+                    moisture,
+                    compaction,
+                    firmness,
+                    rut,
+                    passes,
+                    ..Default::default()
+                },
+                substrate,
+            ))
+        })
     }
 }
 
@@ -3094,6 +3449,82 @@ mod tests {
 
     use super::*;
     use crate::divide::Scenario;
+
+    /// Hills under a reach that ends two metres above and below, and how often the thread of
+    /// the tick and all threads asked for their ground.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hills_in_a_low_reach() -> (Atlas, impl Fn() -> [usize; 2]) {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let asked = std::sync::Arc::new([0; 2].map(AtomicUsize::new));
+        let count = asked.clone();
+        let tick = std::thread::current().id();
+        let site = Site::new(std::sync::Arc::new(move |[x, z]: [f64; 2]| {
+            let own = std::thread::current().id() == tick;
+            count[0].fetch_add(usize::from(own), Relaxed);
+            count[1].fetch_add(1, Relaxed);
+            crate::Column {
+                height: 4. * (0.2 * x).sin() * (0.3 * z).cos(),
+                ..Default::default()
+            }
+        }));
+        let mut map = Atlas::new(site);
+        let table = &mut map.resolution.table;
+        for reach in [
+            &mut table.fine,
+            &mut table.half,
+            &mut table.quarter,
+            &mut table.eighth,
+        ] {
+            (reach.above, reach.below) = (2., 2.);
+        }
+        (map, move || [0, 1].map(|k| asked[k].load(Relaxed)))
+    }
+
+    /// The tick asked for 361 heights to find out what a scout could do.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_scout_asks_for_the_heights_ahead_itself() {
+        if crate::workers::pool().is_none() {
+            return;
+        }
+        let _turn = crate::workers::in_turn();
+        let (mut map, asked) = hills_in_a_low_reach();
+        let before = asked();
+        for x in 0..5 {
+            map.look_ahead([x, 0], 0.);
+        }
+        crate::workers::caught_up();
+        let after = asked();
+        assert_eq!(after[0] - before[0], 0, "heights that the tick asked for");
+        assert!(after[1] > before[1]);
+        // The same tiles are ready as if the tick had looked for them.
+        let mut reached = std::collections::HashSet::new();
+        map.resolution.around(&map.site, [8, 0], 0., &mut |key, _| {
+            reached.insert(key);
+        });
+        let all = map.resolution.window([8, 0]).count();
+        assert!((1..all).contains(&reached.len()), "{} tiles", reached.len());
+        for key in map.resolution.window([8, 0]) {
+            assert_eq!(map.site.is_new(key), !reached.contains(&key), "{key:?}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn nobody_asks_for_heights_ahead_while_the_scout_has_no_room() {
+        let _turn = crate::workers::in_turn();
+        let (mut map, asked) = hills_in_a_low_reach();
+        let places = [(); 2].map(|()| crate::workers::Ahead::place());
+        if places.iter().any(Option::is_none) {
+            return;
+        }
+        let before = asked();
+        for x in 0..5 {
+            map.look_ahead([x, 0], 0.);
+        }
+        crate::workers::caught_up();
+        assert_eq!(asked(), before);
+    }
 
     #[test]
     fn several_observers_and_centres_need_no_pickup() {

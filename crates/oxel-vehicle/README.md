@@ -10,7 +10,7 @@ Ready to drive in `fleet`: a four-door sedan, an off-road pickup, a motorcycle t
 - **Articulated chassis and suspension:** Eliminates the wheel guides analytically into the six coordinates of the chassis and two for each wheel (guide speed and spin), integrated with midpoint drift-kick-drift, subdivided to at most `rigid::MAX_STEP` (`1/240` s; tested at 60 to 240 Hz).
 - **Tyres and soft ground:** Dual-ellipsoid rubber and alloy contact (`rigid::tyre_distance`), Bekker / Janosi-Hanamoto / Wong-Reece soft-bed traction and sinkage (`rigid::bed::Track`), and lug-resolved footprint scattering with carried mineral and snow stock (`Tread`, `rigid::adhesion`).
 - **Powertrain, fluids, and drag:** engine with clutch or converter and gearbox via `oxel-burn`, 4WD/diff-lock/traction control/ABS, an engine that dies when it draws water, hydroplaning (`rigid::planing`), immersion queries for wheels and the closed parts of the body, and aerodynamic drag (the pickup's fitted to EPA coast-down data).
-- **A rider:** balances with the handlebar alone, so the wheel first turns the other way and the machine then leans into the bend. Near a stand a foot holds it, as far as a leg can.
+- **A rider:** moves their weight and countersteers into a bend. At a walk a boot can catch a fall within reach. The rider, frame and wheels share one momentum balance. See [driving the motorcycle](DRIVING.md#steering-the-motorcycle).
 
 ## Starting points
 

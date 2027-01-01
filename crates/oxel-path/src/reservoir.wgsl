@@ -15,7 +15,7 @@ fn cached(p:vec3f,n:vec3f,fresh:vec3f)->vec3f {
     let h=past[slot];
     var value=fresh;
     var age=1.;
-    if prev.valid!=0u && view.sources.rebased==0u && h.x==prev.frame && h.y==key {
+    if reuse_light() && view.sources.rebased==0u && h.x==prev.frame && h.y==key {
         let ba=unpack2x16float(h.w);
         age=min(ba.y+1.,4.);
         let last=vec3f(unpack2x16float(h.z),ba.x);
@@ -117,7 +117,7 @@ fn local_direct(p:vec3f,n:vec3f,choices:Choices,key:u32,what:u32,winner:ptr<func
 fn choose(size:vec2u,at:vec2f,z:f32,n:vec3f,actor:u32,key:u32)->Choices {
     var pick=Pick(key,NONE,1u,false);
     var ids=vec2u(NONE);
-    if prev.valid!=0u && z>0. && all(at>=vec2f(0.)) && all(at<vec2f(size)) {
+    if reuse_light() && z>0. && all(at>=vec2f(0.)) && all(at<vec2f(size)) {
         let here=vec2i(at);
         let side=array<vec2i,4>(vec2i(4,0),vec2i(-4,0),vec2i(0,4),vec2i(0,-4))[u32(dice(key^737u)*4.)];
         for(var i=0u;i<2u;i++) {

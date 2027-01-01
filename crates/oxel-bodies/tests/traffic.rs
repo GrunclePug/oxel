@@ -402,3 +402,28 @@ fn met_forwards_each_guest_call() {
     assert_eq!(Some(v.first), first);
     assert_eq!(rig.1, ["rest", "meet", "drive", "vehicle"]);
 }
+
+#[test]
+#[ignore = "Twenty iterations of every traffic case under solver contention"]
+fn traffic_keeps_its_momenta_with_busy_workers() {
+    let cases: [fn(); 8] = [
+        unpowered_contact_after_a_plastic_hit_adds_no_torque,
+        head_on_at_thirty_kmh_each,
+        offset_blow_balances_both_momenta,
+        simultaneous_blows_do_not_depend_on_registration_order,
+        || a_six_wheeler_wakes_a_pickup_before_its_wheels_step().expect("restore a parked pickup"),
+        a_late_impact_does_not_move_the_cars_apart_for_the_whole_tick,
+        shared_sideways_motion_does_not_spin_a_late_frontal_hit,
+        met_forwards_each_guest_call,
+    ];
+    std::thread::scope(|scope| {
+        for &[first, second] in cases.as_chunks::<2>().0 {
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    first();
+                    second();
+                }
+            });
+        }
+    });
+}

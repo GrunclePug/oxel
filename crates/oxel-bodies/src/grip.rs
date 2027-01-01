@@ -31,7 +31,7 @@ pub struct Grip {
 /// Marks a joint that is somebody's hands.
 const MARK: u128 = 0x6861_6e64;
 
-/// Where hands pull at a rod as it goes now, from its centre of mass in its axes, and how
+/// Where hands pull at a rod as it goes now, from its solver frame in its axes, and how
 /// hard, N in the axes of the world. What turns it is one hand against the other.
 pub(crate) fn pulls(
     world: &engine::PhysicsWorld,
@@ -153,7 +153,7 @@ impl Hands {
         joint.user_data = MARK;
         joint
             .set_local_frame1(engine::Pose::from_parts(own * v(to), own))
-            .set_local_frame2(engine::Pose::from_parts(v(sub(at, entry.com)), lies))
+            .set_local_frame2(engine::Pose::from_parts(v(sub(at, entry.frame)), lies))
             .set_contacts_enabled(meets);
         let mut spring = |axes: [engine::JointAxis; 3], most: Vec3, gives: f64, heavy: f64| {
             for (axis, most) in axes.into_iter().zip(most) {

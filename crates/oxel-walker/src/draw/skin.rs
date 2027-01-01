@@ -5,16 +5,16 @@
 //! they share the place of a joint and take the turn about the bone's own axis
 //! wholly or not at all. The vertex shader blends screws (dual quaternions),
 //! which keeps the girth of a bent or wrung limb.
+pub(super) mod garment;
 use super::asset::Point;
 use crate::skeleton::{JOINTS, Joint, PERSON, Placed, Pose};
 use bytemuck::Zeroable;
 use glam::{DQuat, DVec3, Vec3};
 use oxel_ground_render::skin::{Anchor, Screw};
 
-/// The forearm with the turn of its hand, the upper arm and the thigh without
-/// their turn about themselves, left before right, and the thing that is held.
-pub const PALETTE: usize = JOINTS + 7;
-pub const HELD: usize = JOINTS + 6;
+/// The skeleton, six helpers for twist, six for folds and the tool.
+pub const PALETTE: usize = HELD + 1;
+pub const HELD: usize = garment::END;
 
 #[derive(Clone, Copy)]
 struct Limb {
@@ -72,8 +72,10 @@ pub struct Reach {
 fn root(i: usize) -> usize {
     if i < JOINTS {
         i
-    } else {
+    } else if i < garment::KNEES {
         LIMBS[i - JOINTS].joint as usize
+    } else {
+        garment::root(i)
     }
 }
 
@@ -119,7 +121,11 @@ impl Reach {
             } else {
                 pose.joints[root(i)].at.into()
             };
-            pelvis.distance(at) as f32
+            let slack = match i {
+                i if (garment::KNEES..HELD).contains(&i) => garment::RISE as f32,
+                _ => 0.,
+            };
+            pelvis.distance(at) as f32 + slack
         });
         let turn = |i: usize| glam::Vec4::from(joints[i].turn);
         let mut radius = 0_f32;
@@ -208,6 +214,7 @@ pub fn palette(pose: &Pose, held: Option<Placed>, heads: &[[f32; 3]; JOINTS]) ->
         };
         out[limb.helper] = screw(at.at.into(), helped.normalize(), head(limb.joint));
     }
+    garment::drape(pose, heads, &mut out);
     if let Some(held) = held {
         out[HELD] = screw(held.at.into(), turn(&held), Vec3::ZERO);
     }
@@ -233,14 +240,14 @@ pub fn share(point: &mut Point, heads: &[[f32; 3]; JOINTS]) {
     let side = if point.tangent[3] < 0 { -1. } else { 1. };
     point.tangent[3] = (side * (0.5 + 0.5 * mean) * 32767.).round() as i16;
     let p = Vec3::from_array(point.position);
-    // Each of the four original joints may contribute one more helper.
-    let mut shares = [(0u8, 0f32); 8];
+    // Four original joints can each share twist. Two further
+    // weights are available to either face of a garment fold.
+    let mut shares = [(0u8, 0f32); 10];
     let mut count = 0;
-    for (&j, &w) in point.joints[0].iter().zip(&point.weights[0]) {
-        if w == 0 {
+    for (j, w) in garment::weights(point, heads) {
+        if w == 0. {
             continue;
         }
-        let w = f32::from(w);
         let Some(limb) = LIMBS.iter().find(|l| l.joint as usize == usize::from(j)) else {
             shares[count] = (j, w);
             count += 1;
@@ -258,6 +265,7 @@ pub fn share(point: &mut Point, heads: &[[f32; 3]; JOINTS]) {
     }
     let all = &mut shares[..count];
     all.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let all = &all[..all.len().min(8)];
     let sum: f32 = all.iter().map(|x| x.1).sum();
     let mut left = 255i32;
     (point.joints, point.weights) = ([[0; 4]; 2], [[0; 4]; 2]);

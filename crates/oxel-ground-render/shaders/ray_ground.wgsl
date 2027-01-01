@@ -1,4 +1,5 @@
-fn ray_ground(hit: RayIntersection) -> Surface {
+struct RayGround { base:Surface, patterns:vec3u }
+fn ray_triangle(hit: RayIntersection) -> RayGround {
     let key = hit.instance_custom_data;
     // Same winding as rays::squares, 512 triangles per 17 by 17 patch.
     let face = hit.primitive_index;
@@ -12,5 +13,7 @@ fn ray_ground(hit: RayIntersection) -> Surface {
     let uv = hit.barycentrics;
     let root = unpack4x8unorm(a.colour).rgb*(1.-uv.x-uv.y)
         + unpack4x8unorm(b.colour).rgb*uv.x + unpack4x8unorm(c.colour).rgb*uv.y;
-    return Surface(n,root*root);
+    let patterns=vec3u(a.colour,b.colour,c.colour)>>vec3u(24u);
+    return RayGround(Surface(n,root*root),patterns);
 }
+fn ray_ground(hit: RayIntersection) -> Surface {return ray_triangle(hit).base;}

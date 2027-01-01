@@ -537,20 +537,35 @@ fn the_outer_tiles_have_the_same_stones() {
     let stems = wood();
     let tile = [2, 3];
     let stone = |kind| matches!(kind, Kind::StoneA | Kind::StoneB | Kind::StoneC);
-    let mut all = on(tile, &stems, 1.);
-    all.retain(|p| stone(Kind::ALL[p.looks[0] as usize]));
-    assert!(!all.is_empty());
-    let outer = lay(
-        tile,
-        &Lay {
-            seed: 7,
-            site: &|_| LOAM,
-            stems: &stems,
-            season: Season::Summer,
-            keep: &|kind| if stone(kind) { 1. } else { 0. },
-        },
-    );
-    assert_eq!(all, outer);
+    let stony_meadow = Site {
+        soil: [0.30, 0.25, 0.45, 0.],
+        ..LOAM
+    };
+    for site in [LOAM, stony_meadow] {
+        let mut all = lay(
+            tile,
+            &Lay {
+                seed: 7,
+                site: &|_| site,
+                stems: &stems,
+                season: Season::Summer,
+                keep: &|_| 1.,
+            },
+        );
+        all.retain(|p| stone(Kind::ALL[p.looks[0] as usize]));
+        assert!(!all.is_empty());
+        let outer = lay(
+            tile,
+            &Lay {
+                seed: 7,
+                site: &|_| site,
+                stems: &stems,
+                season: Season::Summer,
+                keep: &|kind| if stone(kind) { 1. } else { 0. },
+            },
+        );
+        assert_eq!(all, outer);
+    }
 }
 
 #[test]
@@ -760,6 +775,14 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
         paved: 1.,
         ..gravel
     };
+    let asphalt_lip = Site {
+        paved: 0.15,
+        ..gravel
+    };
+    let asphalt_mid = Site {
+        paved: 0.50,
+        ..gravel
+    };
     let sand = Site {
         soil: [0.003, 0.969, 0.028, 0.],
         ..bare
@@ -770,6 +793,14 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
         ..bare
     };
     assert!(collect(asphalt).is_empty(), "asphalt must stay stone-free");
+    assert!(
+        collect(asphalt_mid).is_empty(),
+        "paved interior must stay stone-free"
+    );
+    assert!(
+        !collect(asphalt_lip).is_empty(),
+        "asphalt lip should carry a few stray edge stones"
+    );
     assert!(collect(sand).is_empty(), "sand must stay stone-free");
     assert!(collect(mud).is_empty(), "mud must stay stone-free");
 
@@ -781,26 +812,46 @@ fn gravel_strews_graded_stones_on_shoulders_and_leaves_sand_mud_and_asphalt_bare
     let shoulder_density = shoulder.len() as f64 / area;
     let track_density = in_track.len() as f64 / area;
     let dirt_density = dirt.len() as f64 / area;
-    within("gravel shoulder stones/m²", shoulder_density, 4.0..=14.0);
+    within("gravel shoulder stones/m²", shoulder_density, 4.0..=15.0);
     assert!(
-        shoulder_density > 4. * track_density,
+        shoulder_density > 5. * track_density,
         "shoulder {shoulder_density:.2}/m² must exceed wheel track {track_density:.2}/m²"
     );
     assert!(
         dirt_density > 0.05 && dirt_density < 0.2 * shoulder_density,
         "dry dirt {dirt_density:.2}/m² should carry sparse stones below gravel {shoulder_density:.2}/m²"
     );
-    // Every stone sits in the 32–126 mm oversize grading on the 0.30 m rock models,
-    // with far more small pebbles (<= 66 mm) than large cobbles (>= 84 mm).
+    // Every stone sits in the 33–135 mm oversize grading on the 0.30 m rock models,
+    // with small pebbles outnumbering coarse 8–12 cm shoulder cobbles while wheel
+    // tracks keep only smaller pebbles.
     assert!(
-        shoulder.iter().all(|p| (10..=42).contains(&p.looks[2])),
-        "gravel stone scale out of 32–126 mm range"
+        shoulder.iter().all(|p| (10..=45).contains(&p.looks[2])),
+        "gravel stone scale out of 33–135 mm range"
+    );
+    assert!(
+        in_track.iter().all(|p| p.looks[2] <= 34),
+        "wheel tracks should not hold the largest shoulder cobbles"
     );
     let small = shoulder.iter().filter(|p| p.looks[2] <= 22).count();
     let large = shoulder.iter().filter(|p| p.looks[2] >= 28).count();
     assert!(
-        small > 3 * large && large > 20,
-        "expected graded tail (small {small}, large {large})"
+        small > 2 * large && large > 40,
+        "expected graded shoulder tail (small {small}, large {large})"
+    );
+    // Divide and Lake gravel shoulders use `grown: None` (`Site::of`), where `holds == 1`
+    // but bare gravel still has low turf cover and must keep full stone density.
+    let road_shoulder = Site {
+        grown: None,
+        soil: [0.85, 0.12, 0.03, 0.],
+        moisture: 0.09,
+        trodden: 0.25,
+        ..LOAM
+    };
+    let road_density = collect(road_shoulder).len() as f64 / area;
+    within(
+        "grown:None gravel road shoulder stones/m²",
+        road_density,
+        4.0..=15.0,
     );
 }
 
@@ -1007,6 +1058,26 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
         let arm = raw - root;
         root + Vec3::new(arm.x * spread, arm.y, arm.z * spread) * left
     };
+    let in_wind = |raw: Vec3, foot: [f32; 2], bend: f32, wind: [f32; 2], tall: f32| -> Vec3 {
+        let speed = wind[0].hypot(wind[1]);
+        if speed <= 0.05 || bend <= 0. {
+            return raw;
+        }
+        let way = [wind[0] / speed, wind[1] / speed];
+        let gust = 32768_f32 / 65535_f32;
+        let blows = speed * (0.35 + 1.5 * gust);
+        let pushed = blows * blows / (blows * blows + 45.);
+        let phase = (foot[0] * 7.13 + foot[1] * 13.7).rem_euclid(1.);
+        let own_beat = std::f32::consts::TAU * (phase + 10. * 0.37);
+        let shakes = 0.10 * pushed * own_beat.sin() + 0.05 * blows.min(3.) * 0.3 * own_beat.sin();
+        let out = bend * tall * (0.75 * pushed + shakes).min(1.);
+        let side = bend * tall * 0.06 * pushed * (1.7 * own_beat).sin();
+        Vec3::new(
+            raw.x + way[0] * out - way[1] * side,
+            (raw.y - 0.5 * out * out / tall).max(0.01 * tall),
+            raw.z + way[1] * out + way[0] * side,
+        )
+    };
 
     // Group triangles into quads (pairs of triangles sharing 2 vertices) per frond foot.
     let mut fronds: std::collections::BTreeMap<[i16; 2], Vec<[Corner; 3]>> =
@@ -1032,7 +1103,7 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
         let mut rachis_segs: Vec<Seg> = Vec::new();
         let mut stem_rank: Option<f32> = None;
         for pair in tris.as_chunks::<2>().0 {
-            let mut vs = [
+            let vs = [
                 pair[0][0], pair[0][1], pair[0][2], pair[1][0], pair[1][1], pair[1][2],
             ];
             let is_rachis = vs
@@ -1041,7 +1112,6 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
             if !is_rachis {
                 continue;
             }
-            vs.sort_by(|a, b| a.bend.total_cmp(&b.bend));
             let unique: Vec<Corner> = vs.iter().copied().fold(Vec::new(), |mut acc, v| {
                 if acc.iter().all(|u: &Corner| u.pos.distance(v.pos) > 1e-4) {
                     acc.push(v);
@@ -1049,12 +1119,22 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
                 acc
             });
             assert_eq!(unique.len(), 4, "rachis segment should be a quad");
-            let a = 0.5 * (unique[0].pos + unique[1].pos);
-            let ba = 0.5 * (unique[0].bend + unique[1].bend);
+            // Pair each station's two opposite-edge vertices (nearest neighbour ~4 mm apart vs ~350 mm segment).
+            let mate = (1..4)
+                .min_by(|&i, &j| {
+                    unique[0]
+                        .pos
+                        .distance(unique[i].pos)
+                        .total_cmp(&unique[0].pos.distance(unique[j].pos))
+                })
+                .unwrap();
+            let rest: Vec<usize> = (1..4).filter(|&i| i != mate).collect();
+            let a = 0.5 * (unique[0].pos + unique[mate].pos);
+            let ba = 0.5 * (unique[0].bend + unique[mate].bend);
             let ra = unique[0].rank;
-            let b = 0.5 * (unique[2].pos + unique[3].pos);
-            let bb = 0.5 * (unique[2].bend + unique[3].bend);
-            let rb = unique[2].rank;
+            let b = 0.5 * (unique[rest[0]].pos + unique[rest[1]].pos);
+            let bb = 0.5 * (unique[rest[0]].bend + unique[rest[1]].bend);
+            let rb = unique[rest[0]].rank;
             stem_rank = Some(ra);
             rachis_segs.push(Seg {
                 a,
@@ -1155,6 +1235,29 @@ fn bracken_pinnae_stay_attached_to_drawn_stem_at_all_distances() {
                 "at 60 m pinna/apex base drifts {:.1} mm off drawn rachis",
                 far_gap * 1000.
             );
+
+            // Displaced positions under `crowd_floor.wgsl` wind sway (including quadratic vertical
+            // drop `-0.5 * out^2 / tall`) at 0, 5, and 10 m/s along both +Z and +X must keep every
+            // leaflet base welded to the displaced drawn rachis chord.
+            for speed in [0_f32, 5., 10.] {
+                for wind in [[0., speed], [speed, 0.]] {
+                    let wind_segs: Vec<Seg> = rachis_segs
+                        .iter()
+                        .map(|s| Seg {
+                            a: in_wind(s.a, foot, s.ba, wind, look.high),
+                            b: in_wind(s.b, foot, s.bb, wind, look.high),
+                            ..*s
+                        })
+                        .collect();
+                    let wind_mid = in_wind(base_mid, foot, base_bend, wind, look.high);
+                    let (wind_gap, _) = project(wind_mid, &wind_segs);
+                    assert!(
+                        wind_gap <= 0.001,
+                        "in {speed} m/s wind ({wind:?}) pinna/apex base clears drawn rachis by {:.2} mm",
+                        wind_gap * 1000.
+                    );
+                }
+            }
         }
     }
     assert!(

@@ -233,8 +233,8 @@ fn floor_put(p:Picked) {
     let depth=max((frame.view_proj*vec4f(foot,1.)).w,0.1);
     let pixel=floor_view.base.w*depth*min(1.,depth/max(far,0.1));
     let stone_px=2.*kind.size.x*grown/max(pixel,1e-6);
-    let stone_lo=select(0.55,1.4,loose_stone);
-    let stone_hi=select(1.,3.2,loose_stone);
+    let stone_lo=select(0.55,1.15,loose_stone);
+    let stone_hi=select(1.,2.4,loose_stone);
     if stone && stone_px<stone_lo { return; }
     // Cull distant stones outside the camera frustum before imprint/slope texture fetches.
     if stone && flat>=24. {
@@ -279,7 +279,8 @@ fn floor_put(p:Picked) {
             }
         }
         let sink_dice=fract(f32((b>>8u)&255u)*0.371+dice*0.618);
-        let base_sink=mix(0.15,0.60,sink_dice);
+        let big_stone=smoothstep(0.24,0.42,grown);
+        let base_sink=mix(0.15,mix(0.58,0.42,big_stone),sink_dice);
         let extra_sink=clamp(max(0.,-pr.x)*4.+0.30*max(pr.y,tr)+0.45*swept,0.,0.85);
         stone_sink=clamp(base_sink+extra_sink,0.15,1.);
         if loose_stone && stone_sink>=1. { return; }
@@ -759,17 +760,18 @@ fn floor_material(s:FloorOut)->Material {
         colour*=mix(0.78,1.25,piece)*mix(0.85,1.25,s.open);
     }
     if kind.size.z>2.5 {
-        // Match the rock of the bed with scanned surface detail and natural dark-to-pale spread.
+        // Match the rock of the bed with scanned surface detail and clear dark-to-pale spread.
         let lum=dot(colour,vec3f(0.2126,0.7152,0.0722));
         let grain=clamp(lum*(1./0.095),0.50,1.85);
         let chroma=colour/max(lum,1e-4);
-        let spread=smoothstep(0.06,0.94,tint);
+        let spread=smoothstep(0.04,0.96,tint);
+        let dark_mid=mix(vec3f(0.20,0.23,0.28),vec3f(0.95,0.93,0.89),smoothstep(0.,0.38,spread));
         let rock_tint=select(
-            mix(vec3f(0.38,0.42,0.50),vec3f(1.02,1.,0.96),spread*(1./0.52)),
-            mix(vec3f(1.02,1.,0.96),vec3f(1.85,1.72,1.48),(spread-0.52)*(1./0.48)),
-            spread>0.52
+            dark_mid,
+            mix(vec3f(0.95,0.93,0.89),vec3f(2.65,2.50,2.24),smoothstep(0.58,1.,spread)),
+            spread>0.58
         );
-        colour=MINERAL_STONE*rock_tint*grain*mix(vec3f(1.),chroma,0.22);
+        colour=clamp(MINERAL_STONE*rock_tint*grain*mix(vec3f(1.),chroma,0.22),vec3f(0.015),vec3f(0.68));
         colour*=mix(vec3f(1.),kind.lush.rgb,damp);
     } else {
         colour*=mix(kind.dyes[0].rgb,kind.dyes[1].rgb,saturate(tint+0.35*(piece-0.5)));
@@ -806,6 +808,8 @@ fn floor_material(s:FloorOut)->Material {
     let open=mix(s.open,1.,lying);
     m.open=mix(mix(0.45,1.,sky)*mix(0.35,1.,open),1.,cap);
     m.wet=rain_on(n.y);
+    // Solid litter is weathered wood. A film of rain fills its pores.
+    if kind.size.z==2. { m.porous=(1.-m.wet)*(1.-cap); }
     let through=kind.look.y;
     if through>0. {
         m.kind=SURFACE_CROWN;

@@ -338,6 +338,46 @@ fn a_guest_stays_on_its_thread_and_a_panic_is_no_end() {
     );
 }
 
+#[test]
+fn a_guest_runs_after_the_owner_of_a_captured_resource() {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc::channel,
+        },
+        time::Duration,
+    };
+
+    let crew = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("graph workers");
+    crew.install(|| {
+        let mut graph = Graph::new(Time(0));
+        graph.alone_us = 0.;
+        let resource = Arc::new(AtomicBool::new(false));
+        let owner = resource.clone();
+        let (guest_called, wait_for_guest) = channel();
+        graph.add("owner", Step::new(0), |_| {
+            move |_: &Io, _: Span| {
+                // If the graph runs the guest beside this owner, it will
+                // read the resource before the owner publishes the update.
+                let _ = wait_for_guest.recv_timeout(Duration::from_millis(250));
+                owner.store(true, Ordering::Release);
+                Next::Again
+            }
+        });
+        let (guest, ()) = graph.guest("guest", Step::new(0), |w| w.rank(1));
+        let mut observed = false;
+        graph.advance_with(guest, &mut |_, _| {
+            observed = resource.load(Ordering::Acquire);
+            guest_called.send(()).expect("the owner listens");
+        });
+        assert!(observed, "the guest ran before the owner published");
+    });
+}
+
 struct Counter(Write<f64>, f64);
 impl System for Counter {
     fn step(&mut self, io: &Io, _: Span) -> Next {

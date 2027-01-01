@@ -63,11 +63,13 @@ pub struct Kept {
     beat: Option<u32>,
     /// So many frames until each place has seen enough rays.
     wants: u32,
+    measured: bool,
 }
 
 impl Shelter {
     /// For a card that follows rays.
-    pub fn new(gpu: &Gpu, scene: &BindGroupLayout) -> Self {
+    pub fn new(gpu: &Gpu, at: &crate::Layouts) -> Self {
+        let scene = &at.scene;
         let device = &gpu.device;
         let covered = |binding, sample_type| BindGroupLayoutEntry {
             binding,
@@ -113,6 +115,7 @@ impl Shelter {
             &[
                 &Style::natural().prelude(true),
                 include_str!("../shaders/centre.wgsl"),
+                include_str!("../shaders/samples.wgsl"),
                 include_str!("../shaders/shelter.wgsl"),
             ],
         );
@@ -153,6 +156,7 @@ impl Shelter {
             }),
             resolve: Pipeline {
                 label: "Sample resolve with shelter",
+                layouts: &[Some(&at.frame), Some(&layout), Some(&at.behind)],
                 fragment: Some("shelter_resolve_fs"),
                 format: HDR,
                 depth: Some(CompareFunction::Always),
@@ -213,6 +217,7 @@ impl Shelter {
             groups,
             beat: None,
             wants: KEEP as u32,
+            measured: false,
         }
     }
     /// Hand it what moved, the ground as rays meet it, and where the last picture was.
@@ -306,9 +311,8 @@ impl Shelter {
         }
     }
     /// Make one of the four samples of each pixel, with the light of the sky that gets there.
-    pub fn resolve(&self, p: &mut RenderPass<'_>, kept: &Kept, plain: &BindGroup) {
+    pub fn resolve(&self, p: &mut RenderPass<'_>, kept: &Kept) {
         p.set_pipeline(&self.resolve);
-        p.set_bind_group(0, plain, &[]);
         p.set_bind_group(1, &kept.groups[kept.now()][1 + SOFT.len()], &[]);
         p.draw(0..3, 0..1);
     }
@@ -317,7 +321,12 @@ impl Kept {
     /// Whether the next frame looks for more. While the game is `paused` the picture stands
     /// still, but first it may see enough rays where that `rests` which showed a frame ago
     /// something else.
-    pub fn finds(&mut self, paused: bool, rests: bool) -> bool {
+    pub fn finds(&mut self, paused: bool, rests: bool, measured: bool) -> bool {
+        if self.measured != measured {
+            self.measured = measured;
+            self.beat = None;
+            self.wants = KEEP as u32;
+        }
         if paused && !rests {
             self.wants = KEEP as u32;
         }

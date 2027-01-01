@@ -10,7 +10,10 @@ use oxel_plants::{
     woods,
 };
 pub use oxel_vehicle_render::coats::{Coated, Parts};
-use oxel_vehicle_render::coats::{Cut, Cuts, recut};
+use oxel_vehicle_render::{
+    Shape,
+    coats::{Cut, Cuts, recut},
+};
 use rayon::prelude::*;
 use std::{
     collections::HashMap,
@@ -79,6 +82,30 @@ fn person_cuts() -> Cuts {
         })
         .collect()
 }
+/// Moments of all the mud and water on the clothes, in the axes of
+/// whoever carries the load. The pose's origin is also the carrier's.
+pub(super) fn person_load(
+    coats: &[Option<Arc<Coated>>],
+    pose: &oxel_walker::skeleton::Pose,
+    inverse: DQuat,
+) -> oxel_coat::Load {
+    let mut total = oxel_coat::Load::default();
+    for (i, coat) in coats.iter().enumerate() {
+        let (Some(coat), Some(&joint)) = (coat, oxel_walker::draw::SEGMENTS.get(i)) else {
+            continue;
+        };
+        let (load, _) = coat.weigh();
+        if load.kg <= 0. {
+            continue;
+        }
+        let placed = pose.joints[joint as usize];
+        let at = inverse * DVec3::from_array(placed.at);
+        let turn = inverse * DQuat::from_array(placed.turn);
+        total.add(&load.in_frame(at.to_array(), turn.to_array()));
+    }
+    total
+}
+
 /// Bark coat cut for one stiff link of a fallen or moved tree trunk.
 fn trunk_cut(drawn: &Drawn, link: &Held) -> Option<Arc<Cut>> {
     let long = link.span[1] - link.span[0];
@@ -219,17 +246,21 @@ type Regions = Vec<Option<(std::ops::Range<usize>, [usize; 3])>>;
 /// A spring can use hundreds of rigid pieces without a single coat.
 /// Number only the cuts, retaining their original indices for drawing.
 /// When the shape budget overflows keep the largest cuts first.
-fn regions<'a>(pickup: bool, parts: impl ExactSizeIterator<Item = Option<&'a Cut>>) -> Regions {
+fn regions<'a>(
+    pickup: bool,
+    bytes: std::ops::Range<usize>,
+    parts: impl ExactSizeIterator<Item = Option<&'a Cut>>,
+) -> Regions {
     let mut layout = vec![None; parts.len()];
     let mut visible: Vec<_> = parts
         .enumerate()
         .filter_map(|(i, cut)| Some((i, cut?.surface.spots.len())))
         .collect();
-    if !pickup && visible.len() > 256 {
+    if !pickup && visible.len() > bytes.len() {
         visible.sort_by_key(|&(i, n)| (std::cmp::Reverse(n), i));
-        visible.truncate(256);
+        visible.truncate(bytes.len());
     }
-    let width = 256 / visible.len().max(1);
+    let width = bytes.len() / visible.len().max(1);
     for (order, (i, _)) in visible.into_iter().enumerate() {
         let (start, dims) = if pickup {
             if i == 0 {
@@ -243,25 +274,40 @@ fn regions<'a>(pickup: bool, parts: impl ExactSizeIterator<Item = Option<&'a Cut
             } else {
                 [1, 1, width]
             };
-            (order * width, dims)
+            (bytes.start + order * width, dims)
         };
         let end = start + dims.iter().product::<usize>();
-        layout[i] = (end <= 256).then_some((start..end, dims));
+        layout[i] = (end <= bytes.end).then_some((start..end, dims));
     }
     layout
 }
 
+// The finish packet has a fixed size. Reserve a quarter for the person
+// on a motorcycle, so a late sample paints the same parts after a dismount.
+fn body_bytes(card: &Card) -> std::ops::Range<usize> {
+    0..if card == &super::wheels::MOTORCYCLE {
+        oxel_server::Finish::MOTORCYCLE
+    } else {
+        256
+    }
+}
+
 pub(crate) fn finish(own: &Shown) -> oxel_server::Finish {
     let mut f = oxel_server::Finish::default();
-    let parts = own.coats.as_deref().unwrap_or_default();
-    let layout = regions(
-        own.card.is_pickup(),
-        parts.iter().map(|p| p.as_ref().map(|c| c.cut.as_ref())),
-    );
-    for (part, region) in parts.iter().zip(layout) {
-        if let (Some(c), Some((range, bins))) = (part, region) {
-            c.snapshot
-                .stains(&c.cut.surface, bins, &mut f.0.as_flattened_mut()[range]);
+    let body = body_bytes(own.card);
+    let rider = body.end..256;
+    for (parts, bytes) in [(&own.coats, body), (&own.rider_coats, rider)] {
+        let Some(parts) = parts else { continue };
+        let layout = regions(
+            own.card.is_pickup(),
+            bytes,
+            parts.iter().map(|p| p.as_ref().map(|c| c.cut.as_ref())),
+        );
+        for (part, region) in parts.iter().zip(layout) {
+            if let (Some(c), Some((range, bins))) = (part, region) {
+                c.snapshot
+                    .stains(&c.cut.surface, bins, &mut f.0.as_flattened_mut()[range]);
+            }
         }
     }
     f
@@ -310,8 +356,28 @@ impl Dress {
     }
 
     /// The seconds to catch up with now, if any.
-    fn trades(&mut self, craft: &Shown, dt: f64, moved: bool) -> Option<f64> {
-        let now = (0..self.worn.len()).map(|part| craft.place(part));
+    fn trades(
+        &mut self,
+        craft: &Shown,
+        seat: Option<&oxel_walker::skeleton::Pose>,
+        dt: f64,
+        moved: bool,
+    ) -> Option<f64> {
+        // Solve a walking pose only once for all its segments.
+        let walking = if seat.is_none() {
+            craft.person.as_ref().map(|who| who.pose())
+        } else {
+            None
+        };
+        let pose = seat.or(walking.as_ref());
+        let now = (0..self.worn.len()).map(|part| {
+            if let Some(pose) = pose {
+                let joint = pose.joints[oxel_walker::draw::SEGMENTS[part] as usize];
+                (pose.place.translated(joint.at), joint.turn)
+            } else {
+                craft.place(part)
+            }
+        });
         let now: Vec<_> = now.collect();
         let goes = |(a, b): (&Stand, &Stand)| {
             let way = DVec3::from(a.0.relative_to(b.0)).length();
@@ -319,7 +385,13 @@ impl Dress {
             way.max(turn) > STANDS * dt
         };
         let first = moved || self.was.len() != now.len();
-        let stands = !first && !now.iter().zip(&self.was).any(goes);
+        let spins = pose.is_none()
+            && craft.contacts.iter().any(|wheel| {
+                self.worn[wheel.part]
+                    .as_ref()
+                    .is_some_and(|w| (wheel.spin - w.spin).abs() > STANDS * (self.waits + dt))
+            });
+        let stands = !first && !spins && !now.iter().zip(&self.was).any(goes);
         self.was = now;
         self.waits += dt;
         let [seldom, often] = TRADES;
@@ -330,6 +402,12 @@ impl Dress {
     }
 }
 
+struct Visitor {
+    finish: oxel_server::Finish,
+    body: Parts,
+    rider: Option<Parts>,
+}
+
 /// All coats of a world.
 #[derive(Default)]
 pub struct Wardrobe {
@@ -337,7 +415,7 @@ pub struct Wardrobe {
     pub blocking_cuts: usize,
     dresses: Vec<Dress>,
     parked: HashMap<usize, Dress>,
-    visitors: HashMap<u64, (oxel_server::Finish, Parts)>,
+    visitors: HashMap<u64, Visitor>,
     /// The world owns the surfaces so that switching coats off frees them too.
     ready: HashMap<usize, Cuts>,
     asked: HashMap<usize, JoinHandle<Cuts>>,
@@ -367,7 +445,8 @@ impl Wardrobe {
     /// Joined games have just one locally simulated guest. Keep its real
     /// coat across dismounts, but start a new trajectory on re-entry.
     pub(crate) fn switch_guest(&mut self, from: usize, to: usize) {
-        if let Some(mut dress) = self.dresses.pop() {
+        if let Some(i) = self.dresses.iter().position(|d| !d.card.is_person()) {
+            let mut dress = self.dresses.swap_remove(i);
             for layer in dress.worn.iter_mut().flatten() {
                 layer.moved();
             }
@@ -381,70 +460,117 @@ impl Wardrobe {
     /// Visual layers only. Reuse the cuts but never the local driver's live
     /// dress. A visitor cannot add mass to this world a second time.
     pub(crate) fn visit(&mut self, craft: &mut Shown, finish: oxel_server::Finish, wait: bool) {
+        craft.rider_coats = None;
         if finish == Default::default() {
             self.visitors.remove(&craft.placed);
             craft.coats = None;
             return;
         }
-        if let Some((old, parts)) = self.visitors.get(&craft.placed)
-            && old == &finish
+        let body = if craft.card.is_person() && finish.rider_only() {
+            oxel_server::Finish::MOTORCYCLE..256
+        } else {
+            body_bytes(craft.card)
+        };
+        let riding = body.end < 256 && !craft.seated.is_empty();
+        if let Some(old) = self.visitors.get(&craft.placed)
+            && old.finish == finish
+            && old.rider.is_some() == riding
         {
-            craft.coats = Some(parts.clone());
+            craft.coats = Some(old.body.clone());
+            craft.rider_coats = old.rider.clone();
             return;
         }
-        let Some(n) = FLEET.iter().position(|c| c == craft.card) else {
+        let cuts_for = |card: &Card| FLEET.iter().position(|c| c == card);
+        let Some(cuts) =
+            cuts_for(craft.card).and_then(|n| self.cuts(craft.fitted.as_ref(), n, wait))
+        else {
             return;
         };
-        let Some(cuts) = self.cuts(craft, n, wait) else {
-            return;
+        let outfit = if riding {
+            let Some(parts) = cuts_for(&super::person::CARD).and_then(|n| self.cuts(None, n, wait))
+            else {
+                return;
+            };
+            Some(parts)
+        } else {
+            None
         };
         let previous = self.visitors.get(&craft.placed);
-        let count = if craft.card.is_person() {
-            cuts.len()
-        } else {
-            craft.parts.len().max(craft.hubs.len() + 1)
-        };
-        let cut_at = |i: usize| {
-            let shape = if craft.card.is_person() {
-                i
+        let paint = |cuts: &Cuts,
+                     person: bool,
+                     bytes: std::ops::Range<usize>,
+                     old: Option<&Parts>|
+         -> Parts {
+            let count = if person {
+                cuts.len()
             } else {
-                craft.parts.get(i).map_or(usize::from(i > 0), |p| p.shape)
+                craft.parts.len().max(craft.hubs.len() + 1)
             };
-            cuts.get(shape)?.as_ref()
+            let cut_at = |i: usize| {
+                let shape = if person {
+                    i
+                } else {
+                    craft.parts.get(i).map_or(usize::from(i > 0), |p| p.shape)
+                };
+                cuts.get(shape)?.as_ref()
+            };
+            let layout = regions(
+                craft.card.is_pickup(),
+                bytes,
+                (0..count).map(|i| cut_at(i).map(Arc::as_ref)),
+            );
+            layout
+                .into_iter()
+                .enumerate()
+                .map(|(i, region)| {
+                    let (range, bins) = region?;
+                    let bytes = &finish.0.as_flattened()[range.clone()];
+                    if bytes.iter().all(|&b| b == 0) {
+                        return None;
+                    }
+                    let cut = cut_at(i)?;
+                    let before = old
+                        .and_then(|parts| parts.get(i)?.as_ref())
+                        .filter(|p| Arc::ptr_eq(&p.cut, cut));
+                    if let Some(part) = before
+                        && let Some(guest) = previous
+                        && &guest.finish.0.as_flattened()[range] == bytes
+                    {
+                        return Some(part.clone());
+                    }
+                    let mut shown = Coated::new(cut.clone());
+                    if let Some(part) = before {
+                        shown.layer = part.layer.clone();
+                    }
+                    shown.snapshot = Snapshot::from_stains(&cut.surface, bins, bytes);
+                    Some(Arc::new(shown))
+                })
+                .collect()
         };
-        let layout = regions(
-            craft.card.is_pickup(),
-            (0..count).map(|i| cut_at(i).map(Arc::as_ref)),
+        let rider = outfit.as_ref().map(|c| {
+            paint(
+                c,
+                true,
+                body.end..256,
+                previous.and_then(|g| g.rider.as_ref()),
+            )
+        });
+        let body = paint(
+            &cuts,
+            craft.card.is_person(),
+            body,
+            previous.map(|g| &g.body),
         );
-        let parts: Parts = layout
-            .into_iter()
-            .enumerate()
-            .map(|(i, region)| {
-                let (range, bins) = region?;
-                let bytes = &finish.0.as_flattened()[range.clone()];
-                if bytes.iter().all(|&b| b == 0) {
-                    return None;
-                }
-                let cut = cut_at(i)?;
-                let before = previous
-                    .and_then(|(_, parts)| parts.get(i)?.as_ref())
-                    .filter(|p| Arc::ptr_eq(&p.cut, cut));
-                if let Some(part) = before
-                    && let Some((old, _)) = previous
-                    && &old.0.as_flattened()[range] == bytes
-                {
-                    return Some(part.clone());
-                }
-                let mut shown = Coated::new(cut.clone());
-                if let Some(part) = before {
-                    shown.layer = part.layer.clone();
-                }
-                shown.snapshot = Snapshot::from_stains(&cut.surface, bins, bytes);
-                Some(Arc::new(shown))
-            })
-            .collect();
-        self.visitors.insert(craft.placed, (finish, parts.clone()));
-        craft.coats = Some(parts);
+        craft.coats = Some(body.clone());
+        craft.rider_coats = rider.clone();
+        self.visitors.insert(
+            craft.placed,
+            Visitor {
+                finish,
+                body,
+                rider,
+            },
+        );
     }
 
     /// Let `dt` seconds of the world act on what sticks to these crafts, which are there
@@ -468,6 +594,7 @@ impl Wardrobe {
             self.trees.clear();
             for craft in crafts {
                 craft.coats = None;
+                craft.rider_coats = None;
                 craft.runoff = None;
                 if craft.card.is_pickup()
                     && let Some(dt) = dt
@@ -477,103 +604,141 @@ impl Wardrobe {
             }
             return;
         }
-        self.dresses
-            .retain(|d| crafts.iter().any(|c| c.card == d.card));
+        let mounted = |c: &Shown| c.card == &super::wheels::MOTORCYCLE && !c.seated.is_empty();
+        self.dresses.retain(|d| {
+            crafts
+                .iter()
+                .any(|c| c.card == d.card || (d.card.is_person() && mounted(c)))
+        });
         let whole = world.has_pickup() && world.carriage().is_none();
         for craft in crafts.iter_mut() {
             craft.runoff = None;
-            let Some(n) = FLEET.iter().position(|card| card == craft.card) else {
-                continue;
-            };
-            let pickup = craft.card.is_pickup();
-            let person = craft.card.is_person() && craft.person.is_some();
-            if (pickup && !whole) || (!pickup && !person && craft.parts.is_empty()) {
-                continue;
-            }
-            let panels = if pickup && dt.is_some() {
-                world.take_pickup_runoff()
-            } else {
-                Discharge::default()
-            };
-            let Some(cuts) = self.cuts(craft, n, wait) else {
-                craft.runoff = dt.and_then(|dt| runoff(panels, dt));
-                continue;
-            };
-            let i = self.fits(craft, &cuts);
-            let dress = &mut self.dresses[i];
-            let moved = std::mem::replace(&mut dress.placed, craft.placed) != craft.placed;
-            // Craft away in high-altitude flight keep their coats attached so reentry thermal
-            // marks and engine soot accumulate, while skipping ground/local-atmosphere wear.
-            if moved {
-                dress.runoff = Discharge::default();
-                dress.waits = 0.;
-                dress.pub_waits = f64::INFINITY;
-                for worn in dress.worn.iter_mut().flatten() {
-                    worn.moved();
+            craft.rider_coats = None;
+            let rider = craft.seated.first().filter(|_| mounted(craft));
+            // Visit frame and rider in that order. Both use the same bed,
+            // exchange and weather. The person keeps their own dress.
+            for seat in std::iter::once(None).chain(rider.map(Some)) {
+                let card = if seat.is_some() {
+                    &super::person::CARD
+                } else {
+                    craft.card
+                };
+                let Some(n) = FLEET.iter().position(|candidate| candidate == card) else {
+                    continue;
+                };
+                let pickup = card.is_pickup();
+                let person = card.is_person() && (craft.person.is_some() || seat.is_some());
+                if (pickup && !whole) || (!pickup && !person && craft.parts.is_empty()) {
+                    continue;
+                }
+                let panels = if pickup && dt.is_some() {
+                    world.take_pickup_runoff()
+                } else {
+                    Discharge::default()
+                };
+                // Who rides wears clothes of their own, whatever the machine is fitted with.
+                let fitted = craft.fitted.as_ref().filter(|_| seat.is_none());
+                let Some(cuts) = self.cuts(fitted, n, wait) else {
+                    if seat.is_none() {
+                        craft.runoff = dt.and_then(|dt| runoff(panels, dt));
+                    }
+                    continue;
+                };
+                let i = self.fits(craft, card, &cuts);
+                let dress = &mut self.dresses[i];
+                // Changing seats breaks the previous path through space, so
+                // getting on or off does not paint a sweep across the ground.
+                let placed = if seat.is_some() {
+                    !craft.placed
+                } else {
+                    craft.placed
+                };
+                let moved = std::mem::replace(&mut dress.placed, placed) != placed;
+                // Craft away in high-altitude flight keep their coats attached so reentry thermal
+                // marks and engine soot accumulate, while skipping ground/local-atmosphere wear.
+                if moved {
+                    dress.runoff = Discharge::default();
+                    dress.waits = 0.;
+                    dress.pub_waits = f64::INFINITY;
+                    for worn in dress.worn.iter_mut().flatten() {
+                        worn.moved();
+                    }
+                }
+                if let Some(dt) = dt {
+                    dress.pub_waits += dt;
+                }
+                dress.runoff.join(panels);
+                let due = dt.and_then(|dt| dress.trades(craft, seat, dt, moved));
+                if pickup
+                    && dt.is_some()
+                    && !moved
+                    && let Some(Some(body)) = dress.worn.first_mut()
+                    && (due.is_some() || body.coat.is_empty())
+                {
+                    world.wet_pickup(&mut body.coat);
+                }
+                if !craft.away()
+                    && let Some(dt) = due
+                {
+                    if seat.is_none() {
+                        for wheel in &craft.contacts {
+                            if let Some(worn) = &mut dress.worn[wheel.part] {
+                                worn.spin = wheel.spin;
+                            }
+                        }
+                    }
+                    let mut batch: Vec<(&mut Worn, Location, [f64; 4])> =
+                        Vec::with_capacity(dress.worn.len());
+                    for (part, worn) in dress.worn.iter_mut().enumerate() {
+                        let Some(worn) = worn else { continue };
+                        if pickup && part == 0 {
+                            let rolls = world
+                                .pickup()
+                                .is_some_and(|p| p.wheels.iter().any(|w| w.grounded));
+                            worn.coat.rolling(rolls);
+                            // The block sits under the bonnet, ahead of the cab.
+                            // Transfer a small part of its rejected heat to the skin.
+                            let heater =
+                                craft
+                                    .engine
+                                    .filter(|e| !e.stalled && e.turns > 0.)
+                                    .map(|e| {
+                                        let load = (e.turns / e.limit.max(1.)).clamp(0., 1.) as f32;
+                                        oxel_coat::Heater {
+                                            at: [0., 0.32, 1.4],
+                                            radius: 1.08,
+                                            flux: 180. + 600. * load,
+                                        }
+                                    });
+                            worn.coat.heat(heater);
+                        }
+                        let (at, turn) = dress.was[part];
+                        if pickup && part != 0 {
+                            worn.coat.shelter(Some(oxel_coat::Shelter {
+                                boxes: oxel_vehicle::rigid::HULL_BOXES,
+                                offset: at.relative_to(craft.at),
+                                turn: craft.turn,
+                            }));
+                        }
+                        let base = *worn.coat.base();
+                        worn.coat.tune(&base, &settings.habits);
+                        batch.push((worn, at, turn));
+                    }
+                    let mut drops = std::mem::take(&mut dress.runoff);
+                    drops.join(world.wear_many(&mut batch, dt));
+                    craft.runoff = craft.runoff.or_else(|| runoff(drops, dt));
+                }
+                if (moved || dt.is_none() || (due.is_some() && dress.pub_waits >= 1. / 15.))
+                    && (dress.publish(moved) || moved || dt.is_none())
+                {
+                    dress.pub_waits = 0.;
+                }
+                if seat.is_some() {
+                    craft.rider_coats = Some(dress.coats.clone());
+                } else {
+                    craft.coats = Some(dress.coats.clone());
                 }
             }
-            if let Some(dt) = dt {
-                dress.pub_waits += dt;
-            }
-            dress.runoff.join(panels);
-            let due = dt.and_then(|dt| dress.trades(craft, dt, moved));
-            if pickup
-                && dt.is_some()
-                && !moved
-                && let Some(Some(body)) = dress.worn.first_mut()
-                && (due.is_some() || body.coat.is_empty())
-            {
-                world.wet_pickup(&mut body.coat);
-            }
-            if !craft.away()
-                && let Some(dt) = due
-            {
-                let mut batch: Vec<(&mut Worn, Location, [f64; 4])> =
-                    Vec::with_capacity(dress.worn.len());
-                for (part, worn) in dress.worn.iter_mut().enumerate() {
-                    let Some(worn) = worn else { continue };
-                    if pickup && part == 0 {
-                        let rolls = world
-                            .pickup()
-                            .is_some_and(|p| p.wheels.iter().any(|w| w.grounded));
-                        worn.coat.rolling(rolls);
-                        // The block sits under the bonnet, ahead of the cab.
-                        // Transfer a small part of its rejected heat to the skin.
-                        let heater = craft
-                            .engine
-                            .filter(|e| !e.stalled && e.turns > 0.)
-                            .map(|e| {
-                                let load = (e.turns / e.limit.max(1.)).clamp(0., 1.) as f32;
-                                oxel_coat::Heater {
-                                    at: [0., 0.32, 1.4],
-                                    radius: 1.08,
-                                    flux: 180. + 600. * load,
-                                }
-                            });
-                        worn.coat.heat(heater);
-                    }
-                    let (at, turn) = dress.was[part];
-                    if pickup && part != 0 {
-                        worn.coat.shelter(Some(oxel_coat::Shelter {
-                            boxes: oxel_vehicle::rigid::HULL_BOXES,
-                            offset: at.relative_to(craft.at),
-                            turn: craft.turn,
-                        }));
-                    }
-                    let base = *worn.coat.base();
-                    worn.coat.tune(&base, &settings.habits);
-                    batch.push((worn, at, turn));
-                }
-                let mut drops = std::mem::take(&mut dress.runoff);
-                drops.join(world.wear_many(&mut batch, dt));
-                craft.runoff = runoff(drops, dt);
-            }
-            if (moved || dt.is_none() || (due.is_some() && dress.pub_waits >= 1. / 15.))
-                && (dress.publish(moved) || moved || dt.is_none())
-            {
-                dress.pub_waits = 0.;
-            }
-            craft.coats = Some(dress.coats.clone());
         }
         if let Some(dt) = dt {
             self.transfer_held(crafts, dt);
@@ -682,7 +847,12 @@ impl Wardrobe {
     }
     /// The cuts for what a craft has on. Laying a texture over a shape takes longer than a
     /// tick. Never display the old cut over a shape that has already changed.
-    fn cuts(&mut self, craft: &Shown, n: usize, wait: bool) -> Option<Cuts> {
+    fn cuts(
+        &mut self,
+        fitted: Option<&(u64, Arc<Vec<Shape>>)>,
+        n: usize,
+        wait: bool,
+    ) -> Option<Cuts> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.ready.entry(n) {
             #[cfg(test)]
             if wait {
@@ -703,7 +873,7 @@ impl Wardrobe {
             ));
         }
         let original = &self.ready[&n];
-        let Some((stamp, own)) = &craft.fitted else {
+        let Some((stamp, own)) = fitted else {
             return Some(original.clone());
         };
         let fitted = self.fitted.entry(n).or_insert_with(|| Fitted {
@@ -725,8 +895,8 @@ impl Wardrobe {
     }
     /// The place of a dress with a coat for each part that the craft shows now. Parts whose
     /// shape stays keep theirs.
-    fn fits(&mut self, craft: &Shown, cuts: &Cuts) -> usize {
-        let person = craft.card.is_person() && craft.person.is_some();
+    fn fits(&mut self, craft: &Shown, card: &'static Card, cuts: &Cuts) -> usize {
+        let person = card.is_person();
         let cut = |part: usize| {
             if person {
                 return cuts.get(part)?.as_ref();
@@ -741,7 +911,7 @@ impl Wardrobe {
         } else {
             craft.parts.len().max(1 + craft.hubs.len())
         };
-        let known = self.dresses.iter().position(|d| d.card == craft.card);
+        let known = self.dresses.iter().position(|d| d.card == card);
         let fits = |d: &Dress| {
             let same = |(i, c): (usize, &Option<Arc<Coated>>)| match (c, cut(i)) {
                 (Some(coat), Some(cut)) => Arc::ptr_eq(&coat.cut, cut),
@@ -801,7 +971,7 @@ impl Wardrobe {
             pub_waits: f64::INFINITY,
             runoff: Discharge::default(),
             was: vec![],
-            card: craft.card,
+            card,
             placed: known.map_or(craft.placed, |i| self.dresses[i].placed),
             coats: coats.into(),
             worn,
@@ -1111,8 +1281,8 @@ mod tests {
         craft.parts = vec![part(0), part(1), part(1)];
         let mut wardrobe = Wardrobe::default();
         let mut coats = |craft: &Shown| {
-            let cuts = wardrobe.cuts(craft, n, true).unwrap();
-            let i = wardrobe.fits(craft, &cuts);
+            let cuts = wardrobe.cuts(craft.fitted.as_ref(), n, true).unwrap();
+            let i = wardrobe.fits(craft, craft.card, &cuts);
             wardrobe.dresses[i].coats.clone()
         };
         craft.fitted = Some((1, Arc::new(vec![block(1.), block(0.1)])));
@@ -1140,7 +1310,7 @@ mod tests {
         let cuts = recut(&[block(0.2), block(0.002)], &[]);
         let mut wardrobe = Wardrobe::default();
         craft.parts = vec![part(0), part(1)];
-        let i = wardrobe.fits(&craft, &cuts);
+        let i = wardrobe.fits(&craft, craft.card, &cuts);
         let dress = &mut wardrobe.dresses[i];
         let before = dress.coats.clone();
         let coat = &mut dress.worn[0].as_mut().unwrap().coat;
@@ -1153,7 +1323,7 @@ mod tests {
         let kg = now.weigh().0.kg;
         assert!(kg > 0. && Arc::ptr_eq(&clean.layer, &now.layer));
         craft.parts.swap(0, 1);
-        let i = wardrobe.fits(&craft, &cuts);
+        let i = wardrobe.fits(&craft, craft.card, &cuts);
         let moved = wardrobe.dresses[i].coats[1].as_ref().unwrap();
         assert_eq!(kg, moved.weigh().0.kg);
         assert!(!Arc::ptr_eq(&clean.layer, &moved.layer));
@@ -1174,7 +1344,7 @@ mod tests {
         let mut wardrobe = Wardrobe::default();
         let mut coats = |shapes: [usize; 3]| {
             craft.parts = shapes.map(part).to_vec();
-            let i = wardrobe.fits(&craft, &cuts);
+            let i = wardrobe.fits(&craft, craft.card, &cuts);
             wardrobe.dresses[i].coats.clone()
         };
         let dark = coats([0, 0, 2]);
@@ -1485,9 +1655,9 @@ mod tests {
         };
 
         static MUD_PLAN: Plan = Plan {
-            cover: |_| None,
+            cover: None,
             holds: None,
-            single: || vec![(Tree::new(&PINE, 0.35, 16.), Location::new(0., 0., 0.), 0.)],
+            single: Some(|| vec![(Tree::new(&PINE, 0.35, 16.), Location::new(0., 0., 0.), 0.)]),
             ground: |_| 0.,
             far: None,
             site: |_| Site::of(&mud_column([0., 0.]), 0.5),
@@ -1564,6 +1734,104 @@ mod tests {
             "fallen trunk lying in mud should pick up mud: impact={impact_kg:.5} kg, lifted={lifted_kg:.5} kg (coats={})",
             coats.len()
         );
+    }
+
+    #[test]
+    fn the_motorcycle_and_its_rider_keep_their_own_mud_when_dismounting() {
+        use crate::craft::{Craft, Helm, bumps::Bumps};
+        use oxel_ground::{Column, Controls, Guest, Location};
+        for hz in [30, 60, 144] {
+            let mut world = Domain::new_box(
+                |_| Column {
+                    soil: [0.04, 0.06, 0.25, 0.65].map(|a| a * 0.8),
+                    moisture: 0.85,
+                    hardness: 0.95,
+                    water_level: Some(-0.1),
+                    ..Default::default()
+                },
+                [[-10., -12.], [10., 14.]],
+            );
+            let bike = Card::find("motorcycle").unwrap();
+            let person = Card::find("person").unwrap();
+            let mut machine: Box<dyn Craft> = (bike.build)();
+            machine.place(&mut world, Location::new(0., 0., -4.), 0.);
+            let mut crafts = vec![(bike, machine)];
+            let mut bumps = Bumps::default();
+            let mut wardrobe = Wardrobe::default();
+            let settings = Settings::default();
+            let dt = 1. / f64::from(hz);
+            for frame in 0..3 * hz {
+                let helm = Helm {
+                    controls: Controls {
+                        brake: frame < hz || frame > 5 * hz / 2,
+                        throttle: if (hz..5 * hz / 2).contains(&frame) {
+                            1.
+                        } else {
+                            0.
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                crafts[0].1.steer(Some(&helm), dt);
+                bumps.meet(&mut world, &mut crafts);
+                let mut met = bumps.guests(&mut crafts);
+                let at = met[0].at();
+                let mut guests: Vec<&mut (dyn Guest + Send)> =
+                    met.iter_mut().map(|m| m as _).collect();
+                world.step_among(dt, Controls::default(), Some(at), &mut guests);
+                drop(guests);
+                drop(met);
+                let mut scene = [crafts[0].1.show(&world)];
+                wardrobe.dress(&mut world, &mut scene, &settings, Some(dt), true);
+                crafts[0].1.dressed(&mut world, &scene[0]);
+            }
+            let mut picked = [0.; 3];
+            let mut deep = [0_f32; 3];
+            for d in &wardrobe.dresses {
+                for (id, layer) in d.worn.iter().enumerate() {
+                    let Some(w) = layer else { continue };
+                    let c = &w.coat;
+                    let soil = c.by_stuff()[..4].iter().sum::<f64>();
+                    let thick = c
+                        .surface()
+                        .spots
+                        .iter()
+                        .enumerate()
+                        .map(|(i, _)| c.soil_depth(i as u32))
+                        .fold(0_f32, f32::max);
+                    let group = if d.card == person {
+                        2
+                    } else if *c.base() == Base::RUBBER {
+                        0
+                    } else {
+                        1
+                    };
+                    picked[group] += soil;
+                    deep[group] = deep[group].max(thick);
+                    if soil > 0.00001 {
+                        eprintln!("{hz} Hz {} {id} {soil:.6} kg {thick:.6} m", d.card.key);
+                    }
+                }
+            }
+            println!("{hz} Hz picked {picked:?} kg, deepest {deep:?} m");
+            assert!(picked[0] > 0.005 && picked[2] > 0.001 && deep[0] > 0.001);
+            let mut walker = (person.build)();
+            walker.place(&mut world, Location::new(2., 0., 0.), 0.);
+            let mut scene = [walker.show(&world)];
+            wardrobe.dress(&mut world, &mut scene, &settings, None, true);
+            let after = wardrobe
+                .dresses
+                .iter()
+                .find(|d| d.card == person)
+                .unwrap()
+                .worn
+                .iter()
+                .flatten()
+                .map(|w| w.coat.by_stuff()[..4].iter().sum::<f64>())
+                .sum::<f64>();
+            assert!((picked[2] - after).abs() < 1e-9, "on foot {after} kg");
+        }
     }
 
     /// The sedan gets dirty on wet mud and washes off in a flooded puddle just like the pickup.

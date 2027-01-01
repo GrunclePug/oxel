@@ -4,6 +4,9 @@ use super::{limit, smooth};
 use crate::person::{Person, between, heading};
 use std::f64::consts::{PI, TAU};
 
+/// From here on the goal is behind the back, rad.
+const BEHIND: f64 = 0.75 * PI;
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 pub(crate) struct Preparation {
     pub first: Option<Start>,
@@ -84,8 +87,38 @@ impl Preparation {
 }
 
 impl Person {
+    /// Start a walk with the weight on both boots, for somebody who has just got up and
+    /// already wants to go on.
+    pub(crate) fn sets_off(&mut self) {
+        if self.wish != [0.; 2] {
+            let gap = between(self.yaw, self.aim);
+            if self.intent.face.is_none() && gap.abs() > BEHIND {
+                self.prep.pivot = gap.signum();
+            }
+            self.prep.first = Some(Start {
+                foot: self.opens(),
+                phase: 0.,
+            });
+        }
+    }
+    /// The foot of the first step. Whoever has to turn round for it opens the turn with the
+    /// inner foot. The outer one would have to go round the leg that they stand on.
+    fn opens(&self) -> usize {
+        let gap = between(self.yaw, self.aim);
+        if self.intent.face.is_some() || gap.abs() < 0.5 * PI {
+            return self.behind();
+        }
+        let turn = if self.prep.pivot == 0. {
+            gap
+        } else {
+            self.prep.pivot
+        };
+        usize::from(turn < 0.)
+    }
     pub(super) fn choose(&mut self, was: [f64; 2]) {
-        if self.floating || self.fall.is_some() {
+        // Whoever has the boots under them again walks while the arms still settle.
+        let falls = self.fall.as_ref().is_some_and(|f| !f.supported());
+        if self.floating || falls {
             self.prep = Preparation::default();
             return;
         }
@@ -102,7 +135,7 @@ impl Person {
         }
         if self.intent.face.is_some() || gap.abs() < 0.4 || want < 0.05 {
             self.prep.pivot = 0.;
-        } else if self.prep.pivot == 0. && gap.abs() > 0.75 * PI {
+        } else if self.prep.pivot == 0. && gap.abs() > BEHIND {
             // A definite left or right command wins. Straight back, turn
             // over the outside foot, the one that will land next.
             let [a, b] = self.feet;
@@ -127,7 +160,7 @@ impl Person {
             self.prep.first = None;
         } else if was[0].hypot(was[1]) < 0.05 && self.speed_over_ground() < 0.18 {
             self.prep.first = Some(Start {
-                foot: self.behind(),
+                foot: self.opens(),
                 phase: 0.,
             });
         }

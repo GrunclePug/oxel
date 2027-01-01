@@ -13,7 +13,7 @@ pub use table::{Reach, Resolution, ResolutionShape, ResolutionZone};
 const MAX_ZONES: usize = 64;
 const MAX_PINNED: i128 = 1024;
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Coverage {
     pub table: Resolution,
     pub zones: Vec<ResolutionZone>,
@@ -118,15 +118,23 @@ impl Coverage {
         (&self.table, y, false)
     }
 
-    pub fn around(&self, site: &Site, c: Key, y: f64, set: &mut impl FnMut(Key, usize)) {
+    /// Every tile that could come into reach around `c`, whatever its height.
+    pub fn window(&self, c: Key) -> impl Iterator<Item = Key> + use<> {
         let [east, north] = self.extent();
-        for z in -north..=north {
-            for x in -east..=east {
-                let key = add(c, x, z);
-                let (table, height, _) = self.at(site, key);
-                if let Some(step) = table.step([x as f64 * TILE, height - y, z as f64 * TILE]) {
-                    set(key, step.ilog2() as usize);
-                }
+        (-north..=north).flat_map(move |z| (-east..=east).map(move |x| add(c, x, z)))
+    }
+
+    /// The level of one tile of that window, if it is in reach.
+    pub fn level(&self, site: &Site, c: Key, y: f64, key: Key) -> Option<usize> {
+        let (table, height, _) = self.at(site, key);
+        let [x, z] = [0, 1].map(|k| (key[k] - c[k]) as f64 * TILE);
+        Some(table.step([x, height - y, z])?.ilog2() as usize)
+    }
+
+    pub fn around(&self, site: &Site, c: Key, y: f64, set: &mut impl FnMut(Key, usize)) {
+        for key in self.window(c) {
+            if let Some(level) = self.level(site, c, y, key) {
+                set(key, level);
             }
         }
     }

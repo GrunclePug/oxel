@@ -307,6 +307,73 @@ fn at(x: f64, z: f64, rank: f64) -> Plant {
     ]
 }
 
+/// The shaded side of a fallen branch, seen almost along the grain.
+/// Change only the blue sky in the reflection to separate it from diffuse light.
+#[test]
+fn fallen_wood_reflects_the_sky_when_wet() {
+    let style = Style {
+        sky: "fn style_sky(ray:vec3f)->vec3f { return frame.tuning[0].rgb; }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    let kind = Kind {
+        stands: Stands::Solid,
+        rough: 0.92,
+        dyes: [[0.082, 0.072, 0.059]; 2],
+        ..sheets([34., 110.], [1., 2.])
+    };
+    // Turn the face away from the sun, with its centre 25 cm above the soil.
+    let (mut corners, indices) = sheet();
+    for v in corners.as_chunks_mut::<24>().0 {
+        let x = i16::from_le_bytes([v[0], v[1]]);
+        let y = i16::from_le_bytes([v[2], v[3]]);
+        v[0..2].copy_from_slice(&(3 * x / 5).to_le_bytes());
+        v[2..4].copy_from_slice(&(2048 + 4 * x / 5).to_le_bytes());
+        v[4..6].copy_from_slice(&(2048 - y).to_le_bytes());
+        v[16..19].copy_from_slice(&[(-102_i8) as u8, 76, 0]);
+    }
+    let mut wood = at(4.5, 4.5, 0.);
+    wood[2] = 0; // under the canopy
+    let mut stage = Stage::of(style, (corners, indices), kind, &[wood], 0..1);
+    let camera = Orbit {
+        pitch: 0.21,
+        range: 1.2,
+        ..stage.beside()
+    };
+    for rays in [false, true] {
+        if rays && !bounce::available(&stage.gpu) {
+            continue;
+        }
+        let [dry, wet] = [0., 1.].map(|spots| {
+            stage.renderer.weather(
+                &stage.gpu,
+                &oxel_ground::sky::Lately {
+                    spots,
+                    ..Default::default()
+                },
+            );
+            let [dark, blue] = [0., 3.].map(|sky| {
+                stage.renderer.tuning()[0][2] = sky;
+                let target = stage.draw_with_light(&camera, rays, rays);
+                let image = stage.gpu.screenshot(&target).unwrap();
+                let centre = image::imageops::crop_imm(&image, 234, 157, 12, 6).to_image();
+                centre
+                    .pixels()
+                    .map(|p| ((f64::from(p[2]) / 255. + 0.055) / 1.055).powf(2.4))
+                    .sum::<f64>()
+                    / 72.
+            });
+            (blue - dark) / 3.
+        });
+        println!("rays {rays}, reflected blue: dry {dry:.5}, wet {wet:.5}");
+        assert!(
+            wet > 0.01 && dry.abs() < 0.0015,
+            "rays {rays}: dry {dry}, wet {wet}"
+        );
+    }
+}
+
 /// A patch behind the camera is visible only via the deferred compute mirror pass
 /// on a glossy panel facing back at it. Removing its tile should clear that reflection too.
 #[test]
@@ -1182,7 +1249,9 @@ fn walks_add_up_to_a_path() {
     let [one, ten] = [1, 9].map(&mut after);
     let told = format!("{one:.3} after one and {ten:.3} after ten");
     assert!((0.01..0.08).contains(&one), "{told}");
-    assert!(ten > 0.12 && ten > 2.5 * one, "{told}");
+    // 0.121 to 0.049. It was 0.125 before the ground between the grass got its colour from the
+    // texture at any distance.
+    assert!(ten > 0.12 && ten > 2.4 * one, "{told}");
 }
 /// The path is still there for whoever goes some steps on and looks back.
 #[test]

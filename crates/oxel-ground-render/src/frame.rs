@@ -77,9 +77,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// A consumer needs the motion of the final picture, including the air.
+    pub(super) fn wants_snapshot(&self) -> bool {
+        self.targets || self.view >= 3
+    }
+
     /// Whether this frame needs the G-buffer and motion targets.
     pub fn wants_targets(&self) -> bool {
-        self.targets || self.view >= 3 || (self.rays && self.view == 0 && self.picture.bounce != 0)
+        self.wants_snapshot() || (self.rays && self.view == 0 && self.picture.bounce != 0)
     }
 }
 #[repr(C)]
@@ -100,7 +105,10 @@ pub struct Frame {
     phase: Vec4,
     viewport: Vec4,
     insolation: Vec4,
-    ambient: Vec4,
+    pub(super) ambient: Vec4,
+    sides: [Vec4; 4],
+    pub(super) table_sky: Vec4,
+    dipole: [Vec4; 3],
     settings: Vec4,
     pub(super) fine: Vec4,
     focus: Vec4,
@@ -117,6 +125,7 @@ pub struct Frame {
     pub(super) lens: Vec4,
     pub(super) film: [Vec4; 4],
     pub(super) pools: [Vec4; 2],
+    pub(super) mirror_pools: [Vec4; 2],
     pub(super) globe: Vec4,
     pub(super) planet: Vec4,
     pub(super) stars: Vec4,
@@ -213,7 +222,7 @@ fn cascade_radii(range: f32) -> [f32; CASCADES] {
 }
 
 impl Frame {
-    pub(super) fn sources(&self, sky: crate::irradiance::SkyDipole) -> oxel_path::Sources {
+    pub(super) fn sources(&self) -> oxel_path::Sources {
         // The same photometric conversion as local_light_at in lights.wgsl.
         let unit = Vec4::new(0.0259, 0.0266, 0.0234, 1.);
         oxel_path::Sources {
@@ -227,9 +236,10 @@ impl Frame {
             radius: 0.00465045,
             clear: self.ambient.w,
             pools: self.pools.map(|p| p.to_array()),
-            sky_scale: sky.scale.extend(0.).to_array(),
-            sky_along: sky.along.extend(0.).to_array(),
-            sky_up: sky.up.extend(0.).to_array(),
+            sky_scale: self.dipole[0].to_array(),
+            sky_along: self.dipole[1].to_array(),
+            sky_up: self.dipole[2].to_array(),
+            sky_across: [0.; 4],
         }
     }
 
@@ -310,6 +320,14 @@ impl Frame {
             viewport: Vec4::new(w, h, 1. / w, 1. / h),
             insolation: light.direct.extend(gains.dot(LUMA)),
             ambient: light.diffuse.extend(light.clear),
+            sides: [Vec4::ZERO; 4],
+            table_sky: light.diffuse.extend(0.),
+            dipole: [
+                light.sky_dipole.scale,
+                light.sky_dipole.along,
+                light.sky_dipole.up,
+            ]
+            .map(|v| v.extend(0.)),
             extinction: light.extinction.extend(light.dulls),
             cloud: light.cloud.extend(1. - light.disc),
             blockers: [[Vec4::ZERO; 2]; OCCLUDERS],
@@ -320,6 +338,7 @@ impl Frame {
             lens: Vec4::ZERO,
             film: [Vec4::ZERO; 4],
             pools: [Vec4::ZERO; 2],
+            mirror_pools: [Vec4::ZERO; 2],
             globe: Vec4::ZERO,
             planet: Vec4::W,
             stars: Vec4::W,

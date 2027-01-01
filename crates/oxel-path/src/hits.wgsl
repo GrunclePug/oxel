@@ -1,6 +1,6 @@
 // Packed by the renderer in primitive order. The upper bits distinguish
-// the ground, cutouts and duplicate winding. The remaining offset counts
-// groups of four words.
+// the ground, cutouts and duplicate winding. Bits 1..20 address eight-word
+// blocks. Bit 0 gives solid trunks texture coordinates.
 @group(0) @binding(6) var<storage,read> records:array<u32>;
 @group(0) @binding(7) var leaves:texture_2d_array<f32>;
 
@@ -10,7 +10,7 @@ fn actor(hit:RayIntersection,p:vec3f, incoming:vec3f)->Surface {
     }
     let at=record_at(hit);
     let face=face_material(hit,at);
-    let tint=face.colour*page_at(hit,at).rgb;
+    let tint=painted(hit,at);
     // The visible material also knows instance paint, grime and snow.
     return Surface(face.n,visible_surface(p,incoming,Surface(face.n,tint)).colour);
 }

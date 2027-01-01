@@ -22,9 +22,9 @@ pub use oxel_server::grounds::{AIR, name};
 /// Loose surface stones on the gravel lane, dry dirt, shoulders and stony hills;
 /// no trees or grass grow on the proving strips (`grown = Some([0.; 4])`).
 pub static PLAN: Plan = Plan {
-    cover: |_| None,
+    cover: None,
     holds: None,
-    single: Vec::new,
+    single: None,
     ground: |at| between_cells(at, |p| oxel_server::grounds::column(p).height),
     far: None,
     site: floor_site,
@@ -355,5 +355,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn grounds_strips_preserve_legacy_soil_and_plan_reports_no_trees() {
+        assert!(!PLAN.grows_trees(), "grounds plan must report no trees");
+        assert!(super::super::valley::PLAN.grows_trees());
+        assert!(super::super::shore::PLAN.grows_trees());
+        // Regenerated strip edges must keep exact pre-slice-4 stock, packing, and moisture
+        // so existing Grounds saves never disagree with regenerated sites.
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix_bits = |v: f64| {
+            h ^= v.to_bits();
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for strip_idx in 0..6 {
+            let mid = strips::middle(strip_idx);
+            let center = oxel_server::grounds::column([mid, 80.]);
+            let base: [f64; 4] = center.soil.map(|m| m / center.soil.iter().sum::<f64>());
+            for k in 0..20 {
+                let z = 30. + 5. * f64::from(k);
+                for off in [-5.0, 2.8, 5.0] {
+                    let col = oxel_server::grounds::column([mid + off, z]);
+                    let sum: f64 = col.soil.iter().sum();
+                    for (m, b) in col.soil.iter().zip(base) {
+                        assert!(
+                            (m / sum - b).abs() < 1e-12,
+                            "strip {strip_idx} soil changed at off={off}, z={z}"
+                        );
+                    }
+                    assert!(
+                        (col.compaction - center.compaction).abs() < 1e-12
+                            && (col.moisture - center.moisture).abs() < 1e-12,
+                        "strip {strip_idx} packing/moisture changed at off={off}, z={z}"
+                    );
+                    mix_bits(col.height);
+                    for m in col.soil {
+                        mix_bits(m);
+                    }
+                    mix_bits(col.compaction);
+                    mix_bits(col.moisture);
+                }
+            }
+        }
+        assert_eq!(
+            h, 0xc2c5_fdb4_c160_b9f1,
+            "grounds legacy ground hash diverged"
+        );
     }
 }

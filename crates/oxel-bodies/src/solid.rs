@@ -369,7 +369,7 @@ pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
     let held = entry.root().is_some();
     let slot = world.bodies[entry.handle].user_data as u32;
     let groups = body_groups(entry.frail.as_ref().and_then(|f| f.rod.lane), held, slot);
-    let hooks = if entry.solid.surface.is_some() {
+    let hooks = if entry.solid.surface.is_some() || entry.coat.0 > 0. {
         engine::ActiveHooks::MODIFY_SOLVER_CONTACTS
     } else {
         engine::ActiveHooks::empty()
@@ -382,7 +382,7 @@ pub(crate) fn clothe(world: &mut engine::PhysicsWorld, entry: &Entry) {
         .filter(|(_, p)| p.touches)
     {
         let mut pose = part.pose();
-        pose.translation -= engine::Vector::from_array(entry.com);
+        pose.translation -= engine::Vector::from_array(entry.frame);
         let collider = engine::ColliderBuilder::new(part.shape.engine())
             .user_data(index as u128)
             .position(pose)

@@ -30,16 +30,23 @@ pub struct Sources {
     /// width and height datum in scene coordinates. Zero disables water.
     pub pools: [[f32; 4]; 2],
     /// Directional sky radiance relative to `View::diffuse / PI`:
-    /// `max(1/20, 1 + sky_along * dot(way.xz, sun_h) + sky_up * (way.y - 2/3)) * sky_scale`.
-    /// Zero `sky_scale` leaves the sky uniform.
+    /// `max(1/20, 1 + sky_along * dot(way.xz, sun_h) + sky_across * dot(way.xz, perp_h) + sky_up * (way.y - 2/3)) * sky_scale`.
+    /// Zero `sky_scale` leaves the sky uniform. W is the share of measured
+    /// cloud light used for directional reflections in water.
     pub sky_scale: [f32; 4],
     pub sky_along: [f32; 4],
     pub sky_up: [f32; 4],
+    /// Horizontal dipole perpendicular to the sun. W is reserved for
+    /// measured sky history (0 = analytic, 1 = measured, 2 = changed).
+    pub sky_across: [f32; 4],
 }
 
 impl Sources {
     pub(crate) fn discontinuous(&self, next: &Self) -> bool {
-        if self.count != next.count || (self.clear - next.clear).abs() > 0.1 {
+        if self.count != next.count
+            || (self.clear - next.clear).abs() > 0.1
+            || self.sky_across[3] != next.sky_across[3]
+        {
             return true;
         }
         if self.sky_scale[..3]
@@ -70,6 +77,16 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn toggling_measured_clouds_invalidates_bounced_light() {
+        let clear = Sources::default();
+        let mut sky = clear;
+        sky.sky_across[3] = 1.;
+        assert!(clear.discontinuous(&sky));
+        assert!(sky.discontinuous(&clear));
+        assert!(!sky.discontinuous(&sky));
+    }
+
     #[test]
     fn small_lamp_motion_preserves_the_sky_history() {
         let mut sources = Sources {

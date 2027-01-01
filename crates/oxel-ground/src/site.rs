@@ -2,6 +2,7 @@
 use crate::ground::GroundCell;
 use crate::{CELL, Geology, Location, atlas::Key, geology::Inlet};
 use std::sync::{Arc, OnceLock};
+mod made;
 mod originals;
 pub(crate) use originals::Originals;
 #[cfg(feature = "store")]
@@ -13,6 +14,7 @@ pub struct Site {
     #[cfg(feature = "store")]
     pub(crate) beds: Option<beds::Budget>,
     repeated: Option<Arc<OnceLock<GroundCell>>>,
+    made: Arc<made::Made>,
     /// Asked once, see [`Geology::awake`] and [`Geology::inlet`].
     awake: Arc<[(Key, usize)]>,
     inlet: Option<Inlet>,
@@ -61,6 +63,7 @@ impl Site {
             beds: None,
             supplies: Arc::new(supplies),
             repeated: geology.repeats().then(Default::default),
+            made: Arc::default(),
             inlet: geology.inlet(),
             geology,
             walls: None,
@@ -78,6 +81,8 @@ impl Site {
             walls: Some(walls),
             fine,
             fetch_m,
+            // Slopes that would slide stay as authored inside of walls.
+            made: Arc::default(),
             ..self
         }
     }
@@ -181,6 +186,11 @@ impl Site {
         )
     }
     fn generate(&self, c: Key, kept: Option<&Originals>) -> GroundCell {
+        if kept.is_none()
+            && let Some(cells) = self.made.get(crate::atlas::tile(c))
+        {
+            return cells[crate::atlas::local(c)];
+        }
         let [x, z] = c;
         self.settled(c, self.original(c, kept), |dx, dz| {
             self.height([x + dx, z + dz], kept)
@@ -202,6 +212,25 @@ impl Site {
         if let Some(&cell) = self.repeated() {
             return vec![cell; SIDE * SIDE];
         }
+        if let Some(cells) = self.made.get(key) {
+            return cells.to_vec();
+        }
+        let cells = self.work_out(key);
+        self.made.put(key, &cells);
+        cells
+    }
+    /// Let go of the tiles that it worked out. Who counts how often the generator is asked
+    /// does this first, or the answer is 0 for whatever somebody has asked for already.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.made.clear();
+    }
+    /// Whether [`Self::tile`] has to work out this one.
+    pub(crate) fn is_new(&self, key: Key) -> bool {
+        self.repeated.is_none() && !self.made.has(key)
+    }
+    fn work_out(&self, key: Key) -> Vec<GroundCell> {
+        const SIDE: usize = crate::atlas::SIDE;
         let corner = key.map(|k| k * SIDE as i128);
         let raw: Vec<_> = (0..SIDE * SIDE)
             .map(|i| {
@@ -339,6 +368,57 @@ impl Site {
 mod tests {
     use super::*;
     use crate::{Brush, Column, Controls, Tool, divide::Scenario};
+
+    /// The step in which a driver came to a new row of tiles worked out all of their ground.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_driver_finds_the_ground_ahead_worked_out() {
+        if crate::workers::pool().is_none() {
+            return;
+        }
+        let _turn = crate::workers::in_turn();
+        let site = Site::divide(crate::divide::Scenario::ProvingGround, 42);
+        let mut map = crate::atlas::Atlas::new(site.clone());
+        for i in 0..16 {
+            let next = [i, i / 2];
+            let mut missing = 0;
+            map.resolution.around(&site, next, 0., &mut |key, _| {
+                missing += usize::from(!map.ids.contains_key(&key) && site.is_new(key));
+            });
+            // The fifth move tells the direction and predicts the ground of the ninth.
+            assert!(i < 9 || missing == 0, "{missing} new tiles at {next:?}");
+            map.activate_around(Location::at_cell(16 * next[0], 16 * next[1]));
+            crate::workers::caught_up();
+        }
+    }
+
+    /// Waking a tile worked out the same ground for its plan, its preview and its load.
+    #[test]
+    fn the_ground_of_a_tile_is_worked_out_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let made = |site: &Site| site.made.worked_out.load(Relaxed);
+        let site = Site::divide(crate::divide::Scenario::ProvingGround, 42);
+        let key = [5, -3];
+        assert!(site.is_new(key));
+        let first = site.tile(key);
+        assert!(!site.is_new(key));
+        assert_eq!(first, site.clone().tile(key));
+        assert_eq!(first, site.work_out(key));
+        assert_eq!(made(&site), 1);
+        let fresh = Site::divide(crate::divide::Scenario::ProvingGround, 42);
+        for (i, cell) in first.iter().enumerate() {
+            let at = crate::atlas::add(key.map(|k| k * 16), i as i128 % 16, i as i128 / 16);
+            assert_eq!(site.initial(at), *cell);
+            assert_eq!(fresh.initial(at), *cell);
+        }
+        // Walls let steep ground stand, so nothing from outside of them holds inside.
+        let walls = [Location::ZERO, Location::new(9., 0., 9.)];
+        assert!(site.clone().within(walls, false).is_new(key));
+        for i in 0..1000 {
+            site.tile([i, 0]);
+        }
+        assert!(site.is_new(key), "it keeps every tile for ever");
+    }
 
     #[test]
     fn neighbouring_samples_share_their_original_slopes() {

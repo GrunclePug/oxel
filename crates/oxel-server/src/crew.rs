@@ -30,33 +30,40 @@ pub fn hip(s: &Skiff, i: usize) -> DVec3 {
 /// Where the hips clear the low rail, relative to the hull's centre.
 /// Follow the downward arc of the seat until the hands let go.
 pub fn overboard(hull: &oxel_boat::Pose, skiff: &Skiff, seat: DVec3) -> DVec3 {
-    let out = (hull.turn * DVec3::Y).with_y(0.).normalize_or(DVec3::X);
     let local = seat - hull.centre;
     let arm = hull.turn * local;
-    // Clear the local gunwale by half a hip width, still within reach of it.
-    let clearance = skiff.rail_at(1., seat.z).x + 0.12;
-    arm + out * (clearance - arm.dot(out)).max(0.)
+    // Follow the actual dipping gunwale. Its projection on the
+    // horizontal shrinks as the hull rolls. A swimmer who jumps from
+    // level keeps the height of the seat.
+    let low = if (hull.turn * DVec3::X).y <= 0. {
+        1.
+    } else {
+        -1.
+    };
+    let out = DVec3::Y.cross(hull.turn * DVec3::Z).normalize_or(DVec3::X) * low;
+    let rail = hull.turn * (skiff.rail_at(low, seat.z) - hull.centre);
+    let clearance = rail.dot(out) + 0.135;
+    let away = arm + out * (clearance - arm.dot(out)).max(0.);
+    away.with_y(away.y.min(rail.y + 0.38))
 }
 
-/// Leave the boat on its low side with the speed of the seat.
+pub mod seated;
+
+/// Leave the boat with the motion of the hull at the pelvis. At a
+/// capsize the last seated pose already has both hands on the low rail.
+/// Someone jumping off an upright skiff must clear the side as well.
 pub fn fall(who: &mut Person, boat: &Boat, seat: DVec3) {
     let hull = boat.pose();
-    let out = (hull.turn * DVec3::Y).with_y(0.).normalize_or(DVec3::X);
-    let arm = hull.turn * (seat - hull.centre);
+    let s = boat.skiff().expect("skiff");
+    let mut pose = if seat == s.hip() {
+        seated::row(boat)
+    } else {
+        seated::passenger(boat, seat)
+    };
+    let arm = overboard(&hull, s, seat);
+    pose.place = hull.at.translated(arm.to_array());
     let way = hull.velocity + hull.spin.cross(arm);
-    let at = hull
-        .at
-        .translated(overboard(&hull, boat.skiff().expect("skiff"), seat).to_array());
-    let yaw = libm::atan2(-out.x, -out.z);
-    let facing =
-        glam::DQuat::from_rotation_y(libm::atan2(out.x, out.z)) * glam::DQuat::from_rotation_x(1.4);
-    who.release(
-        at,
-        yaw,
-        way.to_array(),
-        facing.to_array(),
-        hull.spin.to_array(),
-    );
+    who.release_pose(&pose, way.to_array(), hull.spin.to_array());
 }
 
 /// A swimmer can reach one rail and pull on it until they climb in.

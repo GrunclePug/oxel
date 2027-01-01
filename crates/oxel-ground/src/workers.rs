@@ -119,7 +119,25 @@ pub(crate) fn inside<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     body()
 }
 
-/// The same for work beside a tick that no tick may wait for.
+/// Do `here` on this thread while a worker does `aside`. Without a free pool one follows the
+/// other.
+pub(crate) fn meanwhile<A: Send, B>(
+    aside: impl FnOnce() -> A + Send,
+    here: impl FnOnce() -> B,
+) -> (A, B) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(Crew::Of(pool)) = pool() {
+        let mut found = None;
+        let other = pool.in_place_scope(|scope| {
+            scope.spawn(|_| found = Some(aside()));
+            here()
+        });
+        return (found.expect("the scope waits for its worker"), other);
+    }
+    (aside(), here())
+}
+
+/// The same as [`inside`] for work beside a tick that no tick may wait for.
 pub(crate) fn beside<R: Send>(background: bool, body: impl FnOnce() -> R + Send) -> R {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -141,6 +159,71 @@ pub(crate) fn beside<R: Send>(background: bool, body: impl FnOnce() -> R + Send)
     #[cfg(target_arch = "wasm32")]
     let _ = background;
     body()
+}
+
+/// A place for work that a later tick will need. One thread does it, no tick waits for it, and
+/// while two pieces of it are waiting there is no place for more. Ask for one before
+/// any thought about what to do with it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Ahead(&'static rayon::ThreadPool);
+#[cfg(not(target_arch = "wasm32"))]
+static WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+impl Ahead {
+    pub fn place() -> Option<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let pool = scouts()?;
+        WAITS
+            .try_update(Relaxed, Relaxed, |waits| (waits < 2).then_some(waits + 1))
+            .ok()?;
+        Some(Self(pool))
+    }
+    pub fn work(self, work: impl FnOnce() + Send + 'static) {
+        self.0.spawn(move || {
+            // Whoever needs the result meets the same mistake in a tick, which can report it.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            drop(self);
+        });
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        WAITS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+/// Nobody works beside a tick there.
+#[cfg(target_arch = "wasm32")]
+pub(crate) enum Ahead {}
+#[cfg(target_arch = "wasm32")]
+impl Ahead {
+    pub fn place() -> Option<Self> {
+        None
+    }
+    pub fn work(self, _: impl FnOnce() + Send + 'static) {
+        match self {}
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn scouts() -> Option<&'static rayon::ThreadPool> {
+    static SCOUTS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    SCOUTS
+        .get_or_init(|| solvers().and_then(|_| build("ground-ahead", 1, |_| {})))
+        .as_ref()
+}
+/// Tests that count on a place ahead, or hold one, take turns.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn in_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+/// Wait until all work [`Ahead`] is done.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn caught_up() {
+    if let Some(pool) = scouts() {
+        pool.install(|| ());
+    }
 }
 
 /// Answers that do not depend on each other, for the wheels of a vehicle.
@@ -302,6 +385,55 @@ pub(crate) fn ranges<A: Send, B: Send>(
 
 #[cfg(test)]
 mod tests {
+    /// Each waits for the other, so this only ends if they run at the same time.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn two_readers_of_a_finished_step_run_at_the_same_time() {
+        if super::pool().is_none() {
+            return;
+        }
+        let both = std::sync::Barrier::new(2);
+        let who = || {
+            both.wait();
+            std::thread::current().id()
+        };
+        for _ in 0..100 {
+            let (aside, here) = super::meanwhile(who, who);
+            assert_eq!(here, std::thread::current().id());
+            assert_ne!(aside, here);
+        }
+        // A worker that is alone with both does one after the other.
+        assert_eq!(super::inside(|| super::meanwhile(|| 1, || 2)), (1, 2));
+    }
+
+    /// Worlds on eight threads ask at once, and whoever gets a place keeps it until all have asked.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn worlds_that_ask_at_once_share_two_places_ahead() {
+        const WORLDS: usize = 8;
+        let _turn = super::in_turn();
+        let start = std::sync::Barrier::new(WORLDS);
+        let asked = std::sync::Barrier::new(WORLDS);
+        for _ in 0..2000 {
+            let got = std::thread::scope(|scope| {
+                let worlds: [_; WORLDS] = std::array::from_fn(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let place = super::Ahead::place();
+                        asked.wait();
+                        place.is_some()
+                    })
+                });
+                worlds
+                    .into_iter()
+                    .map(|world| world.join().unwrap())
+                    .filter(|got| *got)
+                    .count()
+            });
+            assert!(got <= 2, "{got} places at once");
+        }
+    }
+
     #[test]
     fn few_answers_come_back_in_order_from_inside_and_outside_the_pool() {
         let ask =

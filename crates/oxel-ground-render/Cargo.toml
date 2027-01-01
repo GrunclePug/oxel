@@ -8,9 +8,13 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
+
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
+dlss_wgpu = { version = "6", optional = true }
 glam = { version = "0.33.12", features = ["bytemuck"] }
 half.workspace = true
 image.workspace = true
@@ -24,6 +28,7 @@ oxel-coat.workspace = true
 oxel-ground.workspace = true
 oxel-hydro.workspace = true
 oxel-upscale.workspace = true
+uuid = { version = "1", optional = true }
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }
 
 [dev-dependencies]

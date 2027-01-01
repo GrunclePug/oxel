@@ -93,6 +93,8 @@ pub(super) struct Cell {
     pub texels: [Texel; TEXELS],
     /// It is what a shape left, measured from the cell of 0.14 m.
     pub shape: bool,
+    #[serde(skip)]
+    pending_floor: bool,
 }
 
 impl Cell {
@@ -103,6 +105,49 @@ impl Cell {
             f32::from(self.veil.mark) / 255.,
         ]
     }
+    /// Repair shape marks that older saves let through their supporting bed.
+    fn recover_shape(&mut self) {
+        self.pending_floor = self.shape;
+        if self.shape {
+            let floor = -self.held.recorded_depth();
+            for texel in &mut self.texels {
+                if texel.height() < floor - 0.5 * Texel::STEP {
+                    *texel = Texel::new(floor, texel.mark());
+                }
+            }
+        }
+        self.measure();
+    }
+
+    /// Trim a legacy rigid shape once its actual packed bed is resident.
+    /// Round toward the surface so the stored quarter-millimetre texels
+    /// cannot extend below the bed after quantization.
+    fn packed_floor(&self, ground: &GroundCell) -> Option<f32> {
+        if !self.shape {
+            return None;
+        }
+        let depth = self.held.host.press_depth(ground);
+        if f64::from(self.span[0]) * f64::from(SPAN_M) <= depth {
+            return None;
+        }
+        let step = f64::from(Texel::STEP);
+        let floor = (-(depth / step).floor() * step) as f32;
+        self.texels
+            .iter()
+            .any(|texel| texel.height() < floor)
+            .then_some(floor)
+    }
+
+    fn trim_floor(&mut self, floor: f32, next: u64) {
+        for t in &mut self.texels {
+            if t.height() < floor {
+                *t = Texel::new(floor, t.mark());
+            }
+        }
+        self.stamp = next;
+        self.measure();
+    }
+
     fn measure(&mut self) {
         let ends = self
             .texels
@@ -146,6 +191,8 @@ pub(super) struct Tile {
     seen: u64,
     /// Cells where shapes lay when the atlas was last told.
     shapes: CellMask,
+    #[serde(skip)]
+    pending_floor: bool,
 }
 
 impl Tile {
@@ -162,6 +209,7 @@ impl Tile {
             saved_at: [time, rained],
             seen: 0,
             shapes: CellMask::default(),
+            pending_floor: false,
         }
     }
     fn is_shaped(&self, at: usize) -> bool {
@@ -204,6 +252,7 @@ impl Tile {
                 span: [0; 2],
                 texels: [Texel::default(); TEXELS],
                 shape: false,
+                pending_floor: false,
             });
             *slot = self.cells.len() as u16;
         }
@@ -254,6 +303,7 @@ impl Tile {
         // A sheltered print did not take this rain. Advance its clock
         // too, or uncovering it before the next look lets the rain in.
         let mut changed = rain > 0.;
+        let check_floor = std::mem::take(&mut self.pending_floor);
         let mut i = 0;
         // A dry look must not detach the whole array from its writer.
         while let Some(cell) = self.cells.get(i) {
@@ -268,6 +318,17 @@ impl Tile {
                     corner.cell[1] + (at / SIDE) as i128,
                 ])
             };
+            if check_floor && cell.pending_floor {
+                let floor = cell.packed_floor(&ground);
+                let cell = &mut self.cells[i];
+                cell.pending_floor = false;
+                if let Some(floor) = floor {
+                    cell.trim_floor(floor, next);
+                    self.stamp = next;
+                    changed = true;
+                }
+            }
+            let cell = &self.cells[i];
             if time - cell.pressed < FRESH_S {
                 let [x, z] = [at % SIDE, at / SIDE].map(|v| (v as f64 + 0.5) * crate::CELL);
                 // What a tyre moves while it is still there is its print.
@@ -365,6 +426,10 @@ fn indexed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Key, Tile>
         tile.index();
         if tile.slots.iter().flatten().filter(|&&s| s != 0).count() != tile.cells.len() {
             return Err(D::Error::custom("duplicate print in one layer"));
+        }
+        for cell in &mut tile.cells {
+            cell.recover_shape();
+            tile.pending_floor |= cell.pending_floor;
         }
     }
     Ok(tiles)
@@ -507,9 +572,14 @@ impl Store {
             return;
         }
         for p in &map.patches {
-            if p.stamp + 1 >= map.serial
-                && let Some(t) = self.tiles.get(&p.key)
-            {
+            if let Some(t) = self.tiles.get(&p.key) {
+                if t.pending_floor {
+                    soon(&mut self.due, p.key, time);
+                    continue;
+                }
+                if p.stamp + 1 < map.serial {
+                    continue;
+                }
                 // Water that only runs over a print washes it off slowly.
                 let wait = if p.worked() + 1 >= map.serial {
                     TOUCHED_S

@@ -1921,6 +1921,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let site = Site::new(Arc::new(Counted(calls.clone())));
         let mut t = Patch::new([3, -4], &site, 0);
+        site.forget();
         let after_new = calls.load(Relaxed);
         t.data[17].layer.soil[1] += 0.05;
         t.data[17].sync();
@@ -1934,6 +1935,7 @@ mod tests {
             "Archive::encode must reuse Patch::untouched instead of regenerating site.tile"
         );
         let fresh = Archive::encode(&mut reference, &site, 3, 120.).expect("reference");
+        assert!(calls.load(Relaxed) > after_new, "nothing counts here");
         assert_eq!(cached.bytes, fresh.bytes);
         assert_eq!(t.data, reference.data);
     }
@@ -1984,6 +1986,7 @@ mod tests {
         assert!(coarse.untouched_copy());
         coarse.adapt(2);
         assert!(coarse.untouched_copy());
+        site.forget();
         let before_retire = calls.load(Relaxed);
         let mut reference = coarse.clone();
         reference.untouched = None;
@@ -1994,6 +1997,7 @@ mod tests {
             "driven-over tile must still retire without regenerating site.tile"
         );
         let fresh = Archive::encode(&mut reference, &site, 3, 120.).expect("reference");
+        assert!(calls.load(Relaxed) > before_retire, "nothing counts here");
         assert_eq!(cached.bytes, fresh.bytes);
 
         // A tile altered while still coarse holds no copy and falls back to site.tile on retire.
@@ -2006,6 +2010,7 @@ mod tests {
         outer.alter(2);
         assert!(outer.untouched.is_none());
         assert!(!outer.untouched_copy());
+        site.forget();
         let before_outer = calls.load(Relaxed);
         assert!(Archive::encode(&mut outer, &site, 3, 120.).is_some());
         assert!(calls.load(Relaxed) > before_outer);

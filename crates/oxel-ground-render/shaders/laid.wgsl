@@ -7,6 +7,9 @@ struct LaidPiece { place:vec4f, away:vec4f, ids:vec4u }
 /// Where each vertex of each piece shows. Those of a piece that lies in its own place are from
 /// its corner, all others from the anchor. With them goes the mean colour there.
 @group(1) @binding(5) var<storage,read_write> laid_posts:array<LaidPost>;
+// A style may leave a texture key for nearby panes in the unused high
+// byte. The other rays still read the same three channels as before.
+var<private> ground_pattern:u32;
 /// The mean colour of the ground around a vertex: what the style shows where a pixel is as wide
 /// as the way to the next one. Water over it takes some of the light on its way down and up.
 fn mean_colour(a:Post, wide:f32)->vec3f {
@@ -25,5 +28,7 @@ fn mean_colour(a:Post, wide:f32)->vec3f {
     let goes=u32(c.place.w);
     let a=weathered(post_of(PostCorner(id.x,c.place,c.away,c.ids)));
     let corner=select(vec3f(0.),vec3f(c.place.x,0.,c.place.y),goes==c.ids.x);
-    laid_posts[goes*289u+id.x]=LaidPost(a.point.xyz-corner,pack4x8unorm(vec4f(sqrt(mean_colour(a,c.place.z)),0.)));
+    let mean=mean_colour(a,c.place.z);
+    let colour=pack4x8unorm(vec4f(sqrt(mean),0.)) | (ground_pattern<<24u);
+    laid_posts[goes*289u+id.x]=LaidPost(a.point.xyz-corner,colour);
 }

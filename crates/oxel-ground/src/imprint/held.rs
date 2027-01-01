@@ -46,6 +46,24 @@ pub(super) enum Host {
     Snow,
 }
 
+impl Host {
+    pub(super) fn of(c: &GroundCell) -> Self {
+        if c.env.snow_depth > SNOW_M {
+            Self::Snow
+        } else {
+            Self::Ground
+        }
+    }
+
+    /// Thickness in metres to the surface that cannot take this print.
+    pub(super) fn press_depth(self, c: &GroundCell) -> f64 {
+        match self {
+            Self::Ground => c.layer.depth(),
+            Self::Snow => c.env.snow_depth,
+        }
+    }
+}
+
 /// How a print shows at the surface above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Veil {
@@ -113,18 +131,24 @@ impl Held {
     /// A print made now in the uppermost material of a cell.
     pub fn new(c: &GroundCell) -> Self {
         let mut held = Self {
-            host: Host::Ground,
+            host: Host::of(c),
             level: 0.,
             thick: 0.,
             rain: 0.,
             keep: 1.,
         };
-        if c.env.snow_depth > SNOW_M {
-            held.host = Host::Snow;
-        }
         held.settle_on(c);
         held
     }
+    /// Upper bound from the legacy print record. Ground was stored as
+    /// loose-equivalent depth, which is at least as thick as the packed layer.
+    pub(super) fn recorded_depth(self) -> f32 {
+        match self.host {
+            Host::Ground => self.level,
+            Host::Snow => self.thick,
+        }
+    }
+
     /// Its layer is still being pressed into place.
     pub fn settle_on(&mut self, c: &GroundCell) {
         self.level = amount(self.host, c) as f32;

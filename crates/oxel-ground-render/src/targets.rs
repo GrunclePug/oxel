@@ -94,16 +94,22 @@ pub fn cascade_layout(device: &Device) -> BindGroupLayout {
         entries: &[
             uniform_entry(0),
             BindGroupLayoutEntry {
-                visibility: ShaderStages::VERTEX,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
                 ..sampler_entry(6, SamplerBindingType::Filtering)
             },
             uniform_entry(12),
             // The water that bends the light, see `shadow_clip`.
             BindGroupLayoutEntry {
-                visibility: ShaderStages::VERTEX,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
                 ..texture_entry(18, FLOAT, TextureViewDimension::D2Array)
             },
-            super::weathered::entry(22),
+            sampler_entry(4, SamplerBindingType::Filtering),
+            texture_entry(13, FLOAT, TextureViewDimension::D2Array),
+            texture_entry(16, FLOAT, TextureViewDimension::D2Array),
+            BindGroupLayoutEntry {
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
+                ..super::weathered::entry(22)
+            },
         ],
     })
 }
@@ -116,7 +122,7 @@ pub struct Tables {
     compare: Sampler,
     pub packs: TextureView,
     repeat: Sampler,
-    reflectance: TextureView,
+    pub(super) reflectance: TextureView,
     lookup: Sampler,
     pub sky: TextureView,
     access: TextureView,
@@ -220,6 +226,7 @@ impl Tables {
             mipmap_filter: MipmapFilterMode::Linear,
             ..linear.clone()
         });
+        let repeat = super::pack::sampler(device);
         let groups = std::array::from_fn(|layer| {
             let index = util::DeviceExt::create_buffer_init(
                 device,
@@ -238,8 +245,20 @@ impl Tables {
                         resource: frame.as_entire_binding(),
                     },
                     BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::Sampler(&repeat),
+                    },
+                    BindGroupEntry {
                         binding: 6,
                         resource: BindingResource::Sampler(&lookup),
+                    },
+                    BindGroupEntry {
+                        binding: 13,
+                        resource: BindingResource::TextureView(&imprints),
+                    },
+                    BindGroupEntry {
+                        binding: 16,
+                        resource: BindingResource::TextureView(&veils),
                     },
                     BindGroupEntry {
                         binding: 12,
@@ -264,7 +283,7 @@ impl Tables {
                 ..linear
             }),
             packs,
-            repeat: super::pack::sampler(device),
+            repeat,
             reflectance: super::reflectance::table(gpu),
             lookup,
             sky: super::daylight::table(gpu, survey),
@@ -338,6 +357,18 @@ impl Tables {
                         resource: self.frame.as_entire_binding(),
                     },
                     BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::Sampler(&self.repeat),
+                    },
+                    BindGroupEntry {
+                        binding: 13,
+                        resource: BindingResource::TextureView(&self.imprints),
+                    },
+                    BindGroupEntry {
+                        binding: 16,
+                        resource: BindingResource::TextureView(&self.veils),
+                    },
+                    BindGroupEntry {
                         binding: 6,
                         resource: BindingResource::Sampler(&self.lookup),
                     },
@@ -374,7 +405,10 @@ impl Tables {
             layout: cascade,
             entries: &[
                 entry(0, frame.as_entire_binding()),
+                entry(4, BindingResource::Sampler(&self.repeat)),
                 entry(6, BindingResource::Sampler(&self.lookup)),
+                entry(13, BindingResource::TextureView(&self.imprints)),
+                entry(16, BindingResource::TextureView(&self.veils)),
                 entry(12, index.as_entire_binding()),
                 entry(18, BindingResource::TextureView(&self.chart)),
                 entry(22, BindingResource::TextureView(&self.weather)),
@@ -675,6 +709,27 @@ impl Layer {
         soft: &TextureView,
     ) -> BindGroup {
         Self::bind(device, layout, [colour, &self.z, soft], &self.sampler)
+    }
+    pub fn with_water(
+        &self,
+        device: &Device,
+        layout: &BindGroupLayout,
+        colour: &TextureView,
+        soft: &TextureView,
+        half: &Buffer,
+    ) -> BindGroup {
+        let texture = BindingResource::TextureView;
+        group(
+            device,
+            layout,
+            &[
+                texture(colour),
+                texture(&self.z),
+                BindingResource::Sampler(&self.sampler),
+                texture(soft),
+                half.as_entire_binding(),
+            ],
+        )
     }
     fn bind(
         device: &Device,

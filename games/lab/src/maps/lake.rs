@@ -858,4 +858,33 @@ mod tests {
             }
         }
     }
+
+    /// Regenerated Lake road shoulders must stay bit-exact (`6fe48bd4d^1` / `c09c1535e`)
+    /// so existing Lake saves never disagree with regenerated sites.
+    #[test]
+    fn lake_road_shoulder_preserves_legacy_ground() {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix_bits = |v: f64| {
+            h ^= v.to_bits();
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for z in [-35., -45., -60., -90., -120.] {
+            let [mid, turn] = bends(z);
+            let scale = turn.hypot(1.);
+            for side in [ROAD + 0.35, ROAD + 1.2, ROAD + 2.0, ROAD + 2.6, ROAD + 3.4] {
+                let c = column([mid + side * scale, z]);
+                mix_bits(c.height);
+                for m in c.soil {
+                    mix_bits(m);
+                }
+                mix_bits(c.compaction);
+                mix_bits(c.moisture);
+                mix_bits(c.asphalt);
+            }
+        }
+        assert_eq!(
+            h, 0xf059_477f_0ac4_f2f7,
+            "lake road shoulder legacy ground hash diverged"
+        );
+    }
 }

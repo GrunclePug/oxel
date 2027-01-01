@@ -113,6 +113,53 @@ fn record(walk: bool) -> Vec<f32> {
     pcm
 }
 
+/// Somebody drives off with the sound on, and a worker takes the picture of the ground
+/// meanwhile. The ears hear the same samples as when they listen alone.
+#[test]
+fn the_ears_hear_the_same_beside_the_picture_of_the_ground() {
+    let drive = |beside: bool| {
+        let options = Options::parse_from(["lab", "--map", "grounds"]);
+        let site = options.site().unwrap();
+        let mut field = Field::new(options.map, site, 42, None);
+        field.patient = true;
+        let game = Game::new(&options, site, &mut field);
+        let camera = game.view();
+        let ears = Ears::new(&game, &camera.lens(camera.target, [800, 600], f64::MIN));
+        let (tx, mut play) = Playback::new(Traffic::<SLOTS>::default());
+        let Command::Orders(mut drive) = orders(false) else {
+            unreachable!()
+        };
+        drive.helm.controls.throttle = 1.;
+        field.command(vec![
+            Command::Orders(drive),
+            Command::Sound(Some(tx)),
+            Command::Listen(ears),
+        ]);
+        let here = std::thread::current().id();
+        let mut mesh = oxel_ground::Mesh::default();
+        let mut pcm = vec![];
+        for _ in 0..60 {
+            assert!(field.step(1. / 30.));
+            if beside {
+                let (_, aside) = field.read(|view| {
+                    view.world.look(view.centre, 60., 2, &mut mesh);
+                    std::thread::current().id() != here
+                });
+                assert!(aside, "the picture held up the ears");
+            } else {
+                field.state();
+            }
+            let mut block = [0.; 3200];
+            play.fill(&mut block);
+            pcm.extend(block);
+        }
+        pcm
+    };
+    let (alone, beside) = (drive(false), drive(true));
+    assert!(alone.iter().any(|s| s.abs() > 0.005));
+    assert!(alone == beside, "other samples");
+}
+
 #[test]
 fn a_crate_rings_in_the_loading_bed_then_falls_quiet() {
     let pcm = record(false);
@@ -214,3 +261,7 @@ fn a_ridge_and_a_body_screen_the_same_sound() {
 }
 
 mod listening;
+
+mod boots;
+
+mod mud;

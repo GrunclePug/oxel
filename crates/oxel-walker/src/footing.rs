@@ -42,12 +42,17 @@ impl Bed {
             }
         };
         let normal = unit_or([-slope(half, 0.), 1., -slope(0., half)], Y);
-        let sink =
-            |load: f64| oxel_systems::person::boot::sink(ground, s, x, z, load / AREA, SOLE[1]);
+        Self::fit(s.height, normal, weight, |load| {
+            oxel_systems::person::boot::sink(ground, s, x, z, load / AREA, SOLE[1])
+        })
+    }
+    /// The same under something else than a sole. `sink` tells how deep it goes
+    /// under a load in newtons.
+    pub(crate) fn fit(top: f64, normal: Vec3, weight: f64, sink: impl Fn(f64) -> f64) -> Self {
         let deep = sink(weight);
         if deep < FIRM {
             return Self {
-                top: s.height,
+                top,
                 normal,
                 deep: 0.,
                 power: 1.,
@@ -59,7 +64,7 @@ impl Bed {
         let power = ((more / deep).ln() / 2.2_f64.ln()).clamp(0.15, 2.);
         let soft = 0.5 * (1. + power.min(1.));
         Self {
-            top: s.height,
+            top,
             normal,
             deep,
             power,

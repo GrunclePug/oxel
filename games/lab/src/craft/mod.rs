@@ -165,6 +165,41 @@ pub trait Craft: Send {
     fn rider(&mut self) -> Option<&mut oxel_walker::skeleton::Stature> {
         None
     }
+    /// A two-wheeler needs a moment to deploy the side stand before leaving.
+    fn leave_for(&mut self, _next: &'static Card) -> bool {
+        true
+    }
+    fn dismount(&self) -> Option<&'static Card> {
+        None
+    }
+    /// The side on which they get off, 1 for its left, if it matters.
+    fn off(&self) -> Option<f64> {
+        None
+    }
+    /// They got off on that side and have their hands on it.
+    fn steps_off(&mut self, _side: f64) {}
+    fn can_mount(&self) -> bool {
+        true
+    }
+    /// Nobody can get to it or into it where it is, so that [`Self::recover`] has to.
+    fn lost(&self, _world: &Domain) -> bool {
+        false
+    }
+    /// A walker can put both hands on a stopped motorcycle.
+    fn guide(&mut self, _who: Option<&mut oxel_walker::Person>, _helm: &Helm, _dt: f64) {}
+    /// What they want to take hold of is this and no thing that is nearer.
+    fn claims(&self, _who: &oxel_walker::Person) -> bool {
+        false
+    }
+    /// Their hands leave the things around them alone.
+    fn spare_things(&mut self, _spares: bool) {}
+    /// Why that did not work, for the player.
+    fn says(&self) -> Option<&'static str> {
+        None
+    }
+    fn spill(&mut self) -> Option<oxel_walker::motorcycle::Spill> {
+        None
+    }
     /// Set the feet of a remote rider without stepping the bike again.
     fn seat_rider(&mut self, _world: &Domain, _dt: f64) {}
     fn exchange(&mut self, _who: &mut oxel_walker::Person, _entering: bool) {}
@@ -174,6 +209,9 @@ pub trait Craft: Send {
     /// Put it at rest above, on or in whatever is there. `heading` runs from +Z
     /// towards +X, in radians.
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64);
+    /// Tilt one that has just been placed: over to its left, then nose down, rad. It hangs
+    /// so many metres higher and falls from there. `bars` is how far a handlebar is turned.
+    fn lay(&mut self, _tilt: [f64; 2], _above: f64, _bars: f64) {}
     /// Set it upright where it is.
     fn recover(&mut self, world: &mut Domain, at: Location, heading: f64) {
         self.place(world, at, heading);
@@ -204,6 +242,12 @@ pub trait Craft: Send {
     }
     /// What sticks to its parts now, which it carries around.
     fn wears(&mut self, _world: &mut Domain, _coats: &[Option<Arc<coats::Coated>>]) {}
+    /// Load both the machine and its rider before the next physical step.
+    fn dressed(&mut self, world: &mut Domain, shown: &Shown) {
+        if let Some(coats) = &shown.coats {
+            self.wears(world, coats);
+        }
+    }
     /// Apply self-generated exhaust soot or thermal marks to live coats in the wardrobe.
     fn mark(&mut self, _coats: &mut [Option<&mut oxel_coat::Coat>]) {}
     /// An unattended wheeled guest whose solver the scene can choose.
@@ -387,7 +431,7 @@ pub struct Shown {
     /// Their `shape` counts through the shapes of the card.
     pub parts: Vec<Part>,
     /// Loaded tyres by index into parts. The wheel and coat share the plane.
-    pub contacts: Vec<(usize, oxel_ground_render::WheelPress)>,
+    pub contacts: Vec<oxel_vehicle_render::rig::Tread>,
     /// Its wheels, if they are drawn by somebody else.
     pub hubs: Vec<(Location, [f64; 4])>,
     /// Its own shapes in place of those of the card, as many as those, and a number that
@@ -401,6 +445,8 @@ pub struct Shown {
     pub engine: Option<Engine>,
     /// Why the engine is off, in compact and full dashboard sizes.
     pub engine_note: Option<(&'static str, &'static str)>,
+    /// It lies on its side, and has to be picked up before anybody gets on.
+    pub down: bool,
     pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
@@ -431,6 +477,9 @@ pub struct Shown {
     pub slots: Vec<oxel_ground::systems::Slot>,
     /// What sticks to each part, or to the craft where it has none.
     pub coats: Option<coats::Parts>,
+    /// The same live outfit follows the rider between saddle and ground.
+    pub rider_coats: Option<coats::Parts>,
+    pub rider_from: Option<(coats::Parts, f32)>,
     /// Only the current discharge, absent between coat updates.
     pub runoff: Option<Runoff>,
     /// The other end and fraction of the same blend as the parts.
@@ -459,6 +508,7 @@ impl Shown {
             gauges: vec![],
             engine: None,
             engine_note: None,
+            down: false,
             dots: vec![],
             exhibit: None,
             exhibit_from: None,
@@ -476,6 +526,8 @@ impl Shown {
             held: None,
             slots: vec![],
             coats: None,
+            rider_coats: None,
+            rider_from: None,
             runoff: None,
             coat_from: None,
         }
@@ -527,16 +579,15 @@ impl Shown {
         {
             out.exhibit_from = Some((a.clone(), t as f32));
         }
+        out.rider_from = self
+            .rider_coats
+            .as_ref()
+            .map(|parts| (parts.clone(), t as f32));
         out.coat_from = self.coats.as_ref().map(|parts| (parts.clone(), t as f32));
         (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
         out.velocity = DVec3::from_array(self.velocity)
             .lerp(DVec3::from_array(next.velocity), t)
             .to_array();
-        for ((i, load), (j, old)) in out.contacts.iter_mut().zip(&self.contacts) {
-            if i == j {
-                *load = old.towards(*load, t as f32);
-            }
-        }
         if let (Some(a), Some(b)) = (&self.person, &next.person) {
             out.person = Some(a.blend(b, t));
         }
@@ -548,12 +599,28 @@ impl Shown {
             let at = back * DVec3::from_array(at.relative_to(s.at));
             (at, back * DQuat::from_array(turn))
         };
-        for (part, was) in out.parts.iter_mut().zip(&self.parts) {
+        // Contacts run in order of their drawn parts. Interpolate the
+        // fork and the complete wheel turn separately, even when several
+        // spokes have passed the same point between frames.
+        let mut tyres = out.contacts.iter_mut().zip(&self.contacts).peekable();
+        for (index, (part, was)) in out.parts.iter_mut().zip(&self.parts).enumerate() {
+            let tyre = tyres.next_if(|(wheel, _)| wheel.part == index);
             if part.shape == was.shape {
                 let (p, q) = within(self, was.at, was.turn);
                 let (r, s) = within(next, part.at, part.turn);
                 part.at = out.at.translated((turn * p.lerp(r, t)).to_array());
-                part.turn = (turn * q.slerp(s, t)).normalize().to_array();
+                let pose = if let Some((wheel, old)) = tyre
+                    && wheel.part == old.part
+                {
+                    let sweep = wheel.spin - old.spin;
+                    wheel.press = old.press.towards(wheel.press, t as f32);
+                    wheel.spin = old.spin + t * sweep;
+                    let fork = s * DQuat::from_rotation_x(-sweep);
+                    q.slerp(fork, t) * DQuat::from_rotation_x(t * sweep)
+                } else {
+                    q.slerp(s, t)
+                };
+                part.turn = (turn * pose).normalize().to_array();
             }
         }
         for (now, was) in out.hubs.iter_mut().zip(&self.hubs) {

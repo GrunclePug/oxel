@@ -3,7 +3,7 @@ use crate::rig::{DT, wheel_surface};
 use anyhow::{Result, ensure};
 use oxel_coat::Base;
 use oxel_ground::{
-    Ground, Location, Worn,
+    Domain, Ground, Location, Worn,
     systems::{Push, ground::Surface, pieces::Pieces, state},
 };
 use oxel_vehicle::{
@@ -34,6 +34,8 @@ pub struct Rig {
     pub body: Vehicle,
     pub coats: Vec<Worn>,
     pub park: Parking,
+    /// Whoever has their hands on it.
+    pub hold: oxel_walker::motorcycle::Hold,
     // The requested solver for this tick. Vehicle carries the one that
     // actually ran, including fallback, across both ticks and saves.
     detail: Detail,
@@ -41,12 +43,16 @@ pub struct Rig {
     pub(super) pending: Push,
     // Rebuilt once from the saved build. The solver recognises its
     // geometry by the identity of the shared piece list.
-    solid: Option<Pieces>,
+    // With somebody in it, and without.
+    solid: [Option<Pieces>; 2],
     #[cfg(test)]
     pub(super) pushes: Vec<Push>,
     // Transient edge since the last handoff to the writer.
     left: bool,
     sleeping: bool,
+    // Whether the driver wants to get off a motorcycle.
+    parts: bool,
+    parting: oxel_walker::motorcycle::Parting,
 }
 
 #[derive(Default)]
@@ -57,6 +63,21 @@ impl Ground for Concrete {
     }
 }
 impl Road for Concrete {}
+
+/// The height and the water of the world from a place, to put something down there.
+struct Dry<'a>(&'a Domain, Location);
+impl Ground for Dry<'_> {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        let here = self.0.sample(self.1.translated([x, 0., z]));
+        Surface {
+            height: here.height - self.1.local[1],
+            water_depth: here.water,
+            normal: here.normal,
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Dry<'_> {}
 
 impl Rig {
     pub fn new(id: usize) -> Self {
@@ -76,13 +97,16 @@ impl Rig {
             },
             coats: vec![],
             park: Parking::default(),
+            hold: Default::default(),
             detail: Detail::Full,
             pending: Push::default(),
-            solid: None,
+            solid: [None, None],
             #[cfg(test)]
             pushes: vec![],
             left: false,
             sleeping: false,
+            parts: false,
+            parting: Default::default(),
         }
     }
 
@@ -94,6 +118,8 @@ impl Rig {
             "no key for this vehicle"
         );
         self.seat.driver = Some(player);
+        self.seat.controls.engine_off = false;
+        self.body.side_stand(false);
         self.detail = Detail::Full;
         self.park.wake();
         Ok(())
@@ -101,16 +127,59 @@ impl Rig {
 
     pub fn drive(&mut self, player: u64, input: Controls) -> Result<()> {
         ensure!(self.seat.driver == Some(player), "not driving this vehicle");
+        self.body.side_stand(false);
+        self.parts = false;
         self.seat.controls = input;
         Ok(())
+    }
+
+    /// Nobody can pick it up where it lies.
+    pub fn lost(&self, world: &Domain) -> bool {
+        let at = self.seat.origin.translated(self.body.position);
+        self.hold.lost(&self.body, world.sample(at).water)
+    }
+
+    /// Set it upright on dry ground, as near as there is any.
+    pub fn rescue(&mut self, world: &mut Domain) {
+        let origin = self.seat.origin;
+        let [x, z] = self.body.dry(&Dry(world, origin));
+        world.load_ground_at(origin.translated([x, 0., z]));
+        let ground = Dry(world, origin);
+        let yaw = self.body.faces([x, z], self.body.yaw(), &ground);
+        self.body.relocate(x, z, yaw, &Dry(world, origin));
+        world.let_go(self.body.first);
+        if self.seat.driver.is_none() {
+            self.body.rest_on_stand();
+        }
+        self.hold = Default::default();
+        self.park.wake();
+    }
+
+    pub fn ready_to_leave(&mut self) -> bool {
+        if self.parting.lets_go(&self.body) {
+            return true;
+        }
+        self.parts = true;
+        self.brake();
+        self.seat.controls.steer = 0.;
+        self.body.side_stand(true);
+        false
+    }
+
+    /// One tick in which the driver may be waiting to get off.
+    pub fn waits(&mut self, dt: f64) {
+        let wants = self.parts && self.seat.driver.is_some();
+        self.parting.step(wants, &self.body, dt);
     }
 
     pub fn leave(&mut self, player: u64) {
         if self.seat.driver == Some(player) {
             self.seat.driver = None;
             self.left = true;
+            self.body.release_rider();
             self.seat.controls = Controls {
                 brake: true,
+                engine_off: self.body.stance.is_some(),
                 tyre: self.seat.controls.tyre,
                 ..Controls::default()
             };
@@ -180,7 +249,14 @@ impl Rig {
             pending.six.into_iter().all(f64::is_finite),
             "bad vehicle push"
         );
-        let (body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        let (mut body, park) = oxel_vehicle::state::decode(&vehicle)?;
+        let mut seat = seat;
+        if seat.driver.is_none() && body.stance.is_some() && !seat.controls.engine_off {
+            // Older rigs did not distinguish a parked bike from one with a
+            // rider at the controls. An upright one was left on its stand.
+            seat.controls.engine_off = true;
+            body.rest_on_stand();
+        }
         ensure!(
             raw_coats.is_empty() || raw_coats.len() == body.wheels.len(),
             "incompatible wheel coat count"
@@ -206,8 +282,11 @@ impl Rig {
             pending,
             detail: Detail::Full,
             sleeping: park.asleep(),
+            parts: false,
+            parting: Default::default(),
             park,
-            solid: None,
+            hold: Default::default(),
+            solid: [None, None],
             #[cfg(test)]
             pushes: vec![],
             left: false,
@@ -261,6 +340,8 @@ impl Rig {
                 .iter()
                 .map(|w| (at(w.position), w.orientation))
                 .collect(),
+            stand: (self.body.stand_travel() * 255.).round() as u8,
+            squat: [0; 2],
             asleep: self.park.asleep(),
         }
     }
@@ -287,6 +368,8 @@ impl Rig {
         let mut rig = Self::new(id);
         rig.body = Vehicle::new(build);
         rig.body.first = first;
+        rig.body.rest_on_stand();
+        rig.seat.controls.engine_off = rig.body.stance.is_some();
         rig.coats = crate::rig::wheel_coats(&rig.body);
         rig.seat.origin = at;
         rig
@@ -324,11 +407,17 @@ impl oxel_bodies::bumps::Mover for Rig {
     fn solid(&mut self) -> Vec<(oxel_ground::systems::Body, Pieces)> {
         let at = oxel_ground::Guest::at(self);
         let body = oxel_bodies::bumps::vehicle_body(&self.body, at, DT);
-        let pieces = self.solid.get_or_insert_with(|| {
+        let alone = self.seat.driver.is_none();
+        let pieces = self.solid[usize::from(alone)].get_or_insert_with(|| {
             // The shell and fixed hubs stand in for the vehicle in body and
             // trunk contacts. Letting them intercept thrown soil feeds the
             // tyres' own spray back into the ruts and pushes the truck again.
-            let full = self.body.build.pieces();
+            let build = &self.body.build;
+            let full = if alone {
+                build.pieces_alone()
+            } else {
+                build.pieces()
+            };
             Pieces::new(full.iter().cloned().map(|mut p| {
                 p.meets.grains = false;
                 p
@@ -473,5 +562,41 @@ fn restored_sedan_brakes_like_the_same_rig_that_kept_driving() -> Result<()> {
         }
     }
     assert_eq!(back.encode()?, running.encode()?);
+    Ok(())
+}
+
+#[test]
+fn an_empty_motorcycle_needs_its_stand_after_a_restart() -> Result<()> {
+    let mut bike = Rig::on_map(1, Location::ZERO, 8, oxel_vehicle::fleet::motorcycle());
+    bike.take(1, Keys::Owner)?;
+    bike.drive(
+        1,
+        Controls {
+            brake: true,
+            ..Controls::default()
+        },
+    )?;
+    for _ in 0..120 {
+        bike.step(&mut Concrete);
+    }
+    for _ in 0..240 {
+        if bike.ready_to_leave() {
+            break;
+        }
+        bike.step(&mut Concrete);
+    }
+    assert!(bike.body.stand_shoe().is_some());
+    bike.leave(1);
+    for _ in 0..480 {
+        bike.step(&mut Concrete);
+    }
+    for mut rig in [bike.clone(), Rig::decode(&bike.encode()?)?] {
+        for _ in 0..480 {
+            rig.step(&mut Concrete);
+        }
+        assert!(rig.body.stand_load() > 100. && !rig.body.fallen);
+        assert_eq!(rig.body.feet(), [0.; 2]);
+        assert!((rig.body.mass() - 204.).abs() < 1e-5);
+    }
     Ok(())
 }

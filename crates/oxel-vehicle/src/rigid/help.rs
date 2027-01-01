@@ -8,7 +8,7 @@ pub enum DrivingHelp {
     Off,
     /// Only systems fitted to this build.
     Some,
-    /// Also let a driver manage slip, steering and the rider's clutch.
+    /// Also let a driver manage slip and steering. Motorcycles always use a rider.
     #[default]
     Full,
 }

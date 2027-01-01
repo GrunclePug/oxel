@@ -5,7 +5,7 @@ mod store;
 use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
-        bumps::{self, Bumps, Moves},
+        bumps::{Bumps, Moves},
         coats::{TrunkCoat, Wardrobe},
         exhibit::{self, Exhibit},
         poles::{self, Poles},
@@ -40,6 +40,7 @@ use oxel_vehicle::{
     Detail,
     traffic::{Candidate, Traffic},
 };
+use oxel_walker::room;
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
@@ -204,6 +205,15 @@ pub enum Command {
     /// Get into this craft. One that is not in the world yet is put beside the
     /// one the player leaves.
     Enter(&'static Card),
+    /// Put a craft down in any attitude, for a replay. See [`Craft::lay`].
+    Lay {
+        card: &'static Card,
+        at: Location,
+        heading: f64,
+        tilt: [f64; 2],
+        above: f64,
+        bars: f64,
+    },
     Reset(&'static Map, &'static Site),
     /// The player confirmed this particular place, even if travel is in flight.
     Fresh(&'static Map, &'static Site),
@@ -223,6 +233,8 @@ pub enum Command {
 pub struct Report {
     pub remote: Option<Arc<crate::join::Remote>>,
     pub notice: Option<&'static str>,
+    /// Why their motorcycle does not do what they want of it.
+    pub says: Option<&'static str>,
     pub offline: bool,
     pub save_error: Option<Arc<str>>,
     pub features: Features,
@@ -474,6 +486,7 @@ impl Field {
             report: Report {
                 remote: None,
                 notice: None,
+                says: None,
                 offline: false,
                 save_error: None,
                 features: Features::default(),
@@ -628,6 +641,7 @@ impl Field {
         self.report.notice = link
             .lagging
             .then_some("World saves are over five seconds behind");
+        self.report.says = link.says.map(|why| why.line());
         if link.target.kind.key() != card.key {
             let link = self.link.take().expect("session");
             if let Some(wardrobe) = &mut self.wardrobe {
@@ -733,6 +747,13 @@ impl Field {
             woods.grow(&mut self.world);
         }
         self.look();
+    }
+    /// Set a craft upright where it is, or where it can stand.
+    fn recover(&mut self, i: usize) {
+        let craft = &mut self.crafts[i].1;
+        let here = craft.show(&self.world);
+        self.world.load_ground_at(here.at);
+        craft.recover(&mut self.world, here.at, here.heading());
     }
     /// One that is not in the world yet.
     fn fetch(&mut self, card: &'static Card) -> Box<dyn Craft> {
@@ -922,6 +943,18 @@ impl Field {
         self.whites = weather::Whites::default();
         self.look();
     }
+    /// The key takes hold of whatever they can reach. A motorcycle that lies there comes before
+    /// the wheel stop beside it, or they pull at that.
+    fn choose_hold(&mut self) {
+        let bike = self.crafts.iter().position(|(c, _)| c.key == "motorcycle");
+        let claims = bike.is_some_and(|i| {
+            let both = self.crafts.get_disjoint_mut([self.helm, i]);
+            both.is_ok_and(|[(_, walker), (_, bike)]| {
+                walker.walker().is_some_and(|who| bike.claims(who))
+            })
+        });
+        self.crafts[self.helm].1.spare_things(claims);
+    }
     fn enter(&mut self, card: &'static Card) {
         // The yard for new ships is on the map, and so is the pickup.
         if self.home.is_some()
@@ -935,8 +968,28 @@ impl Field {
         if !self.report.map.takes(card) || here.sealed() || jumps {
             return;
         }
+        if let Some(i) = self
+            .crafts
+            .iter()
+            .position(|(c, craft)| *c == card && !craft.can_mount())
+        {
+            // It says why, or comes out of where nobody gets to it.
+            self.recover(i);
+            if !self.crafts[i].1.can_mount() {
+                return;
+            }
+        }
+        if self.crafts[self.helm].0 != card && !self.crafts[self.helm].1.leave_for(card) {
+            return;
+        }
         let leaving = self.helm;
+        let stands = if card.is_person() {
+            self.crafts[leaving].1.off()
+        } else {
+            None
+        };
         let known = self.crafts.iter().position(|(c, _)| *c == card);
+        let mut holds = None;
         self.helm = known.unwrap_or_else(|| {
             let (from, craft) = &self.crafts[self.helm];
             let here = craft.show(&self.world);
@@ -962,7 +1015,27 @@ impl Field {
                 })
             };
             // And into no gap between two things, or they lie across both.
-            let clear = |at: &Location| dry(at) && bumps::is_free(&self.world, *at, 0.35);
+            let clear = |at: &Location| dry(at) && room::is_free(&self.world, *at, room::WIDE);
+            // Step off beside the bar first, within reach to lead
+            // the bike. Keep the usual dry, clear fallback positions.
+            if from.key == "motorcycle" && card.is_person() {
+                let left = DQuat::from_array(here.turn) * DVec3::X;
+                let side = stands.unwrap_or(if left.y > 0.5 { -1. } else { 1. });
+                // Nor among the other crafts.
+                let space = |at: &Location| {
+                    self.report.crafts.iter().all(|c| {
+                        let [x, _, z] = c.at.relative_to(*at);
+                        c.card == *from || x.hypot(z) > 0.6 * (c.card.reach + card.reach)
+                    })
+                };
+                let (heading, wades) = (here.heading(), self.exit.wades);
+                if let Some((side, at)) =
+                    room::beside(&self.world, here.at, heading, side, wades, space)
+                {
+                    holds = stands.map(|_| side);
+                    return self.put(card, at, heading - side * 0.5 * PI);
+                }
+            }
             let sides = [0., PI, 0.5 * PI, -0.5 * PI, 0.25 * PI, 0.75 * PI].map(beside);
             let find = |good: &dyn Fn(&Location) -> bool| sides.into_iter().find(good);
             if card.is_person()
@@ -983,6 +1056,9 @@ impl Field {
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
+        if let Some(side) = holds {
+            self.crafts[leaving].1.steps_off(side);
+        }
         if let Ok([(_, from), (_, into)]) = self.crafts.get_disjoint_mut([leaving, self.helm]) {
             if let Some(person) = from.walker() {
                 into.exchange(person, true);
@@ -1113,9 +1189,7 @@ impl Field {
             wardrobe.dress(&mut self.world, &mut crafts, &settings, due, self.patient);
             for ((_, craft), shown) in self.crafts.iter_mut().zip(&mut crafts) {
                 wardrobe.mark(shown, |coats| craft.mark(coats));
-                if let Some(coats) = &shown.coats {
-                    craft.wears(&mut self.world, coats);
-                }
+                craft.dressed(&mut self.world, shown);
             }
             if let Some(link) = &mut self.link
                 && let Some(remote) = &mut self.report.remote
@@ -1329,7 +1403,9 @@ impl Field {
                 .as_mut()
                 .expect("joined")
                 .select(card, &self.report.crafts[self.helm]),
-            Command::Rescue if self.link.is_some() => {}
+            Command::Rescue if self.link.is_some() => {
+                self.link.as_mut().expect("joined").rescue();
+            }
             Command::Orders(orders) => self.orders = Some(orders),
             Command::Sound(feed) => {
                 self.sound.feed = feed;
@@ -1348,16 +1424,32 @@ impl Field {
                 if self.home.is_some() && self.here().flight.is_some() {
                     self.travel(Move::Home);
                 }
-                let (_, craft) = &mut self.crafts[self.helm];
-                let here = craft.show(&self.world);
-                self.world.load_ground_at(here.at);
-                craft.recover(&mut self.world, here.at, here.heading());
+                self.recover(self.helm);
+                if self.crafts[self.helm].0.is_person() {
+                    for i in 0..self.crafts.len() {
+                        if i != self.helm && self.crafts[i].1.lost(&self.world) {
+                            self.recover(i);
+                        }
+                    }
+                }
                 self.strokes.0.clear();
             }
             Command::Enter(card) => {
                 if self.report.site.show.is_none() {
                     self.enter(card);
                 }
+            }
+            Command::Lay { .. } if self.link.is_some() => {}
+            Command::Lay {
+                card,
+                at,
+                heading,
+                tilt,
+                above,
+                bars,
+            } => {
+                let i = self.put(card, at, heading);
+                self.crafts[i].1.lay(tilt, above, bars);
             }
             Command::Reset(map, site) => self.reset(map, site),
             Command::Fresh(map, site) => {
@@ -1540,6 +1632,9 @@ impl Field {
         self.world
             .set_weather(orders.rain, orders.temperature, orders.tide);
         self.world.set_wind(orders.wind);
+        let (toward, beam) = self.report.map.sunbeam();
+        let beam = if orders.rain > 0. { 0. } else { beam };
+        self.world.set_sun(toward, beam);
     }
 }
 
@@ -1688,6 +1783,9 @@ impl Simulation for Field {
                 craft.attend(worker);
             }
         }
+        if on_foot && self.link.is_none() {
+            self.choose_hold();
+        }
         let helm = self.hands(orders.helm, dt);
         for (i, (_, craft)) in self.crafts.iter_mut().enumerate() {
             craft.steer((i == self.helm).then_some(&helm), dt);
@@ -1753,6 +1851,18 @@ impl Simulation for Field {
                 self.sound.saw(Some((cut_at, dbh)));
             }
         }
+        if self.link.is_none() {
+            let bike = self.crafts.iter().position(|(c, _)| c.key == "motorcycle");
+            if let Some(i) = bike
+                && let Ok([(_, walker), (_, bike)]) = self.crafts.get_disjoint_mut([self.helm, i])
+            {
+                let who = if on_foot { walker.walker() } else { None };
+                bike.guide(who, &helm, dt);
+            }
+            // The way out for whoever is stuck comes before anything about the bike.
+            let who = self.crafts[self.helm].1.says();
+            self.report.says = who.or(bike.and_then(|i| self.crafts[i].1.says()));
+        }
         self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
             woods.grow(&mut self.world);
@@ -1788,6 +1898,20 @@ impl Simulation for Field {
             .step_among_at(pickup, dt, drive, focus, &mut guests);
         drop(guests);
         drop(met);
+        if self.link.is_none()
+            && let Some(release) = self.crafts[self.helm].1.spill()
+        {
+            let card = Card::find("person").expect("the rider can get off");
+            self.helm = self.put(card, release.pose.place, 0.);
+            let rider = self.crafts[self.helm]
+                .1
+                .walker()
+                .expect("the walker just placed");
+            release.land(rider);
+            self.taps.0.clear();
+        } else if let Some(next) = self.crafts[self.helm].1.dismount() {
+            self.enter(next);
+        }
         self.session(Some(helm), dt);
         // Refresh bench grips after the step so rendered hands never lag moving tools by one tick.
         if self.crafts[self.helm].0.bench {
@@ -1823,15 +1947,29 @@ impl Simulation for Field {
     }
 
     fn state(&mut self) -> Report {
+        self.read(|_| ()).0
+    }
+
+    /// Both only read the finished step: the ears listen while a worker notes what changed on
+    /// the ground.
+    fn read<R: Send>(&mut self, take: impl FnOnce(View<'_>) -> R + Send) -> (Report, R) {
         self.check_store();
         self.look();
-        self.sound.publish(
-            &self.world,
-            &self.crafts,
-            &self.report,
-            self.bodies.as_ref(),
+        let mut sound = std::mem::take(&mut self.sound);
+        let view = self.view();
+        let (taken, ()) = Domain::meanwhile(
+            || take(view),
+            || {
+                sound.publish(
+                    &self.world,
+                    &self.crafts,
+                    &self.report,
+                    self.bodies.as_ref(),
+                );
+            },
         );
-        self.report.clone()
+        self.sound = sound;
+        (self.report.clone(), taken)
     }
 
     fn view(&self) -> View<'_> {
@@ -2196,6 +2334,28 @@ pub(crate) mod tests {
         assert!(field.tune(&coats(true)).is_empty());
         field.look();
         assert!(pickup(&field).upgrade().is_some());
+    }
+
+    impl Field {
+        /// See [`crate::sound::Link::looked_at`].
+        pub(crate) fn looked_at(&mut self) -> [bool; crate::craft::FLEET.len()] {
+            self.sound.looked_at()
+        }
+        /// Leave a craft there without anybody in it.
+        pub(crate) fn park(&mut self, card: &'static Card, at: Location) {
+            self.put(card, at, 0.);
+        }
+        /// Every craft with wheels, and whether it makes a sound or holds the player.
+        pub(crate) fn road_sounds(&self) -> Vec<(&'static Card, bool)> {
+            let sounds = |(i, (card, craft)): (usize, &(&'static Card, Box<dyn Craft>))| {
+                let Some(crate::sound::Source::Road(v)) = craft.source(&self.world) else {
+                    return None;
+                };
+                let machine = oxel_machine_sound::Machine::vehicle(Default::default(), v);
+                Some((*card, i == self.helm || !machine.is_silent()))
+            };
+            self.crafts.iter().enumerate().filter_map(sounds).collect()
+        }
     }
 
     /// A world makes no tick before somebody plays. Here they do, and step on it this much.
@@ -2636,6 +2796,267 @@ pub(crate) mod tests {
         for _ in 0..60 {
             assert!(field.step(DT));
             assert_eq!(field.world.guest_steps(), 0);
+        }
+    }
+
+    /// Take the bar in the same field as loose props and other craft.
+    /// The regular grab key must reach the bike after a normal dismount.
+    #[test]
+    fn the_walker_takes_hold_after_stepping_off_the_motorcycle() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut field = grounds();
+            let machine = Card::find("motorcycle").unwrap();
+            let walker = Card::find("person").unwrap();
+            let start = Location::new(2., 0., -23.);
+            field.put(machine, start, 0.);
+            field.command(vec![Command::Enter(machine), drives(0.)]);
+            for _ in 0..hz {
+                assert!(field.step(dt));
+            }
+            let bike = field.helm;
+            field.command(vec![Command::Enter(walker)]);
+            for _ in 0..hz {
+                assert!(field.step(dt));
+            }
+            assert_ne!(field.helm, bike);
+            let Command::Orders(o) = drives(0.) else {
+                unreachable!()
+            };
+            field.command(vec![Command::Tap(Helm {
+                tapped: [egui::Key::F].into_iter().collect(),
+                ..o.helm
+            })]);
+            let from = field.crafts[bike].1.show(&field.world).at;
+            for k in 0..hz * 4 {
+                if k == hz * 3 / 2 {
+                    field.command(vec![drives(1.)]);
+                }
+                assert!(field.step(dt));
+                if k >= hz * 3 / 2 && k % (hz / 5) == 0 {
+                    let who = field.crafts[field.helm].1.walker().unwrap();
+                    assert!(
+                        who.hands.iter().all(Option::is_some),
+                        "{hz} Hz at {k}, feet {:?}, hips {:?}, lying {}, swimming {}, tools {}",
+                        who.footing(),
+                        who.hips().relative_to(from),
+                        who.lies(),
+                        who.swims(),
+                        who.shovel.is_some()
+                    );
+                    assert!(who.grounded());
+                }
+            }
+            let after = field.crafts[bike].1.show(&field.world);
+            let travel = after.at.relative_to(from);
+            assert!(
+                travel[2] > 0.9 && travel[0].abs() < 0.8,
+                "{hz} Hz moved {travel:?}"
+            );
+            assert!(after.seated.is_empty());
+        }
+    }
+
+    /// The picture of the player: they knelt at a wheel stop with both hands on it for good,
+    /// and the motorcycle lay beside them.
+    #[test]
+    fn the_key_picks_up_the_motorcycle_and_not_the_wheel_stop() {
+        let [machine, person] = ["motorcycle", "person"].map(|c| Card::find(c).unwrap());
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            let mut field = grounds();
+            field.command(vec![Command::Enter(person), drives(0.)]);
+            assert!(field.step(dt));
+            let lays = |card, [x, z]: [f64; 2], heading, lean, above| Command::Lay {
+                card,
+                at: Location::new(x, 0., z),
+                heading,
+                tilt: [lean, 0.],
+                above,
+                bars: 0.,
+            };
+            field.command(vec![
+                lays(machine, [38.8, -2.5], 0.1, -1.3, 0.05),
+                lays(person, [36.74, -1.99], 1.81, 0., 0.),
+            ]);
+            for tick in 0..14 * hz {
+                if tick == 3 * hz / 2 {
+                    let Command::Orders(o) = drives(0.) else {
+                        unreachable!()
+                    };
+                    field.command(vec![Command::Tap(Helm {
+                        tapped: [egui::Key::F].into_iter().collect(),
+                        ..o.helm
+                    })]);
+                }
+                assert!(field.step(dt));
+            }
+            let bike = field.crafts.iter().find(|(c, _)| *c == machine).unwrap();
+            let shown = bike.1.show(&field.world);
+            let (turn, at) = (shown.turn, shown.at);
+            let up = glam::DQuat::from_array(turn) * glam::DVec3::Y;
+            let who = field.crafts[field.helm].1.walker().unwrap();
+            let gap = who.hips().relative_to(at);
+            assert!(up.y > 0.9, "{hz} Hz: up {up:.2}, they are at {gap:.1?}");
+        }
+    }
+
+    #[test]
+    fn a_walker_can_pick_up_the_bike_after_letting_go_in_motion() {
+        let machine = Card::find("motorcycle").unwrap();
+        let person = Card::find("person").unwrap();
+        for hz in [30, 60, 144] {
+            let mut field = grounds();
+            let dt = 1. / f64::from(hz);
+            let start = Location::new(43.5, 0., 8.);
+            field.put(machine, start, 0.);
+            field.command(vec![Command::Enter(machine), drives(0.)]);
+            let bike = field.helm;
+            let advance = |f: &mut Field, secs: f64| {
+                for _ in 0..(secs / dt).round() as u32 {
+                    assert!(f.step(dt));
+                }
+            };
+            let grab = |f: &mut Field| {
+                let Command::Orders(o) = drives(0.) else {
+                    unreachable!()
+                };
+                f.command(vec![
+                    Command::Tap(Helm {
+                        tapped: [egui::Key::F].into_iter().collect(),
+                        ..o.helm
+                    }),
+                    drives(0.),
+                ]);
+            };
+            advance(&mut field, 1.);
+            field.command(vec![Command::Enter(person)]);
+            advance(&mut field, 1.);
+            assert_ne!(field.helm, bike);
+            grab(&mut field);
+            advance(&mut field, 1.2);
+            field.command(vec![drives(1.)]);
+            advance(&mut field, 1.3);
+            let rolls = field.crafts[bike].1.show(&field.world);
+            assert!(
+                glam::DVec3::from(rolls.velocity).length() > 0.8,
+                "{hz} Hz {:?}",
+                rolls.velocity
+            );
+            grab(&mut field);
+            advance(&mut field, 2.4);
+            let fallen = field.crafts[bike].1.show(&field.world);
+            assert!(!field.crafts[bike].1.can_mount(), "{hz} Hz stayed up");
+            grab(&mut field);
+            advance(&mut field, 10.);
+            let raised = field.crafts[bike].1.show(&field.world);
+            let up = glam::DQuat::from_array(raised.turn) * glam::DVec3::Y;
+            // The line on which the tyres stand. The rest of it comes up over that.
+            let tyres = |s: &crate::craft::Shown| {
+                let down = glam::DQuat::from_array(s.turn) * glam::DVec3::NEG_Y;
+                s.at.translated((0.853 * down).to_array())
+            };
+            let [dx, _, dz] = tyres(&raised).relative_to(tyres(&fallen));
+            let dragged = dx.hypot(dz);
+            assert!(
+                field.crafts[bike].1.can_mount() && up.y > 0.9 && dragged < 0.8,
+                "{hz} Hz, up {up:?}, dragged {dragged} m"
+            );
+            let who = field.crafts[field.helm].1.walker().unwrap();
+            assert!(who.grounded());
+        }
+    }
+
+    #[test]
+    fn the_rider_leaves_the_motorcycle_once_in_the_playing_field() {
+        use oxel_bodies::{Pose, Shape as BodyShape, Solid};
+        use oxel_walker::skeleton::Joint;
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            for crash in [false, true] {
+                let mut field = grounds();
+                let machine = Card::find("motorcycle").unwrap();
+                let walker = Card::find("person").unwrap();
+                // A clear run on the rolled apron. Its first marker posts
+                // and wheel stops are beyond the wall.
+                let start = Location::new(2., 0., -23.);
+                field.put(machine, start, 0.);
+                if crash {
+                    let wall = Solid::new(BodyShape::cuboid([4., 1., 0.35]), 2400.);
+                    field.bodies.as_ref().unwrap().lay(
+                        &mut field.world,
+                        wall,
+                        Pose::at(start.translated([0., 1., 14.])),
+                        true,
+                    );
+                }
+                field.command(vec![
+                    Command::Enter(machine),
+                    drives(if crash { 1. } else { 0. }),
+                ]);
+                for _ in 0..hz {
+                    assert!(field.step(dt));
+                }
+                assert_eq!(field.crafts[field.helm].0.key, machine.key);
+                if !crash {
+                    field.command(vec![Command::Enter(walker)]);
+                }
+                let bike = field.helm;
+                for _ in 0..6 * hz {
+                    let before = field.crafts[bike].1.show(&field.world);
+                    let seat = before.seated.first().expect("rider still in the saddle");
+                    let hip = seat
+                        .place
+                        .translated(seat.joints[Joint::Pelvis as usize].at);
+                    assert!(field.step(dt));
+                    if field.helm == bike {
+                        continue;
+                    }
+                    assert_eq!(field.crafts[field.helm].0.key, walker.key);
+                    let who = field.crafts[field.helm]
+                        .1
+                        .walker()
+                        .expect("released walker");
+                    let gap = DVec3::from(who.hips().relative_to(hip)).length();
+                    let speed = DVec3::from(who.velocity()).length();
+                    let falls = who.books().falls;
+                    eprintln!(
+                        "{hz} Hz, crash={crash}, gap {gap} m, velocity {speed} m/s, incoming {:?}, falls {falls}",
+                        before.velocity
+                    );
+                    assert_eq!(who.lies(), crash);
+                    if crash {
+                        let incoming = DVec3::from(before.velocity);
+                        // A changing frame can carry the pelvis through
+                        // one time step between the two displayed poses.
+                        assert!(speed > 3. && who.velocity()[2] > 2.);
+                        assert!(gap < dt * (incoming.length() + 2.) + 0.15);
+                        assert_eq!(falls, 1);
+                    } else {
+                        assert!(speed < 0.1 && gap > 0.65);
+                        assert_eq!(falls, 0);
+                    }
+                    let after = field.crafts[bike].1.show(&field.world);
+                    assert!(after.seated.is_empty());
+                    field.command(vec![drives(0.)]);
+                    for _ in 0..hz / 4 {
+                        assert!(field.step(dt));
+                    }
+                    assert_eq!(
+                        field.crafts.iter().filter(|(c, _)| c.is_person()).count(),
+                        1
+                    );
+                    assert_eq!(
+                        field.crafts[field.helm].1.walker().unwrap().books().falls,
+                        falls
+                    );
+                    break;
+                }
+                assert_ne!(
+                    field.helm, bike,
+                    "{hz} Hz, crash={crash}, rider stayed on board"
+                );
+            }
         }
     }
 

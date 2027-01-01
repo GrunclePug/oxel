@@ -10,6 +10,20 @@ pub fn walk_to_run(weight: f64) -> f64 {
     2.05 * weight.max(0.02).powf(0.29)
 }
 
+/// The slowest walk that the fit below holds for, m/s.
+const SLOWEST: f64 = 0.25;
+
+/// Metres from one step to the next of somebody who goes at `pace`, in a hurry or not.
+pub(crate) fn covers(pace: f64, weight: f64, hurry: bool) -> f64 {
+    let v = pace.max(SLOWEST);
+    let gait = if v > walk_to_run(weight) {
+        Gait::run(v, weight, hurry)
+    } else {
+        Gait::walk(v, weight)
+    };
+    v * gait.step
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gait {
     pub run: bool,
@@ -31,7 +45,7 @@ impl Gait {
     /// 1998). Share of the stride on the ground, and both against weight:
     /// Donelan and Kram 1997, 0.25 to 1.9 m/s and a quarter to all of the weight.
     pub fn walk(speed: f64, weight: f64) -> Self {
-        let v = speed.clamp(0.25, 2.6);
+        let v = speed.clamp(SLOWEST, 2.6);
         let w = weight.clamp(0.1, 1.5);
         let step = 0.625 * w.powf(0.09) / v.sqrt();
         let share = (0.60 + 0.052 / v.max(0.3) - 0.07 * (1. - w)).clamp(0.53, 0.77);

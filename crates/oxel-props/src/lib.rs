@@ -620,7 +620,8 @@ impl Things {
                         let gap = away(held.now.0, mover.at);
                         let reach = stood[which as usize].reach();
                         if held.slot.is_none() && gap < mover.needs(reach, &rules) {
-                            self.coming.push((gap, which));
+                            // A long one is as near as its end.
+                            self.coming.push((gap - reach, which));
                         }
                     }
                 }
@@ -670,7 +671,7 @@ impl Things {
             if !stays {
                 own.slot = None;
                 for slot in &raised.slots {
-                    bodies.remove(world, *slot);
+                    bodies.put_away(world, *slot);
                 }
             }
             stays
@@ -689,7 +690,7 @@ impl Things {
             if !alone || !bodies.rests(world, *slot) {
                 return true;
             }
-            bodies.remove(world, *slot);
+            bodies.put_away(world, *slot);
             own.slot = None;
             false
         });

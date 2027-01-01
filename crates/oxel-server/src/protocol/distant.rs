@@ -49,6 +49,23 @@ impl Frame {
     pub(super) fn wheels(&mut self) -> std::io::Result<()> {
         let eye = self.observer();
         for row in &mut self.guests {
+            if row.kind == Kind::Person {
+                let p = &row.pose;
+                let count = p.hubs.len();
+                let unit = |q| (DQuat::from_array(q).length_squared() - 1.).abs() <= 1e-5;
+                // Only two hands on a bike, a complete fall or no extra pivots.
+                if !matches!(count, 0 | 2 | oxel_walker::skeleton::MAJOR_JOINTS)
+                    || !unit(p.turn)
+                    || !p.velocity.into_iter().all(f64::is_finite)
+                    || !p.at.local.into_iter().all(f64::is_finite)
+                    || p.hubs
+                        .iter()
+                        .any(|&(at, q)| !unit(q) || !at.local.into_iter().all(f64::is_finite))
+                {
+                    return Err(state::invalid("invalid walker picture"));
+                }
+                continue;
+            }
             let Some(build) = row.kind.build() else {
                 continue;
             };
@@ -114,6 +131,7 @@ mod tests {
             dug: [0; SEATS],
             prints: None,
             lag_ms: 0,
+            says: None,
             cells: vec![],
             area: Window::new(Location::ZERO, [0; 32]),
         }
@@ -130,7 +148,10 @@ mod tests {
             Kind::Rally,
         ] {
             for (z, closing, short) in [(110., 5., true), (80., 25., false), (30., 0., false)] {
-                let original = view(z, closing, kind);
+                let mut original = view(z, closing, kind);
+                if kind == Kind::Motorcycle {
+                    original.guests[1].pose.stand = 137;
+                }
                 let seats = original.guests.clone();
                 let full = miniz_oxide::deflate::compress_to_vec_zlib(
                     &state::encode(*b"VIEW", VERSION, &original)?,
@@ -155,6 +176,7 @@ mod tests {
                     assert_eq!(got.pose.at, sent.pose.at);
                     assert_eq!(got.pose.velocity, sent.pose.velocity);
                     assert_eq!(got.pose.turn, sent.pose.turn);
+                    assert_eq!(got.pose.stand, sent.pose.stand);
                     assert_eq!(got.pose.hubs.len(), sent.pose.hubs.len());
                     for (a, b) in sent.pose.hubs.iter().zip(&got.pose.hubs) {
                         assert!(DVec3::from(a.0.relative_to(b.0)).length() < 0.001);

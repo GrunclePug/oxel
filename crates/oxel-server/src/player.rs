@@ -285,6 +285,7 @@ fn redial_keeps_the_assigned_seat_and_drops_the_stale_view() -> Result<()> {
                     cells: vec![],
                     prints: None,
                     lag_ms: 0,
+                    says: None,
                 }
                 .pages(),
             );
@@ -341,12 +342,13 @@ fn leaving_and_returning_between_pictures_retires_drawn_cells() {
             dug: [0; SEATS],
             prints: None,
             lag_ms: 0,
+            says: None,
             cells: vec![],
             area: Window::new(at, [0; 32]),
         }
     };
     mail.input.drive.steer = 1.;
-    mail.input.run = true;
+    mail.input.run = crate::Run::Distance;
     mail.input.crew.row = [true; 2];
     mail.input.lift = 1;
     mail.input.action = Some(Action::Grab);
@@ -354,7 +356,7 @@ fn leaving_and_returning_between_pictures_retires_drawn_cells() {
     let stopped = mail.controls();
     assert!(
         stopped.drive.brake
-            && !stopped.run
+            && stopped.run == crate::Run::Walk
             && stopped.drive.steer == 0.
             && stopped.action.is_none()
             && stopped.lift == 0

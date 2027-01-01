@@ -44,6 +44,6 @@ pub use contact::*;
 pub use entering::*;
 mod entering;
 mod entry;
-pub use entry::{Broken, Entry};
+pub use entry::{Broken, Entry, spray};
 mod submerged;
 pub use submerged::Form;

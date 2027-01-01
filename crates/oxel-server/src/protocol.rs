@@ -3,11 +3,12 @@
 mod distant;
 mod marks;
 mod picture;
-const VERSION: u16 = 12;
+const VERSION: u16 = 16;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
 use oxel_net::transport::local::Link;
 use oxel_vehicle::Controls;
+pub use oxel_walker::effort::Run;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
@@ -56,6 +57,8 @@ pub enum Action {
     Cut,
     Enter,
     Exit,
+    /// Bring what is lost back to where somebody can get to it.
+    Rescue,
 }
 
 use crate::{Cell, Window};
@@ -65,6 +68,26 @@ use std::collections::BTreeMap;
 /// material quantities or authority over loads. This fits even a full PLAY.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finish(pub [[u8; 32]; 8]);
+impl Finish {
+    /// The remaining two rows picture the rider. A pedestrian's next
+    /// own sample can use all eight again, with finer bins.
+    pub const MOTORCYCLE: usize = 192;
+    /// 0xff is outside the pigment palette. For the time between leaving
+    /// the bike and the next coat packet, retain the four original bins
+    /// per garment piece without inventing any more detail.
+    const DISMOUNTED: u8 = 0xff;
+    pub fn dismounted(mut self) -> Self {
+        let bytes = self.0.as_flattened_mut();
+        bytes[..Self::MOTORCYCLE].fill(0);
+        if bytes[Self::MOTORCYCLE..].iter().any(|&b| b != 0) {
+            bytes[0] = Self::DISMOUNTED;
+        }
+        self
+    }
+    pub fn rider_only(&self) -> bool {
+        self.0[0][0] == Self::DISMOUNTED
+    }
+}
 
 /// Brake lamps, where the driver looks, and travel and tyre squash in mm.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +117,7 @@ pub struct Input {
     pub drive: Controls,
     pub look: [f64; 2],
     pub action: Option<Action>,
-    pub run: bool,
+    pub run: Run,
     pub crouch: bool,
     pub jump: bool,
     pub lift: i8,
@@ -150,7 +173,16 @@ pub struct Pose {
     pub at: Location,
     pub turn: [f64; 4],
     pub velocity: [f64; 3],
+    /// World positions and world turns of vehicle hubs. A nearby falling
+    /// walker sends the 19 major pivots in oxel_walker::skeleton::Joint
+    /// order, Pelvis through FootR. Two entries mean the left and right
+    /// handholds while walking a bike. Empty when distant or walking free.
     pub hubs: Vec<(Location, [f64; 4])>,
+    /// Side stand stroke. A fully deployed shoe is 255.
+    pub stand: u8,
+    /// How far down the hips of a walker are who lifts something, cm, and how far the back
+    /// bows, in hundredths of a radian. Both 0 for everybody else.
+    pub squat: [u8; 2],
     pub asleep: bool,
 }
 
@@ -161,6 +193,8 @@ pub struct Frame {
     pub guests: Vec<GuestRow>,
     pub dug: [u32; SEATS],
     pub lag_ms: u32,
+    /// Why their motorcycle does not do what they want of it.
+    pub says: Option<oxel_walker::motorcycle::Why>,
     /// Fully merged on the connection worker before a slow renderer can
     /// drop any intervening poses.
     #[serde(skip)]
@@ -293,6 +327,7 @@ impl Frame {
                 || first.guests != page.guests
                 || first.dug != page.dug
                 || first.lag_ms != page.lag_ms
+                || first.says != page.says
                 || page.cells.is_empty()
             {
                 return Err(state::invalid("mixed view pages"));
@@ -391,15 +426,24 @@ fn only_finite_controls_and_local_seats() {
         session: u64::MAX,
         ack: Some([u8::MAX; 32]),
         view: u64::MAX,
-        craft: Some(Kind::Pickup),
-        finish: Some((Kind::Pickup, Finish([[u8::MAX; 32]; 8]))),
         dig: Some([1., 1.]),
         action: Some(Action::Grab),
         ..input
     };
-    let bytes = state::encode(*b"PLAY", VERSION, &full).unwrap();
-    assert!(bytes.len() <= 512);
-    assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
+    for kind in [Kind::Pickup, Kind::Motorcycle] {
+        let full = Input {
+            craft: Some(kind),
+            finish: Some((kind, Finish([[u8::MAX; 32]; 8]))),
+            ..full
+        };
+        let bytes = state::encode(*b"PLAY", VERSION, &full).unwrap();
+        assert!(
+            bytes.len() <= 512,
+            "PLAY {VERSION} uses {} bytes",
+            bytes.len()
+        );
+        assert_eq!(Input::parse(&bytes).unwrap().finish, full.finish);
+    }
     input.seat = Some(SEATS as u8);
     assert!(!valid(&input));
     input.seat = Some(1);
@@ -437,6 +481,7 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         dug: [3; SEATS],
         prints: None,
         lag_ms: 0,
+        says: None,
         cells: (0..n).map(|i| ([i as i128, 0], cell)).collect(),
     };
     let received = std::thread::scope(|s| -> Result<_> {
@@ -454,4 +499,45 @@ fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
         assert_eq!(*row, ([i as i128, 0], cell));
     }
     Ok(())
+}
+
+#[test]
+fn a_run_mode_occupies_one_checked_byte() {
+    let send = |run| {
+        let packet = state::encode(
+            *b"PLAY",
+            VERSION,
+            &Input {
+                run,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        state::payload(*b"PLAY", VERSION, &packet).unwrap().to_vec()
+    };
+    let walk = send(Run::Walk);
+    let sprint = send(Run::Sprint);
+    let diff: Vec<_> = walk
+        .iter()
+        .zip(sprint.iter())
+        .enumerate()
+        .filter(|(_, (x, y))| x != y)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(walk.len(), sprint.len());
+    let [i] = diff.as_slice() else {
+        panic!("changed input positions {diff:?}")
+    };
+    for code in 0..=255 {
+        let mut bytes = walk.clone();
+        bytes[*i] = code;
+        let packet = state::envelope(*b"PLAY", VERSION, &bytes).unwrap();
+        let input = Input::parse(&packet);
+        match code {
+            0 => assert_eq!(input.unwrap().run, Run::Walk),
+            1 => assert_eq!(input.unwrap().run, Run::Distance),
+            2 => assert_eq!(input.unwrap().run, Run::Sprint),
+            _ => assert!(input.is_err(), "accepted pace {code}"),
+        }
+    }
 }

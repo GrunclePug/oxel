@@ -11,14 +11,13 @@ use super::{
 use crate::camera::{FAR, Lens, NEAR};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3};
+use oxel_ground::stone::{FINE, ROUGH, shapes, upright};
 use oxel_ground::{Location, Material, Medium, Particle};
 use std::{collections::HashMap, f32::consts::PI};
 use wgpu::*;
 
 /// Bodies per instance, as in the shader.
 const CROWD: u32 = 32;
-const ROUGH: u32 = 60;
-const FINE: u32 = 240;
 /// Most bodies one parcel shows, and all of them together. What is left out
 /// is spread over the drawn ones, which then stand for several.
 const PER_PARCEL: f32 = 4096.;
@@ -94,14 +93,6 @@ pub(super) fn finite(p: &Particle) -> bool {
             .chain(&p.angular_velocity)
             .chain(&p.orientation)
             .all(|x| x.is_finite())
-}
-
-fn upright(q: Quat) -> Quat {
-    if q.length_squared() > 1e-10 {
-        q.normalize()
-    } else {
-        Quat::IDENTITY
-    }
 }
 
 /// A whole number near `n` that averages to it over many parcels. The same
@@ -450,29 +441,6 @@ fn ration(seen: &mut [Seen], most: f32) {
     for s in seen {
         s.shown = left(s, many) * rest;
     }
-}
-
-/// A subdivided icosahedron after the plain one.
-fn shapes() -> Vec<[f32; 4]> {
-    let t = (1. + 5_f32.sqrt()) * 0.5;
-    #[rustfmt::skip]
-    let v = [[-1.,t,0.],[1.,t,0.],[-1.,-t,0.],[1.,-t,0.],[0.,-1.,t],[0.,1.,t],
-             [0.,-1.,-t],[0.,1.,-t],[t,0.,-1.],[t,0.,1.],[-t,0.,-1.],[-t,0.,1.]]
-        .map(|p| Vec3::from_array(p).normalize());
-    #[rustfmt::skip]
-    let faces = [[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],
-                 [10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],
-                 [2,4,11],[6,2,10],[8,6,7],[9,8,1]].map(|f: [usize; 3]| f.map(|i| v[i]));
-    let mut out: Vec<Vec3> = faces.into_iter().flatten().collect();
-    for [a, b, c] in faces {
-        let [ab, bc, ca] = [a + b, b + c, c + a].map(Vec3::normalize);
-        out.extend(
-            [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
-                .into_iter()
-                .flatten(),
-        );
-    }
-    out.into_iter().map(|p| p.extend(0.).to_array()).collect()
 }
 
 /// Bind group 2 of every pass that draws bodies or the haze around them.

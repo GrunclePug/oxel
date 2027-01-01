@@ -39,6 +39,21 @@ const TEXELS: [f64; 2] = [CELL, 8. * CELL];
 /// at, as for the sunlight below ripples. It costs two passes over the ground.
 const CHARTED_M: f64 = 0.48 * CHART as f64 * TEXELS[1];
 
+/// Cell widths in metres. The last chart reaches beyond MIRROR_REACH
+/// even from a pane 36 m away and with one texel lost to snapping.
+const MIRROR_CELLS: [u16; 2] = [5, 25];
+
+/// Two coarser scales reach the edge of a reflection. Snap the charts
+/// to whole texels so a moving eye sees the same stretches of water.
+pub fn mirror_pools(eye: Vec3) -> [Vec4; 2] {
+    MIRROR_CELLS.map(|step| {
+        let texel = f32::from(step);
+        let width = CHART as f32 * texel;
+        let corner = |v: f32| (v / texel).floor() * texel - 0.5 * width;
+        Vec4::new(corner(eye.x), corner(eye.z), 1. / width, 0.)
+    })
+}
+
 /// Texels along each side of a net of sunlight and its depths, as in the
 /// shaders. The strips of the falling surface reach over the rim, since light
 /// moves sideways.
@@ -314,6 +329,7 @@ fn swash_layout(device: &Device) -> BindGroupLayout {
 pub struct Pipelines {
     net: RenderPipeline,
     chart: RenderPipeline,
+    levels: RenderPipeline,
     swash: RenderPipeline,
     deep: RenderPipeline,
     roof: RenderPipeline,
@@ -344,19 +360,25 @@ impl Pipelines {
             samples: 1,
         };
         let ground = [Some(placed_layout())];
+        let chart = Pipeline {
+            label: "Chart of the water",
+            layouts: &[Some(chart), None, None, Some(posts)],
+            buffers: &ground,
+            vertex: "chart_vs",
+            fragment: Some("chart_fs"),
+            format: CHARTED,
+            depth: None,
+            ..spec
+        };
         let swash = swash_layout(device);
         Self {
             net: net_pipeline(device, module),
             deep: spec.create(device),
-            chart: Pipeline {
-                label: "Chart of the water",
-                layouts: &[Some(chart), None, None, Some(posts)],
-                buffers: &ground,
-                vertex: "chart_vs",
-                fragment: Some("chart_fs"),
-                format: CHARTED,
-                depth: None,
-                ..spec
+            chart: chart.create_for(device, &[(CHARTED, None); 2]),
+            levels: Pipeline {
+                label: "Water levels in mirrors",
+                fragment: Some("levels_fs"),
+                ..chart
             }
             .create(device),
             swash: Pipeline {
@@ -508,6 +530,7 @@ impl Layered {
 /// Time step and drying scales for the beach swash wet band.
 #[derive(Clone, Copy, Debug)]
 pub struct SwashStep {
+    pub mirrors: bool,
     pub corner: [i128; 2],
     pub time: f64,
     pub cut: bool,
@@ -571,7 +594,9 @@ impl Depths {
             })
         };
         let falling = net_layout(device);
-        let chart = Layered::new(device, "Chart of the water", CHART, 3, CHARTED);
+        // Waves and sediment (0,1), swash (2), distant water (3,4),
+        // depth below each displaced wave (5,6). One sampled texture.
+        let chart = Layered::new(device, "Chart of the water", CHART, 7, CHARTED);
         let swash_prev = texture(
             device,
             "Swash wetness previous",
@@ -607,7 +632,7 @@ impl Depths {
         );
         Self {
             chart,
-            charts: (0..2)
+            charts: (0..4)
                 .map(|k| {
                     let [wakes, churns, swells] =
                         [wakes, churns, swells].map(BindingResource::TextureView);
@@ -677,6 +702,25 @@ impl Depths {
         swash: SwashStep,
         terrain: impl Fn(&mut RenderPass<'_>, usize),
     ) {
+        if swash.mirrors {
+            for (i, label) in ["Water across a mirror", "Water at the horizon"]
+                .into_iter()
+                .enumerate()
+            {
+                // Layer 2 belongs to the swash history.
+                let mut p = pass(
+                    cmd,
+                    meter,
+                    label,
+                    Some(&self.chart.layers[3 + i]),
+                    None,
+                    true,
+                );
+                p.set_bind_group(0, &self.charts[2 + i], &[]);
+                p.set_pipeline(&look.levels);
+                terrain(&mut p, 2 + i);
+            }
+        }
         if !dip.charted && !self.swash_active() {
             self.last_swash = None;
             self.swash_hot = 0.;
@@ -690,7 +734,26 @@ impl Depths {
                 .zip(&self.charts)
                 .zip(["Water near", "Water around"]);
             for (k, ((view, group), label)) in layers.enumerate() {
-                let mut p = pass(cmd, meter, label, Some(view), None, true);
+                let colors = [view, &self.chart.layers[5 + k]].map(|view| {
+                    Some(RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color {
+                                a: -1.,
+                                ..Color::TRANSPARENT
+                            }),
+                            store: StoreOp::Store,
+                        },
+                    })
+                });
+                let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &colors,
+                    timestamp_writes: meter.pass(label),
+                    ..Default::default()
+                });
                 p.set_bind_group(0, group, &[]);
                 p.set_pipeline(&look.chart);
                 terrain(&mut p, k);

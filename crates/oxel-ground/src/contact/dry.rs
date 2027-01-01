@@ -58,7 +58,7 @@ impl Coupling {
                     reached: Vec::new(),
                 });
             }
-            crate::workers::each(&mut batch.prints[..loads.len()], 1, |i, print| {
+            let draw_one = |i: usize, print: &mut Print| {
                 let (c, wheel, has) = &loads[i];
                 let centre = self.origin.translated(c.point);
                 print.grid = self.pitch_for(c, centre, Self::direction(c));
@@ -71,7 +71,14 @@ impl Coupling {
                     &mut print.reached,
                     &mut print.cells,
                 );
-            });
+            };
+            if self.allow_nested_workers() {
+                crate::workers::each(&mut batch.prints[..loads.len()], 1, draw_one);
+            } else {
+                for (i, print) in batch.prints[..loads.len()].iter_mut().enumerate() {
+                    draw_one(i, print);
+                }
+            }
         }
         for (i, &(c, wheel, has)) in loads.iter().enumerate() {
             let print = (loads.len() > 1).then(|| &mut batch.prints[i]);

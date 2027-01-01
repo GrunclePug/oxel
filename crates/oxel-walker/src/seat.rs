@@ -1,8 +1,8 @@
 //! Somebody on a seat. Their hips are on it, their hands hold the bars or the wheel and
 //! their feet stand on pegs, pedals or the ground, however all of these move.
+use crate::skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose};
 use glam::{DMat3, DQuat, DVec3};
 use oxel_ground::Location;
-use oxel_walker::skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose};
 
 /// All in the axes of the vehicle: +X to the left, +Y up, +Z ahead.
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +28,8 @@ impl Seat {
         self.gaps_in(&pose)
     }
 
-    pub(crate) fn gaps_in(&self, pose: &Pose) -> [f64; 2] {
+    /// Gaps in a particular fitted pose, metres.
+    pub fn gaps_in(&self, pose: &Pose) -> [f64; 2] {
         std::array::from_fn(|side| {
             let at = |joint: Joint| DVec3::from_array(pose.joints[joint as usize + side].at);
             let way = (at(Joint::Middle1L) - at(Joint::HandL)).normalize();
@@ -76,13 +77,10 @@ pub fn sit(at: Location, turn: DQuat, seat: &Seat) -> Pose {
     fit(at, turn, seat, None)
 }
 
-pub(crate) fn fit(
-    at: Location,
-    turn: DQuat,
-    seat: &Seat,
-    stance: Option<&oxel_vehicle::rigid::Stance>,
-) -> Pose {
+/// Fit a seat with the same boots and reach as the operating rider.
+pub fn fit(at: Location, turn: DQuat, seat: &Seat, vehicle: Option<&oxel_ground::Vehicle>) -> Pose {
     use Joint::*;
+    let stance = vehicle.and_then(|v| v.stance.as_deref());
     let size = stance.map_or(1., |s| s.person.scale());
     let head = |joint| DVec3::from_array(PERSON.fitted(joint, size));
     let mut places = [DVec3::ZERO; JOINTS];

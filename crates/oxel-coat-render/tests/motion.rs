@@ -197,7 +197,7 @@ fn mud_reprojects_with_the_cloth_at_picture_rates() {
             metal: 0.,
         },
     );
-    let mut mud = Coat::new(surface, Base::CLOTH);
+    let mut mud = Coat::new(surface.clone(), Base::CLOTH);
     mud.spread(Stuff::Mud, 4., 0.55, |_| true);
     let dirty = Snapshot::default().next(&mud);
     let world = Domain::new_empty(|_: [f64; 2]| Column::default());
@@ -315,4 +315,69 @@ fn mud_reprojects_with_the_cloth_at_picture_rates() {
             );
         }
     }
+
+    // Adjacent panels are stored relative to different bones. Reassign a
+    // patch without moving its anchor, UVs, normal or any of the skeleton.
+    // Its grains must still be on the same threads, including at the seam.
+    coats.forget(sleeve);
+    coats.forget(layer);
+    let mut picture = |offset: f32| {
+        let local = Mesh {
+            corners: cloth
+                .corners
+                .iter()
+                .map(|&[x, y, z]| [x, y - offset, z])
+                .collect(),
+            triangles: cloth.triangles.clone(),
+            normals: cloth.normals.clone(),
+        };
+        let shape = coats.attached(&gpu, &local, &surface, &anchors);
+        let patch = coats.layer(&gpu, shape);
+        let pose = oxel_coat_render::Pose {
+            bounds: Ball::enclosing(&cloth.corners),
+            joints: Arc::new([joint(0., 0.); 2]),
+        };
+        coats.pose(&gpu, &[patch], &pose);
+        coats.show_sample(
+            &gpu,
+            patch,
+            dirty.sample(),
+            orbit.target,
+            DQuat::IDENTITY.to_array(),
+        );
+        let mut cmd = gpu.device.create_command_encoder(&Default::default());
+        renderer.draw(
+            &gpu,
+            &mut cmd,
+            &view,
+            Scene {
+                mesh: &mesh,
+                lens: &lens,
+                settings: Settings {
+                    targets: true,
+                    cut: true,
+                    ..Settings::default()
+                },
+                particles: &[],
+                imprints: None,
+                foam: &[],
+                swell: None,
+                wakes: &[],
+                churns: &[],
+                flames: &[],
+                globe: None,
+            },
+            &mut coats,
+        );
+        gpu.queue.submit([cmd.finish()]);
+        let albedo = gpu.read_pixels(renderer.targets().unwrap().albedo).unwrap();
+        coats.forget(patch);
+        coats.forget_shape(shape);
+        albedo
+    };
+    let a = picture(0.);
+    let b = picture(0.46);
+    let changed = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+    eprintln!("{changed} albedo bytes differ across a change of panel origin");
+    assert_eq!(changed, 0);
 }

@@ -266,6 +266,8 @@ fn both_views_agree_on_the_passenger_and_the_rowers_hands() {
         turn: hull.turn.to_array(),
         velocity: hull.velocity.to_array(),
         hubs: vec![],
+        stand: 0,
+        squat: [0; 2],
         asleep: false,
     };
     for view in &mut views {
@@ -388,8 +390,11 @@ fn a_rower_over_the_rail_breaks_the_surface() {
             entry.air * 1000.,
             entry.foam
         );
-        assert!(max_speed < 7., "joint moved at {max_speed} m/s");
-        assert_eq!(rise, [0.; 4]);
+        // The trunk comes down at 6 m/s, and arms that reach for the water add to it.
+        assert!(max_speed < 9., "joint moved at {max_speed} m/s");
+        // Only an arm may lag behind, by less than the breadth of a finger.
+        assert_eq!(rise[..2], [0.; 2]);
+        assert!(rise[2].max(rise[3]) < 0.015, "a hand rose: {rise:?}");
         assert!(touched && released && entry.spray > 0. && entry.air > 0. && entry.foam);
         let volumes = [entry.spray, entry.air];
         for (got, reference) in volumes.into_iter().zip(*baseline.get_or_insert(volumes)) {

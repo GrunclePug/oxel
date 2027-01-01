@@ -454,7 +454,7 @@ impl Actors for Solids {
             let motion = fragment == Some("solid_motion_fs");
             let one = [Some(ColorTargetState {
                 format: if motion { MOTION } else { HDR },
-                blend: glass.then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                blend: glass.then_some(crate::TRANSLUCENT),
                 write_mask: mask,
             })];
             let five = [

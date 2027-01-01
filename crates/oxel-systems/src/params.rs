@@ -870,10 +870,10 @@ fn holds(text: &str, word: &str) -> bool {
 #[macro_export]
 macro_rules! params {
     ($(#[$m:meta])* $v:vis struct $n:ident { $(
-        $(#[doc = $help:literal])+
+        $(#[doc = $help:literal])+ $(#[serde $saved:tt])?
         $f:vis $k:ident: $t:ty = $made:expr $(, $name:literal $([$range:expr $(, $($shown:tt)+)?])?)?;
     )* }) => {
-        $(#[$m])* $v struct $n { $($(#[doc = $help])+ $f $k: $t),* }
+        $(#[$m])* $v struct $n { $($(#[doc = $help])+ $(#[serde $saved])? $f $k: $t),* }
         impl Default for $n {
             fn default() -> Self { Self { $($k: $made),* } }
         }

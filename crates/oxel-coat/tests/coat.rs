@@ -34,7 +34,7 @@ const DAMP: Air = Air {
     wind: [0.; 3],
     celsius: 15.,
     humidity: 1.,
-    sun: 0.,
+    sun: Sunshine::NONE,
     clouds: &[],
 };
 
@@ -713,12 +713,15 @@ fn grounded_texels_do_not_shed_until_contact_clears() {
 #[test]
 fn sun_and_wind_dry_a_film_where_they_reach_it() {
     let mesh = surface(&Mesh::block([0.4, 0.01, 0.4], 0.1), 0.02);
-    let after = |sun, speed| {
+    let after = |beam, speed| {
         let mut c = Coat::new(mesh.clone(), Base::PAINT);
         c.spread(Stuff::Water, 0.03, 1., |p| p[1].abs() > 0.004);
         let air = Air {
             humidity: 0.6,
-            sun,
+            sun: Sunshine {
+                beam,
+                ..Sunshine::NONE
+            },
             wind: [speed, 0., 0.],
             ..DAMP
         };
@@ -1196,6 +1199,278 @@ fn saved_sleeping_coat_does_not_charge_fresh_water_after_load() {
         there < 1.1 * here,
         "it dries {there:.3} steps a frame after a save, {here:.3} without one"
     );
+}
+
+/// Seconds until a tenth is left of so many kg/m² of water on a painted block, on the texels
+/// that look one way.
+fn dries_in(kg: f32, motion: &Motion, air: &Air, side: impl Fn([f32; 3]) -> bool) -> f64 {
+    let block = surface(&Mesh::block([0.4, 0.4, 0.4], 0.05), 0.05);
+    let mut coat = Coat::new(block.clone(), Base::PAINT);
+    let there: Vec<u32> = (0..block.spots.len())
+        .filter(|&i| block.spots[i].area > 0. && side(block.spots[i].out))
+        .map(|i| i as u32)
+        .collect();
+    let area = |i: u32| f64::from(block.spots[i as usize].area);
+    for &i in &there {
+        coat.put(
+            i,
+            Stuff::Water,
+            (f64::from(kg) * area(i) / block.unit()) as u32,
+            1.,
+        );
+    }
+    let wet = |coat: &Coat| -> f64 {
+        there
+            .iter()
+            .map(|&i| f64::from(coat.water(i)) * area(i))
+            .sum()
+    };
+    let (full, dt) = (wet(&coat), 0.5);
+    let left = (1..40_000).find(|_| {
+        coat.step(motion, air, dt, &mut vec![]);
+        wet(&coat) < 0.1 * full
+    });
+    dt * f64::from(left.expect("it dries within hours"))
+}
+
+/// No clock says when a thing is dry. That follows from how much water sticks to it, from the
+/// air that gets there and from the sun on that side.
+#[test]
+fn a_side_dries_by_its_water_its_air_and_its_sun() {
+    let still = Motion::default();
+    let shade = Air {
+        celsius: 16.,
+        ..Air::default()
+    };
+    let ahead = |out: [f32; 3]| out[0] > 0.9;
+    let behind = |out: [f32; 3]| out[0] < -0.9;
+    let along = |out: [f32; 3]| out[2] > 0.9;
+    let on_top = |out: [f32; 3]| out[1] > 0.9;
+    // So little that nothing runs or blows off.
+    let kg = 0.012;
+    let calm = dries_in(kg, &still, &shade, along);
+    // A little less than half as long, since the paint cools down only as it dries.
+    let half = dries_in(0.5 * kg, &still, &shade, along);
+    assert!(
+        (0.3..0.6).contains(&(half / calm)),
+        "half of it takes {half} s, not {calm} s"
+    );
+
+    let drive = Motion {
+        velocity: [14., 0., 0.],
+        ..Motion::default()
+    };
+    let [front, side, back] = [
+        dries_in(kg, &drive, &shade, ahead),
+        dries_in(kg, &drive, &shade, along),
+        dries_in(kg, &drive, &shade, behind),
+    ];
+    assert!(
+        side < 0.2 * calm,
+        "{side} s at 50 km/h and {calm} s at rest"
+    );
+    assert!(
+        (0.8..1.25).contains(&(front / side)),
+        "{front} s ahead, {side} s beside"
+    );
+    assert!(back > 1.5 * side, "{back} s in the lee, {side} s beside");
+
+    let noon = Air {
+        sun: Sunshine {
+            toward: [0.6, 0.8, 0.],
+            beam: 900.,
+        },
+        ..shade
+    };
+    let [sunny, dark] = [
+        dries_in(kg, &still, &noon, on_top),
+        dries_in(kg, &still, &noon, behind),
+    ];
+    // Paint takes up 430 W/m² of the sun on this side, and a kilogram needs 2.46 MJ. Some of
+    // the heat goes into the paint and back into the air.
+    let takes = 900. * 0.8 * f64::from(Base::PAINT.takes);
+    let least = 0.9 * f64::from(kg) * 2.46e6 / takes;
+    assert!(
+        (least..5. * least).contains(&sunny) && sunny < 0.25 * calm,
+        "{sunny} s in the sun, {least} s by its heat alone, {calm} s in the shade"
+    );
+    assert!(
+        (0.7..1.1).contains(&(dark / calm)),
+        "{dark} s on the side in the shade, not {calm} s"
+    );
+    println!(
+        "{kg} kg/m²: {calm} s at rest, {front} {side} {back} s at 50 km/h, {sunny} s in the sun"
+    );
+}
+
+/// A ledge stands in the wind on a flat top, in the middle of a patch. Behind it a film stays
+/// longer than ahead of it. The whole patch dried as fast as its best place.
+#[test]
+fn a_film_stays_longer_behind_a_ledge_in_the_same_patch() {
+    // With the ledge at `x`: the surface, and the spots ahead of it and behind it that lie in
+    // one patch.
+    let with_ledge = |x: f32| {
+        let mut mesh = Mesh::block([0.8, 0.2, 0.8], 0.05);
+        let ledge = Mesh::block([0.04, 0.3, 0.8], 0.05);
+        let first = mesh.corners.len() as u32;
+        let up = |p: [f32; 3]| [p[0] + x, p[1] + 0.25, p[2]];
+        mesh.corners.extend(ledge.corners.into_iter().map(up));
+        mesh.normals.extend(ledge.normals);
+        let after = |t: [u32; 3]| t.map(|i| i + first);
+        mesh.triangles
+            .extend(ledge.triangles.into_iter().map(after));
+        let block = surface(&mesh, 0.05);
+        let beside = |from: f32, to: f32| -> Vec<usize> {
+            let there = |i: &usize| {
+                let s = &block.spots[*i];
+                s.area > 0.
+                    && s.out[1] > 0.9
+                    && (s.at[1] - 0.1).abs() < 0.02
+                    && s.at[2].abs() < 0.3
+                    && (from..to).contains(&(s.at[0] - x))
+            };
+            (0..block.spots.len()).filter(there).collect()
+        };
+        let [ahead, behind] = [beside(0.04, 0.2), beside(-0.2, -0.04)];
+        let patches = |spots: &[usize]| spots.iter().map(|i| i / TEXELS).collect::<Vec<_>>();
+        let [a, b] = [patches(&ahead), patches(&behind)];
+        let both = |spots: Vec<usize>| -> Vec<usize> {
+            let shared = |i: &usize| a.contains(&(i / TEXELS)) && b.contains(&(i / TEXELS));
+            spots.into_iter().filter(shared).collect()
+        };
+        let sides = [both(ahead), both(behind)];
+        sides.iter().all(|s| s.len() > 3).then_some((block, sides))
+    };
+    let places = (-6..=6).map(|k| 0.04 * k as f32);
+    let (block, [ahead, behind]) = places
+        .filter_map(with_ledge)
+        .max_by_key(|(_, [a, b])| a.len().min(b.len()))
+        .expect("a patch with the ledge in it");
+
+    let mut coat = Coat::new(block.clone(), Base::PAINT);
+    for &i in ahead.iter().chain(&behind) {
+        let water = 0.012 * f64::from(block.spots[i].area) / block.unit();
+        coat.put(i as u32, Stuff::Water, water as u32, 1.);
+    }
+    let drive = Motion {
+        velocity: [14., 0., 0.],
+        ..Motion::default()
+    };
+    let mean = |coat: &Coat, spots: &[usize]| {
+        spots.iter().map(|&i| coat.water(i as u32)).sum::<f32>() / spots.len() as f32
+    };
+    let full = mean(&coat, &ahead);
+    let dries = (0..4000).any(|_| {
+        coat.step(&drive, &Air::default(), 0.25, &mut vec![]);
+        mean(&coat, &ahead) < 0.4 * full
+    });
+    let [left, lee] = [mean(&coat, &ahead), mean(&coat, &behind)];
+    assert!(dries, "{left} of {full} kg/m² are left ahead of the ledge");
+    assert!(
+        lee > 0.55 * full && lee < 1.01 * full,
+        "{lee} kg/m² behind the ledge, {left} ahead of it, {full} at first"
+    );
+}
+
+/// A dusty side in the shade has nothing left to do. When the object turns it into the sun, it
+/// begins to warm up then. It took all the time in the shade for time in the sun, and was as
+/// hot at once as if it had stood there for half an hour. That showed on whatever does not
+/// sleep as a whole, here for something in the air that weighs nothing.
+#[test]
+fn a_side_that_turns_into_the_sun_warms_from_then_on() {
+    let block = surface(&Mesh::block([0.4, 0.4, 0.4], 0.05), 0.05);
+    let there: Vec<u32> = (0..block.spots.len())
+        .filter(|&i| block.spots[i].area > 0. && block.spots[i].out[0] > 0.9)
+        .map(|i| i as u32)
+        .collect();
+    let dust = [Cloud {
+        stuff: Stuff::Dirt,
+        density: 0.,
+        velocity: [0.; 3],
+        piece: 0.,
+    }];
+    let noon = Air {
+        celsius: 16.,
+        sun: Sunshine {
+            toward: [1., 0., 0.],
+            beam: 900.,
+        },
+        clouds: &dust,
+        ..Air::default()
+    };
+    let into = Motion::default();
+    let away = Motion {
+        turn: turn([0., 1., 0.], std::f64::consts::PI),
+        ..Motion::default()
+    };
+    // So many seconds in the shade, then so many in the sun. How long half of a film takes that
+    // falls on the dust then.
+    let dries = |shade: i32, sun: i32| {
+        let mut coat = Coat::new(block.clone(), Base::PAINT);
+        let mut gone = vec![];
+        let put = |coat: &mut Coat, stuff, kg: f64| {
+            for &i in &there {
+                let steps = kg * f64::from(block.spots[i as usize].area) / block.unit();
+                coat.put(i, stuff, steps as u32, 1.);
+            }
+        };
+        put(&mut coat, Stuff::Dirt, 0.03);
+        for (motion, seconds) in [(&away, shade), (&into, sun)] {
+            (0..seconds).for_each(|_| coat.step(motion, &noon, 1., &mut gone));
+        }
+        put(&mut coat, Stuff::Water, 0.012);
+        let wet = |coat: &Coat| -> f32 { there.iter().map(|&i| coat.water(i)).sum() };
+        let full = wet(&coat);
+        let ticks = (1..20_000).find(|_| {
+            coat.step(&into, &noon, 0.25, &mut gone);
+            wet(&coat) < 0.5 * full
+        });
+        0.25 * f64::from(ticks.expect("it dries"))
+    };
+    let [turned, new, long] = [dries(1800, 5), dries(0, 5), dries(0, 1800)];
+    assert!(
+        new > 1.1 * long,
+        "half of a film takes {new} s on a cold side and {long} s on a warm one"
+    );
+    assert!(
+        (0.95..1.05).contains(&(turned / new)),
+        "it takes {turned} s on a side that just turned into the sun, {new} s on a cold one"
+    );
+}
+
+/// A dusty block sleeps. It turns by five degrees, which moves none of the dust. The sun comes
+/// from elsewhere then for its sides, so it has to look, and without a sun it sleeps on.
+#[test]
+fn a_sleeping_coat_notices_that_it_turned_in_the_sun() {
+    let block = surface(&Mesh::block([0.4, 0.4, 0.4], 0.05), 0.05);
+    for (beam, sleeps) in [(900., false), (0., true)] {
+        let air = Air {
+            sun: Sunshine {
+                toward: [0., 0.6, 0.8],
+                beam,
+            },
+            ..Air::default()
+        };
+        let mut coat = Coat::new(block.clone(), Base::PAINT);
+        for i in (0..block.spots.len()).filter(|&i| block.spots[i].out[1] > 0.9) {
+            let steps = 0.02 * f64::from(block.spots[i].area) / block.unit();
+            coat.put(i as u32, Stuff::Dirt, steps as u32, 1.);
+        }
+        let at = |degrees: f64| Motion {
+            turn: turn([0., 1., 0.], degrees.to_radians()),
+            ..Motion::default()
+        };
+        for _ in 0..3600 {
+            coat.step(&at(0.), &air, 1., &mut vec![]);
+        }
+        assert!(coat.is_calm(&at(0.), &air, 0.1), "it does not sleep");
+        assert!(coat.is_calm(&at(1.), &air, 0.1), "one degree wakes it");
+        assert_eq!(
+            coat.is_calm(&at(5.), &air, 0.1),
+            sleeps,
+            "five degrees in a sun of {beam} W/m²"
+        );
+    }
 }
 
 /// tune(), heat(), and wet_pinned() must settle prior sleep under the old

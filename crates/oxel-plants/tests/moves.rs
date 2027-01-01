@@ -218,6 +218,89 @@ fn inner(t: &Moving) -> f64 {
 fn nowhere(t: &Moving) -> Around {
     Around::of(t, |_| Bed::flat(-1e4), |_| None, |_| DVec3::ZERO)
 }
+
+/// A wheel brushes a severed spruce tip on the Divide. Even this light a
+/// piece must get its motion from the wheel, including when it spins.
+#[test]
+fn a_wheel_cannot_give_more_than_it_loses() {
+    let tree = Tree::new(&SPRUCE, 0.024, 1.6);
+    let radius = 0.44;
+    let tyre = Shape::of(&Piece::new(oxel_systems::pieces::Shape::ball(radius)).gives(Gives::TYRE));
+    for (speed, depth) in [(0., 0.), (10., 0.002), (0., 0.005)] {
+        let mut stem = Moving::trunk(&tree, DVec3::ZERO, DQuat::IDENTITY);
+        let mut top = stem.part(1.22).unwrap();
+        top.speed = speed * DVec3::X;
+        let mid = 0.5 * top.span().iter().sum::<f64>();
+        let gap = radius + 0.5 * tree.diameter(mid) - depth;
+        let at = top.point(mid)[0] - gap * DVec3::X;
+        let mut wheel = [Guest {
+            shapes: vec![tyre],
+            ..block(at, DVec3::splat(radius), 18.)
+        }];
+        let energy = |top: &Moving, g: &Guest| {
+            top.energy().iter().sum::<f64>() + 0.5 * g.mass() * g.speed.length_squared()
+        };
+        // Give back even the full energy of the initial compression.
+        let first = energy(&top, &wheel[0]) + 0.5 * tyre.stiff * depth * depth;
+        let mut left = 0.012_f64;
+        while left > 0. {
+            let dt = left.min(DT / 2.);
+            let at = wheel[0].at;
+            top.once(dt, &nowhere(&top), &mut wheel, &mut []);
+            assert_eq!(wheel[0].at, at);
+            let gain = energy(&top, &wheel[0]) - first;
+            assert!(
+                gain < 1e-6,
+                "at {speed} m/s and {depth} m the pair gained {gain} J"
+            );
+            wheel[0].drift(dt);
+            left -= dt;
+        }
+        assert!(wheel[0].got[0].length() > 0.);
+        assert!(top.links[0].spin.length() > 0.);
+        assert!((top.books.guests + wheel[0].got[0]).length() < 1e-10);
+    }
+}
+
+/// A blow on the Divide left a short stump twisted about its axis. While
+/// it flies the joint can spend the work stored in it, never add to it.
+#[test]
+fn a_broken_stump_can_unwind() {
+    let tree = Tree::new(&SPRUCE, 0.038, 2.82);
+    let (home, now) = (loam(), loam().strata());
+    for (twist, torn) in [(0.06, false), (0.02, true)] {
+        // The ordinary step of a blow and the shortest one for spinning wood.
+        for dt in [1. / 480., 1. / 1920.] {
+            let roots = Roots::grow(&tree, &home, |_| now, &LAW);
+            let mut stump = Moving::struck(&tree, DVec3::ZERO, roots, 0.5);
+            stump.part(0.271).expect("two links below the break");
+            stump.plate.as_mut().expect("root plate").roots = None;
+            stump.weigh(15.76);
+            stump.links[1].turn = DQuat::from_rotation_y(twist);
+            let stored = inner(&stump);
+            if torn {
+                stump.links[1].tear = Some(Tear {
+                    open: 0.,
+                    most: 0.,
+                    parts: tree.folds(),
+                    way: DVec3::Y,
+                    energy: stored,
+                });
+            }
+            let mut time = 0.;
+            while time < DT {
+                stump.step(dt, &nowhere(&stump), &mut [], &mut []);
+                time += dt;
+                let left = inner(&stump);
+                assert!(
+                    left <= stored,
+                    "{left} J from {stored} J at {time} s, torn {torn}, dt {dt}"
+                );
+            }
+        }
+    }
+}
+
 /// Nothing makes a piece of a stem that flies whirl about faster and faster, however
 /// light it is.
 #[test]

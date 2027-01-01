@@ -971,8 +971,8 @@ fn a_wet_melt_source_is_independent_of_a_second_cold_dry_deposit() {
 
 #[test]
 fn a_prewetted_receiver_keeps_draining_after_the_last_ice_pulse() {
-    // On bare rock, for dry soil drinks the whole pulse. What happens once the
-    // source has soaked in is held by `a_film_hands_off_to_the_receiver_when…`.
+    // Dry soil would absorb this pulse. Use bare rock and enough snow for the
+    // thaw to leave the receiver well above the one-micrometre rest threshold.
     let cell = |i, j| Location::at_cell(i, j).translated([CELL / 2., 0., CELL / 2.]);
     let p = cell(15, 42);
     let east = cell(16, 42);
@@ -992,34 +992,45 @@ fn a_prewetted_receiver_keeps_draining_after_the_last_ice_pulse() {
             },
             DT,
         );
-        w.release_column(p, 0.06, 16e-6, Material::Snow);
+        w.release_column(p, 0.06, 0.000768, Material::Snow);
         for _ in 0..360 {
             advance(&mut w);
         }
         assert_eq!(w.active_pitch(p), None);
         assert_eq!(w.active_pitch(east), None);
+        assert!(w.sample(p).snow_swe > 0. && w.sample(east).water > 0.);
         w.relocate(driver, 0.);
-        w.set_weather(0., 25., false);
-        let mut mid = 0.;
-        for t in 1..=1600 {
-            advance(&mut w);
-            if t == 1200 {
-                mid = w.sample(two).water;
+        w.set_weather(0., 35., false);
+        let thaw = (1..=9000)
+            .find(|_| {
+                advance(&mut w);
+                w.sample(p).snow_swe == 0.
+            })
+            .expect("the pulse should finish melting");
+        assert!(w.sample(p).water > 0.);
+        let mut runoff = [[0.; 2]; 2];
+        for (steps, gauge) in [60, 240].into_iter().zip(&mut runoff) {
+            for _ in 0..steps {
+                advance(&mut w);
             }
+            *gauge = [w.sample(east).water, w.sample(two).water];
+            eprintln!("thaw {thaw}, receiver and downstream depths {gauge:?} m");
+            assert_eq!(w.active_pitch(east), Some(CELL));
         }
-        let q = w.sample(p);
-        assert!(q.water > 0. && q.snow_swe == 0.);
-        let last = w.sample(two).water;
-        let pitch = w.active_pitch(east);
         check_balance(&w);
-        eprintln!("receiver pitch={pitch:?}, 1200/1600 depths {mid:e} / {last:e}");
-        (pitch, mid, last)
+        assert!(runoff[1][1] > runoff[0][1], "downstream depths {runoff:?}");
+        (thaw, runoff)
     };
-    let (_, _, fine) = run(p.translated([-2., 0., 0.]));
-    let (pitch, mid, last) = run(far());
-    assert!(last > mid, "receiver retired with a mobile film");
-    assert_eq!(pitch, Some(CELL));
-    assert!((last / fine - 1.).abs() < 0.01, "{last:e} vs {fine:e}");
+    let (fine_thaw, fine) = run(p.translated([-2., 0., 0.]));
+    let (remote_thaw, remote) = run(far());
+    assert_eq!(remote_thaw, fine_thaw);
+    for (got, want) in remote.into_iter().flatten().zip(fine.into_iter().flatten()) {
+        assert!(
+            got > 2e-6 && want > 2e-6,
+            "runoff depths {got:e} vs {want:e}"
+        );
+        assert!((got / want - 1.).abs() < 0.01, "{got:e} vs {want:e}");
+    }
 }
 
 #[test]

@@ -83,6 +83,22 @@ pub(crate) fn land(snow: f64) -> Vec3 {
 }
 /// From so far below the lowest cloud on they may stand before land, m.
 pub(crate) const NEAR: f64 = 400.;
+
+/// A lens lifted clear of a ridge may no longer share the ground's sky,
+/// even though the weather request still uses the original orbit height.
+pub(crate) fn shared_sky(layer: Option<[f32; 2]>, eye: f64, ice: bool, globe: Vec4) -> f32 {
+    let under = if let Some([low, top]) = layer {
+        1. - ease(
+            eye,
+            [f64::from(low), f64::from(top).max(f64::from(low) + 1.)],
+        ) as f32
+    } else if ice {
+        ((crate::shroud::ICE_BASE - globe.y) / NEAR as f32).clamp(0., 1.)
+    } else {
+        0.
+    };
+    under * (1. - globe.w)
+}
 /// Copies of the clouds, each with cells twice as wide as the one before, for mirrors that
 /// smear them.
 const COPIES: u32 = 5;
@@ -1187,6 +1203,17 @@ pub(crate) fn picture(device: &Device, size: [u32; 2]) -> (Texture, TextureView)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_lens_below_the_layer_shares_the_ground_sky() {
+        let layer = Some([1000., 1400.]);
+        let land = glam::Vec4::ZERO;
+        assert_eq!(super::shared_sky(layer, 30., false, land), 1.);
+        assert_eq!(super::shared_sky(layer, 1200., false, land), 0.5);
+        assert_eq!(super::shared_sky(layer, 1600., false, land), 0.);
+        assert_eq!(super::shared_sky(None, 0., false, land), 0.);
+        assert_eq!(super::shared_sky(None, 0., true, land), 1.);
+        assert_eq!(super::shared_sky(None, 0., true, 9000. * glam::Vec4::Y), 0.);
+    }
     use super::*;
 
     const SHAPE: Shape = Shape {
