@@ -722,6 +722,11 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
             rough=mix(rough,1.,hides);
         }
     }
+    // On a fresh face, how much light a bar-width slot admits.
+    if coat.finish.y>0. && (s.kind&256u)!=0u && (coat.skin.x>=0. || coat.finish.w>0.) {
+        albedo*=s.open;
+        env*=s.open;
+    }
     // A blade carries its own linear pigment in the two unused texture
     // coordinates and the tone byte. Wood still uses the ordinary coat.
     let attached_shoot=(s.kind&65536u)!=0u;

@@ -338,7 +338,9 @@ pub fn ends(
     mut shape: impl FnMut(End) -> usize,
     out: &mut (Vec<Copy>, Vec<Joint>),
 ) {
-    let hinges = piece.links.iter().any(|l| l.hinge.is_some());
+    // A saw hinge already has both faces. The full-width discs and
+    // bark strips of a natural tear would cover its slot as it folds.
+    let hinges = piece.links.iter().any(|l| l.hinge.is_some_and(|h| !h.sawn));
     if !piece.ends.contains(&Edge::Torn) && !hinges {
         return;
     }
@@ -396,6 +398,7 @@ pub fn ends(
         let (at, turn) = (link.put(middle), link.turn * [over, DQuat::IDENTITY][i]);
         match edge {
             Edge::Grown | Edge::Sawn => {}
+            Edge::Torn if !piece.end_cuts[i].is_empty() => {}
             Edge::Torn => {
                 let long = piece.breaks[i].map_or(thick, |b: Break| {
                     // They open as the last fibres let go.
@@ -415,7 +418,10 @@ pub fn ends(
     }
     let folds = piece.links.windows(2).enumerate();
     let folds = folds.flat_map(|(i, w)| {
-        let folds = w[1].hinge.map(|hinge| (i, w, hinge));
+        let folds = w[1]
+            .hinge
+            .filter(|hinge| !hinge.sawn)
+            .map(|hinge| (i, w, hinge));
         folds
             .into_iter()
             .flat_map(|f| leaders(f.1[1].span[0]).map(move |second| (f, second)))

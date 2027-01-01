@@ -6,7 +6,7 @@ use super::{
 };
 use crate::class::{corners, skirt};
 use oxel_plants::{
-    forest::Edge,
+    forest::{Bow, Edge},
     shape::{Detail, EndGrain, Timber},
 };
 use std::{
@@ -16,7 +16,7 @@ use std::{
 };
 
 const DETAIL: [Detail; 4] = [Detail::Near, Detail::Middle, Detail::Far, Detail::Distant];
-type Wood = OnceLock<[Timber; 4]>;
+type Wood = OnceLock<(Bow, [Timber; 4])>;
 
 pub(super) fn tree_id(name: Name) -> u64 {
     let mut id = std::hash::DefaultHasher::new();
@@ -25,7 +25,7 @@ pub(super) fn tree_id(name: Name) -> u64 {
 }
 
 fn cut(p: &Drawn) -> bool {
-    p.ends != [Edge::Grown; 2]
+    p.ends != [Edge::Grown; 2] || p.sawing()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,6 +35,7 @@ struct Key {
     span: [f32; 2],
     ends: [Edge; 2],
     grain: EndGrain,
+    saw: Option<u64>,
 }
 impl Key {
     fn new(p: &Drawn, class: Class, grain: EndGrain) -> Self {
@@ -45,6 +46,7 @@ impl Key {
             span: p.span().map(|z| z as f32 / up),
             ends: p.ends,
             grain,
+            saw: p.sawing().then(|| p.saw_form()),
         }
     }
     /// A different cut through a log may put one slot on a new piece.
@@ -59,7 +61,10 @@ impl Key {
 pub(super) struct Work {
     name: Name,
     ticket: u64,
-    changed: Vec<Key>,
+    changed: Vec<(Key, usize)>,
+    /// Workers share the snapshot that supplied the slot numbers. No
+    /// links, roots or branches are copied for a change of the saw.
+    image: Arc<[Drawn]>,
     wood: Arc<Wood>,
 }
 
@@ -80,15 +85,19 @@ impl Work {
     /// The first saw through this kind of tree makes the stock. Other
     /// cuts reuse its actual triangles, including the roots and fork.
     pub(super) fn make(self, rays: bool) -> Done {
-        let class = self.changed[0].class;
-        let source = self.wood.get_or_init(|| {
+        let class = self.changed[0].0.class;
+        let (bow, source) = self.wood.get_or_init(|| {
             let model = class.model(&class.tree());
-            DETAIL.map(|d| Timber::of(&model.mesh(d)))
+            (
+                Bow::new(&class.tree(), class.looks()),
+                DETAIL.map(|d| Timber::of(&model.mesh(d))),
+            )
         });
         let pieces = self
             .changed
             .into_iter()
-            .map(|key| {
+            .map(|(key, index)| {
+                let piece = &self.image[index];
                 let mut coats = vec![];
                 let mut branches = false;
                 let levels: Vec<_> = source
@@ -96,7 +105,11 @@ impl Work {
                     .zip(DETAIL)
                     .map(|(tree, detail)| {
                         branches |= tree.has_branches(key.span);
-                        let parts = tree.section(key.span, key.ends, key.grain);
+                        let parts = if key.saw.is_some() {
+                            tree.cut(piece, bow, class.stretch(&piece.tree), detail, key.grain)
+                        } else {
+                            tree.section(key.span, key.ends, key.grain)
+                        };
                         let (mut verts, mut faces) = corners(&parts, &mut coats, None);
                         for v in &mut verts {
                             v.core = true;
@@ -135,7 +148,7 @@ pub(super) struct Section {
 struct Tree {
     class: Class,
     stock: Arc<Wood>,
-    want: Vec<Key>,
+    want: Vec<(Key, usize)>,
     show: Vec<(Key, Section)>,
     ticket: Option<u64>,
     done: Option<Done>,
@@ -201,7 +214,7 @@ impl Sections {
         for tree in self.trees.values_mut() {
             tree.want.clear();
         }
-        for p in seen.pieces.iter().filter(|p| cut(p)) {
+        for (index, p) in seen.pieces.iter().enumerate().filter(|(_, p)| cut(p)) {
             if !near(p, moment) {
                 continue;
             }
@@ -229,7 +242,7 @@ impl Sections {
                 tree.stock = get_stock();
                 tree.class = class;
             }
-            tree.want.push(Key::new(p, class, seen.grain));
+            tree.want.push((Key::new(p, class, seen.grain), index));
         }
         let crowd = &mut grown.crowd;
         let mut cancelled = false;
@@ -260,7 +273,7 @@ impl Sections {
                 let changed: Vec<_> = t
                     .want
                     .iter()
-                    .filter(|key| !t.show.iter().any(|(old, _)| old == *key))
+                    .filter(|(key, _)| !t.show.iter().any(|(old, _)| old == key))
                     .copied()
                     .collect();
                 if !changed.is_empty() {
@@ -271,6 +284,7 @@ impl Sections {
                         name,
                         ticket,
                         changed,
+                        image: seen.pieces.clone(),
                         wood: t.stock.clone(),
                     });
                 }
@@ -279,12 +293,12 @@ impl Sections {
             t.ready = t
                 .want
                 .iter()
-                .all(|k| t.show.iter().any(|(s, _)| s.same_piece(k)));
+                .all(|(k, _)| t.show.iter().any(|(s, _)| s.same_piece(k)));
             t.repeated = false;
             if t.ready {
                 t.before.clear();
                 t.show.retain(|(key, s)| {
-                    if t.want.iter().any(|k| k.same_piece(key)) {
+                    if t.want.iter().any(|(k, _)| k.same_piece(key)) {
                         return true;
                     }
                     crowd.retire(s.shape);
@@ -308,14 +322,14 @@ impl Tree {
     ) {
         // If it split again, none of its pieces can change until *all*
         // the pieces needed for that new picture have been cut.
-        if !self.want.iter().all(|want| {
+        if !self.want.iter().all(|(want, _)| {
             self.show.iter().any(|(k, _)| k.same_piece(want))
                 || made.pieces.iter().any(|p| p.key.same_piece(want))
         }) {
             return;
         }
         for mesh in made.pieces {
-            if !self.want.iter().any(|k| k.same_piece(&mesh.key)) {
+            if !self.want.iter().any(|(k, _)| k.same_piece(&mesh.key)) {
                 continue;
             }
             let model = mesh.model.along(crowd, shape.number);
@@ -423,6 +437,9 @@ impl Grown {
                             );
                             t.before.push(Arc::new(whole));
                         }
+                    }
+                    if t.before.is_empty() && p.ends == [Edge::Grown; 2] {
+                        t.before.extend(self.piece(gpu, seen, moment, p, None));
                     }
                     plots.extend(t.before.iter().cloned());
                     t.repeated = !t.before.is_empty();

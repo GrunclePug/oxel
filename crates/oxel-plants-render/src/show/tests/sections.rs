@@ -210,10 +210,14 @@ struct View {
     world: Domain,
     target: wgpu::Texture,
     prepare: f64,
+    settings: Settings,
 }
 
 impl View {
     fn new(trees: &[Drawn]) -> Self {
+        Self::paint(trees, false)
+    }
+    fn paint(trees: &[Drawn], natural: bool) -> Self {
         let (gpu, seen, mut moment) = super::alone();
         moment.wait = true;
         let style = Style {
@@ -224,9 +228,11 @@ impl View {
             finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
             ..Style::natural()
         };
-        let target = offscreen(&gpu.device, SIZE);
+        let size = if natural { [1080, 800] } else { SIZE };
+        let target = offscreen(&gpu.device, size);
+        let style = if natural { Style::natural() } else { style };
         let renderer =
-            Renderer::new(&gpu, SIZE, target.format(), style, Sun::default(), None).unwrap();
+            Renderer::new(&gpu, size, target.format(), style, Sun::default(), None).unwrap();
         let mut grown = Grown::default();
         grown.nursery.opens(gpu.rays);
         grown.hands = Some(Hands::new(
@@ -236,23 +242,27 @@ impl View {
             (2, false),
         ));
         grown.crowd.restyle(&renderer.kit(&gpu)).unwrap();
-        let tiles: Vec<_> = shape::pictures::BARK
-            .iter()
-            .map(|p| {
-                let rgb = if p.name == "sawn" {
-                    [0, 220, 0]
-                } else {
-                    [220, 0, 0]
-                };
-                oxel_ground_render::crowd::Picture {
-                    colour: image::RgbImage::from_pixel(8, 8, image::Rgb(rgb)),
-                    relief: image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 128])),
-                }
-            })
-            .collect();
-        grown
-            .crowd
-            .wear(Pictures::new(&gpu.device, &gpu.queue, &tiles, &[]).unwrap());
+        if natural {
+            grown.crowd.wear(pictures(&gpu).unwrap());
+        } else {
+            let tiles: Vec<_> = shape::pictures::BARK
+                .iter()
+                .map(|p| {
+                    let rgb = if p.name == "sawn" {
+                        [0, 220, 0]
+                    } else {
+                        [220, 0, 0]
+                    };
+                    oxel_ground_render::crowd::Picture {
+                        colour: image::RgbImage::from_pixel(8, 8, image::Rgb(rgb)),
+                        relief: image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 128])),
+                    }
+                })
+                .collect();
+            grown
+                .crowd
+                .wear(Pictures::new(&gpu.device, &gpu.queue, &tiles, &[]).unwrap());
+        }
         for t in trees {
             let class = Class::of(&t.tree, t.looks, false);
             if grown.shapes.contains_key(&class) {
@@ -277,6 +287,10 @@ impl View {
             grown,
             target,
             prepare: 0.,
+            settings: Settings {
+                targets: true,
+                ..Settings::default()
+            },
         }
     }
     fn frame(
@@ -285,17 +299,40 @@ impl View {
         jitter: [f32; 2],
         range: f64,
     ) -> oxel_ground_render::camera::Lens {
+        self.frame_at(trees, jitter, range, 0., 0.70)
+    }
+    fn frame_at(
+        &mut self,
+        trees: &[Drawn],
+        jitter: [f32; 2],
+        range: f64,
+        yaw: f64,
+        pitch: f64,
+    ) -> oxel_ground_render::camera::Lens {
+        self.seen.pieces = trees.into();
+        self.render_at(jitter, range, yaw, pitch)
+    }
+    fn render_at(
+        &mut self,
+        jitter: [f32; 2],
+        range: f64,
+        yaw: f64,
+        pitch: f64,
+    ) -> oxel_ground_render::camera::Lens {
         let gpu = &self.gpu;
         let camera = Orbit {
             target: Location::new(0., 1.6, 0.),
-            yaw: 0.,
-            pitch: 0.70,
+            yaw,
+            pitch,
             range,
             ..Orbit::chase(self.world.pose())
         };
-        let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
+        let lens = camera.lens(
+            self.mesh.anchor,
+            [self.target.width(), self.target.height()],
+            f64::MIN,
+        );
         self.moment.eye = camera.eye();
-        self.seen.pieces = trees.into();
         let start = Instant::now();
         self.grown.place(gpu, &self.seen, &self.moment);
         self.prepare = start.elapsed().as_secs_f64() * 1000.;
@@ -316,9 +353,8 @@ impl View {
                 globe: None,
                 lens: &lens,
                 settings: Settings {
-                    targets: true,
                     jitter,
-                    ..Settings::default()
+                    ..self.settings
                 },
             },
             &mut self.grown.crowd,
@@ -390,11 +426,14 @@ fn cost_of_two_hundred_stumps() {
             })
             .collect();
         let mut view = View::new(&stumps);
+        // The rendering thread receives a snapshot. Keep the fixture's
+        // allocation and the copy of every branch outside the clock too.
+        view.seen.pieces = stumps.into();
         view.renderer.meter = Meter::start(&view.gpu).unwrap();
         let mut samples = vec![];
         for i in 0..51 {
             let start = Instant::now();
-            view.frame(&stumps, [0.; 2], 17.);
+            view.render_at([0.; 2], 17., 0., 0.70);
             let cpu = start.elapsed().as_secs_f64() * 1e3;
             let spans = view.renderer.meter.read(&view.gpu).unwrap();
             if i >= 11 {

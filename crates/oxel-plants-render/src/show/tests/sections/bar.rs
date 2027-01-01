@@ -281,6 +281,143 @@ fn a_bucked_log_has_one_flat_face_and_no_hinge() {
 }
 
 #[test]
+fn folding_the_sawn_hinge_does_not_add_a_disc() {
+    use oxel_plants::forest::Hinge;
+    let ([_, _, mut tree], cuts, _, _) = fixture(&PINE, 0.42);
+    tree.cuts = cuts;
+    let first = tree.links[0];
+    tree.links[0].span[1] = 0.8;
+    tree.links.push(Held {
+        span: [0.8, tree.tree.height],
+        body: (0.8 * DVec3::Y, DQuat::from_rotation_z(0.22)),
+        ..first
+    });
+    let class = Class::of(&tree.tree, tree.looks, false);
+    tree.lay(
+        &Bow::new(&class.tree(), class.looks()),
+        class.stretch(&tree.tree).map(f64::from),
+    );
+    let mut overlays = |sawn| {
+        tree.links[1].hinge = Some(Hinge {
+            sawn,
+            open: 0.22,
+            parts: 0.57,
+            way: DVec3::Z,
+            energy: 12.,
+        });
+        let mut pieces = (vec![], vec![]);
+        torn::ends(
+            &tree,
+            &class,
+            DVec3::ZERO,
+            1.,
+            &Picture::default().woods,
+            |_| 0,
+            &mut pieces,
+        );
+        pieces.0.len()
+    };
+    assert!(overlays(false) >= 2, "a natural tear still needs splinters");
+    assert_eq!(
+        overlays(true),
+        0,
+        "the saw already cut the wood at this hinge"
+    );
+}
+
+#[test]
+fn a_bar_advances_in_the_picture_of_a_standing_tree() {
+    let ([_, _, mut stem], cuts, _, width) = fixture(&PINE, 0.38);
+    stem.origin = Location::new(0., 0.8, 0.);
+    // Saw in from the camera side. For this check only end grain is green.
+    let mut view = View::new(std::slice::from_ref(&stem));
+    let mut count = vec![];
+    for (name, depth, open) in [
+        ("whole", 0., false),
+        ("slot", 0.12, false),
+        ("deep", 0.25, false),
+        ("notch", 0.25, true),
+    ] {
+        let lower = Cut {
+            way: [0., 1.],
+            bank: 0.,
+            depth: depth * width,
+            ..cuts.notch[0].unwrap()
+        };
+        let top = Cut {
+            way: lower.way,
+            bank: 0.,
+            ..cuts.notch[1].unwrap()
+        };
+        stem.cuts = Cuts {
+            open,
+            notch: [(depth > 0.).then_some(lower), open.then_some(top)],
+            back: None,
+        };
+        view.frame_at(std::slice::from_ref(&stem), [0.; 2], 0.83, 0., 0.025);
+        let image = view.gpu.screenshot(&view.target).unwrap();
+        let green = image.pixels().filter(|v| v[1] > v[0]).count();
+        if let Ok(out) = std::env::var("OXEL_SECTIONS") {
+            image.save(format!("{out}/{name}.png")).unwrap();
+        }
+        count.push(green);
+    }
+    eprintln!("visible fresh wood, whole, shallow, deeper, open {count:?}");
+    assert_eq!(count[0], 0);
+    assert!(
+        count[1] > 0 && count[2] > count[1] && count[3] > 4 * count[2],
+        "{count:?}"
+    );
+}
+
+#[test]
+#[ignore = "time advancing the bar on its own"]
+fn cost_of_moving_the_bar() {
+    use oxel_plants::shape::Timber;
+    let ([stump, _, mut tree], cuts, _, width) = fixture(&PINE, 0.41);
+    let class = Class::of(&tree.tree, tree.looks, false);
+    let stock = class.model(&class.tree());
+    let stretch = class.stretch(&tree.tree);
+    let bow = Bow::new(&class.tree(), class.looks());
+    let wood = [Detail::Near, Detail::Middle, Detail::Far, Detail::Distant]
+        .map(|d| (d, Timber::of(&stock.mesh(d))));
+    let measure = |name: &str, work: &mut dyn FnMut(usize) -> Drawn| {
+        let mut times = vec![];
+        let mut faces = [0; 4];
+        for i in 1..=48 {
+            let piece = work(i);
+            let start = Instant::now();
+            for (j, (detail, tree)) in wood.iter().enumerate() {
+                let made = std::hint::black_box(tree.cut(
+                    &piece,
+                    &bow,
+                    stretch,
+                    *detail,
+                    Default::default(),
+                ));
+                faces[j] = made.iter().map(|p| p.indices.len() / 3).sum::<usize>();
+            }
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "{name} all four levels, median and 95th percentile {} {} ms, triangles {faces:?}",
+            times[24], times[45]
+        );
+    };
+    measure("notch and back cut", &mut |i| {
+        tree.cuts = cuts;
+        tree.cuts.back.as_mut().unwrap().depth = 0.65 * width * i as f64 / 48.;
+        tree.clone()
+    });
+    measure("stump", &mut |_| {
+        let mut p = stump.clone();
+        p.end_cuts[1] = cuts;
+        p
+    });
+}
+
+#[test]
 fn a_tree_that_snaps_under_the_saw_keeps_the_tear() {
     let ([mut stump, _, _], mut cuts, centre, width) = fixture(&SPRUCE, 0.28);
     cuts.back = None;
@@ -386,4 +523,159 @@ fn a_supported_log_can_be_cut_through_from_one_side() {
     check_buck([&stem, &heel, &tip], kerf, |f| {
         centre + DVec3::new((f - 0.5) * d, 0., 0.025 * d)
     });
+}
+
+#[test]
+#[ignore = "save close views with the ordinary bark and daylight"]
+fn the_saw_opens_a_notch() {
+    let Ok(out) = std::env::var("OXEL_SECTIONS") else {
+        return;
+    };
+    let ([mut stump, mut log, mut stem], cuts, _, _) = fixture(&PINE, 0.41);
+    let mut view = View::paint(std::slice::from_ref(&stem), true);
+    let mut shot = |name: &str, p: &Drawn, yaw, pitch, range| {
+        view.frame_at(std::slice::from_ref(p), [0.; 2], range, yaw, pitch);
+        view.gpu
+            .screenshot(&view.target)
+            .unwrap()
+            .save(format!("{out}/wood-{name}.png"))
+            .unwrap();
+    };
+    stem.origin = Location::new(0., 0.8, 0.);
+    shot("uncut", &stem, 1.3, 0.08, 1.03);
+    stem.cuts.notch[0] = cuts.notch[0];
+    shot("slot", &stem, 1.3, 0.08, 1.03);
+    stem.cuts.notch[1] = cuts.notch[1];
+    shot("wedge", &stem, 1.3, 0.08, 1.03);
+    stem.cuts.open = true;
+    shot("notch", &stem, 1.3, 0.08, 1.03);
+    stem.cuts.back = cuts.back;
+    shot("back", &stem, -0.15, 0.10, 1.03);
+    stump.origin = stem.origin;
+    stump.end_cuts[1] = cuts;
+    shot("stump", &stump, 0.84, 0.83, 1.09);
+    log.end_cuts[0] = cuts;
+    shot("butt", &log, 0.32, 0.51, 1.18);
+}
+
+/// The ground is a mirror and the cut is behind the eye. A screen
+/// reflection cannot see it. Only a ray into the cut can return green.
+#[test]
+fn rays_see_the_other_side_of_the_cut() {
+    let ([mut stub, _, _], _, _, _) = fixture(&PINE, 0.78);
+    let mut view = View::new(std::slice::from_ref(&stub));
+    let gpu = &view.gpu;
+    let info = gpu.adapter.get_info();
+    // Same limit as the ground renderer's bounce tests on Mesa 25.
+    if !gpu.rays || info.driver == "llvmpipe" && info.driver_info.starts_with("Mesa 25.") {
+        return;
+    }
+    let style = Style {
+        name: "End grain in a mirror".into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(1.),0.04,1.,g.n); }"
+            .into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f {return vec3f(1.,0.,0.);}".into(),
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f {return clear;}".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    view.renderer
+        .set_style(gpu, style, &mut view.grown.crowd)
+        .unwrap();
+    view.settings = Settings {
+        rays: true,
+        picture: Picture {
+            bounce: 1,
+            upscale: oxel_ground_render::Upscale::Off,
+            ..Picture::default()
+        },
+        ..Settings::default()
+    };
+    stub.origin = Location::new(0., 4., 0.);
+    stub.links[0].body = (DVec3::ZERO, DQuat::from_rotation_x(PI));
+    let mut draw = |name: &str, trees: &[Drawn]| {
+        for _ in 0..5 {
+            view.frame_at(trees, [0.; 2], 0.5, 0., 1.563);
+        }
+        let image = view.gpu.screenshot(&view.target).unwrap();
+        if let Ok(out) = std::env::var("OXEL_SECTIONS") {
+            image.save(format!("{out}/mirror-{name}.png")).unwrap();
+        }
+        image
+            .pixels()
+            .filter(|p| i32::from(p[1]) - i32::from(p[0]) > 8)
+            .count()
+    };
+    let empty = draw("empty", &[]);
+    let cut = draw("end", &[stub]);
+    let gone = draw("gone", &[]);
+    eprintln!("green behind the eye: empty {empty}, cut {cut}, gone {gone}");
+    assert!(cut > empty.max(gone) + 60);
+}
+
+/// Look straight down on flat ground. A taller cut must lengthen the
+/// shadow by the same amount for the sun's rays and its shadow maps.
+#[test]
+fn shadows_end_where_the_stump_does() {
+    let [mut stub, _, _] = staged();
+    stub.origin = Location::ZERO;
+    let mut view = View::new(std::slice::from_ref(&stub));
+    let style=Style{
+        name:"Shadow of a stump".into(),
+        ground:"fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }".into(),
+        light:"fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return select(vec3f(0.,1.,0.),vec3f(0.03+0.6*sun),all(m.albedo==vec3f(0.))); }".into(),
+        sky:"fn style_sky(ray:vec3f)->vec3f {return vec3f(0.);}".into(),
+        air:"fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish:"fn style_finish(uv:vec2f)->vec3f {return behind_at(uv);}".into(),
+        ..Style::natural()
+    };
+    view.renderer
+        .set_style(&view.gpu, style, &mut view.grown.crowd)
+        .unwrap();
+    view.renderer.set_sun(
+        &view.gpu,
+        Sun {
+            azimuth: 90.,
+            elevation: 40.,
+        },
+    );
+    let mut lengths = vec![];
+    for rays in [false, true] {
+        if rays && !view.gpu.rays {
+            continue;
+        }
+        view.settings = Settings {
+            rays,
+            ..Settings::default()
+        };
+        let mut draw = |trees: &[Drawn]| {
+            view.frame_at(trees, [0.; 2], 4.5, 0., 1.565);
+            view.gpu.screenshot(&view.target).unwrap()
+        };
+        let empty = draw(&[]);
+        let pair = [0.65, 1.85].map(|height| {
+            stub.links[0].span[1] = height;
+            let shot = draw(std::slice::from_ref(&stub));
+            if let Ok(out) = std::env::var("OXEL_SECTIONS") {
+                shot.save(format!("{out}/shadow-{rays}-{height}.png"))
+                    .unwrap();
+            }
+            shot.enumerate_pixels()
+                .filter_map(|(x, y, p)| {
+                    let darker = i32::from(empty.get_pixel(x, y)[0]) - i32::from(p[0]);
+                    (p[0].abs_diff(p[1]) < 5 && darker > 40)
+                        .then(|| (f64::from(x) - 216.).hypot(f64::from(y) - 120.))
+                })
+                .fold(0., f64::max)
+        });
+        eprintln!("shadow lengths in pixels, rays={rays}: {pair:?}");
+        assert!(pair[0] > 5. && pair[1] > pair[0] + 18.);
+        lengths.push(pair);
+    }
+    if let [map, ray] = lengths.as_slice() {
+        for i in 0..2 {
+            assert!((map[i] - ray[i]).abs() < 8., "{lengths:?}");
+        }
+    }
 }
