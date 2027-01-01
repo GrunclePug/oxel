@@ -424,11 +424,20 @@ fn corners_with_baked(
     let mut before = 0;
     for (number, part) in parts.iter().enumerate() {
         let is_baked_leaf = baked_pine.is_some() && part.material.surface == Surface::Leaf;
-        let own = if is_baked_leaf {
+        let mut own = if is_baked_leaf {
             crate::shoots::baked_coat()
         } else {
             coat(&part.material)
         };
+        // The inner bark can change tint with every step of a slider.
+        // Carry it on the corners instead of spending a coat per step.
+        let pigment = part.material.surface == Surface::Rings
+            && own.skin.is_none()
+            && own.colours[0] == own.colours[1];
+        if pigment {
+            own.skin = Some(Skin::Pigment);
+            own.colours = [[1.; 3]; 2];
+        }
         let coat = coats.iter().position(|c| *c == own).unwrap_or_else(|| {
             coats.push(own);
             coats.len() - 1
@@ -505,8 +514,16 @@ fn corners_with_baked(
                 },
                 grows: sheet && !still && !lies && !v.rim,
                 normal: v.normal,
-                uv: v.uv,
-                tone: v.tone,
+                uv: if pigment {
+                    [part.material.low[0], part.material.low[1]]
+                } else {
+                    v.uv
+                },
+                tone: if pigment {
+                    part.material.low[2]
+                } else {
+                    v.tone
+                },
                 open: v.open,
                 cut,
                 hangs: v.hangs,

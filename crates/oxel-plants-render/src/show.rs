@@ -90,6 +90,7 @@ enum Job {
     FarTile(Tile),
     Class(Class, Levels),
     Plate(torn::Kind),
+    Cut(Box<cuts::Work>),
 }
 enum Done {
     Pictures(Box<Pictures>),
@@ -97,6 +98,7 @@ enum Done {
     FarTile(Tile, StandTile),
     Class(Class, Levels, Box<Made>),
     Plate(torn::Kind, Box<(Model, Vec<Coat>)>),
+    Cut(Box<cuts::Done>),
 }
 struct Made {
     shoots: Vec<oxel_ground_render::crowd::Shoot>,
@@ -131,6 +133,7 @@ struct Open {
     /// What the first picture of a wood needs, and then tiles, the nearest first. All of them
     /// go before the finest levels, and those before the middle ones of trees far away.
     soon: VecDeque<Job>,
+    cuts: VecDeque<Box<cuts::Work>>,
     tiles: VecDeque<Place>,
     far_tiles: VecDeque<Tile>,
     finest: VecDeque<Class>,
@@ -149,6 +152,15 @@ struct Open {
 impl Open {
     /// With whether it is only for later pictures.
     fn next(&mut self) -> Option<(Job, bool)> {
+        // A cut must be ready as the tree falls. A whole wood returning
+        // to view still has the same limit on work prepared in advance.
+        if self.held < HANDS
+            && self.held + self.large.len() < READY
+            && let Some(work) = self.cuts.pop_front()
+        {
+            self.held += 1;
+            return Some((Job::Cut(work), true));
+        }
         let tile = |open: &mut Self| open.tiles.pop_front().map(Job::Tile);
         if let Some(job) = self.soon.pop_front().or_else(|| tile(self)) {
             return Some((job, false));
@@ -274,6 +286,7 @@ impl Table {
                     let made = Made::new(&class, levels, *self.nursery.0.rays.wait());
                     Done::Class(class, levels, Box::new(made))
                 }
+                Job::Cut(work) => Done::Cut(Box::new(work.make(*self.nursery.0.rays.wait()))),
                 Job::Plate(kind) => {
                     let (levels, coats) = kind.draw();
                     let model = Model::new(&levels, *self.nursery.0.rays.wait());
@@ -300,7 +313,7 @@ impl Table {
                 Done::FarTile(_, ref stand) if stand.trees.is_empty() => {
                     open.small.push_back(done);
                 }
-                Done::Class(..) | Done::FarTile(..) => open.large.push_back(done),
+                Done::Class(..) | Done::Cut(_) | Done::FarTile(..) => open.large.push_back(done),
             }
             self.turn.notify_all();
         }
@@ -388,6 +401,12 @@ impl Hands {
         let mut open = self.table.open();
         open.soon.push_front(Job::Plate(kind));
         open.left[0] += 1;
+        self.table.turn.notify_all();
+    }
+    fn cut(&self, work: cuts::Work) {
+        let mut open = self.table.open();
+        open.cuts.push_back(Box::new(work));
+        open.left[1] += 1;
         self.table.turn.notify_all();
     }
     fn finest(&self, class: Class) {
@@ -625,7 +644,7 @@ pub struct Grown {
     roots: Option<[usize; torn::LOOKS]>,
     ends: HashMap<torn::End, usize>,
     cuts: cuts::Sections,
-    stood: HashMap<Name, Location>,
+    stood: HashMap<Name, (Location, Copy)>,
     bits: Bits,
     pines: crate::shoots::Pines,
     cable: Option<usize>,
@@ -702,12 +721,14 @@ impl Grown {
         self.far_pending.clear();
         self.loose.clear();
         self.stood.clear();
+        self.cuts.clear(&mut self.crowd);
         (self.around, self.last) = (None, None);
         (self.hands, self.now) = (None, None);
     }
     /// The same wood in a new world, where nobody has touched it. What grew by the rule
     /// alone and the hands that go on with it stay.
     fn regrow(&mut self, eye: Location, far: f64, horizon: f64) {
+        self.crowd.plots.clear();
         let here = tile_of(eye);
         let near = reach(far);
         let far_reach = reach(horizon.max(far));
@@ -737,6 +758,10 @@ impl Grown {
         all.for_each(|one| one.swing = None);
         self.loose.clear();
         self.stood.clear();
+        self.cuts.clear(&mut self.crowd);
+        if let Some(hands) = &self.hands {
+            self.cuts.cancel_old(hands);
+        }
         (self.around, self.last) = (None, None);
     }
     /// What the next frame shows.
@@ -987,9 +1012,8 @@ impl Grown {
         }
         self.far_seen.remove(&tile);
         let old = self.patches.remove(&tile).into_iter().flat_map(|p| p.ones);
-        let mut swings: BTreeMap<Name, _> = old
-            .map(|one| (one.name, (one.swing, one.copy.at)))
-            .collect();
+        let mut swings: BTreeMap<Name, _> =
+            old.map(|one| (one.name, (one.swing, one.copy))).collect();
         for one in &mut patch.ones {
             one.swing = swings
                 .remove(&one.name)
@@ -997,9 +1021,11 @@ impl Grown {
                 .or_else(|| self.loose.remove(&one.name))
                 .flatten();
         }
-        for (name, (swing, at)) in swings {
-            self.stood
-                .insert(name, corner(tile).translated(at.map(f64::from)));
+        for (name, (swing, copy)) in swings {
+            self.stood.insert(
+                name,
+                (corner(tile).translated(copy.at.map(f64::from)), copy),
+            );
             self.loose.insert(name, swing);
         }
         self.patches.insert(tile, patch);
@@ -1130,6 +1156,7 @@ impl Grown {
                     self.nursery.drawn().insert(class);
                 }
             }
+            Done::Cut(done) => self.cuts.receive(*done),
             Done::Plate(kind, made) => {
                 let (model, coats) = *made;
                 let shape = self.crowd.add(gpu, model, &coats);
@@ -1140,7 +1167,8 @@ impl Grown {
 
     fn place(&mut self, gpu: &Gpu, seen: &Seen, moment: &Moment) {
         let side = SIDE as f64 * CELL;
-        self.crowd.plots.clear();
+        // Keep the previous moving trees until the new plots take their
+        // place. A split may need to hold one of their exact poses.
         let mut plots = vec![];
         // In a light wind nobody sees trees sway from far away. The circle grows no
         // faster than anybody could see.
@@ -1259,9 +1287,7 @@ impl Grown {
             );
             self.loose.insert(piece.name, swing);
         }
-        for piece in &*seen.pieces {
-            plots.extend(self.piece(gpu, seen, moment, piece));
-        }
+        self.pieces(gpu, seen, moment, &mut plots);
         plots.extend(
             self.bits
                 .show(&mut self.crowd, gpu, &seen.flown, seen.ahead, &seen.places),
@@ -1304,6 +1330,7 @@ impl Grown {
         seen: &Seen,
         moment: &Moment,
         piece: &Drawn,
+        section: Option<cuts::Section>,
     ) -> Option<Arc<Plot>> {
         let class = Class::of(&piece.tree, piece.looks, moment.winter);
         let shape = *self.shapes.get(&class)?;
@@ -1378,14 +1405,7 @@ impl Grown {
             copy.bend = flat(swing.top(&shape.sway) * piece.sways);
             copy.bows = shape.sway.power as f32;
         }
-        if let Some(cut) = self.cuts.get(
-            gpu,
-            &mut self.crowd,
-            class,
-            piece,
-            shape.number,
-            (stretch[1], seen.grain),
-        ) {
+        if let Some(cut) = section {
             // A rigid stump needs only its rotation. In particular, it
             // needn't take a place among the 96 bodies bent for rays.
             if !cut.branches
@@ -1443,14 +1463,11 @@ impl Grown {
         };
         torn::ends(piece, &class, first.at, sky, woods, broken, &mut parts);
         let (copies, joints) = parts;
-        use std::hash::{Hash, Hasher};
-        let mut id = std::hash::DefaultHasher::new();
-        piece.name.hash(&mut id);
         let plot = Plot::new(foot, copies, joints).on_tree(
-            id.finish(),
+            cuts::tree_id(piece.name),
             shape.number,
             piece.span().map(|z| z as f32),
-            self.stood.get(&piece.name).copied(),
+            self.stood.get(&piece.name).map(|&(at, _)| at),
         );
         Some(Arc::new(plot))
     }

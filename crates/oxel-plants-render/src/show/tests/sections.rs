@@ -207,11 +207,13 @@ struct View {
     mesh: Mesh,
     world: Domain,
     target: wgpu::Texture,
+    prepare: f64,
 }
 
 impl View {
     fn new(trees: &[Drawn]) -> Self {
-        let (gpu, seen, moment) = super::alone();
+        let (gpu, seen, mut moment) = super::alone();
+        moment.wait = true;
         let style = Style {
             name: "Fresh wood".into(),
             light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {return m.albedo;}".into(),
@@ -224,6 +226,13 @@ impl View {
         let renderer =
             Renderer::new(&gpu, SIZE, target.format(), style, Sun::default(), None).unwrap();
         let mut grown = Grown::default();
+        grown.nursery.opens(gpu.rays);
+        grown.hands = Some(Hands::new(
+            seen.plan,
+            (seen.lush, moment.winter),
+            &grown.nursery,
+            (2, false),
+        ));
         grown.crowd.restyle(&renderer.kit(&gpu)).unwrap();
         let tiles: Vec<_> = shape::pictures::BARK
             .iter()
@@ -265,6 +274,7 @@ impl View {
             world,
             grown,
             target,
+            prepare: 0.,
         }
     }
     fn frame(
@@ -283,10 +293,10 @@ impl View {
         };
         let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
         self.moment.eye = camera.eye();
-        self.grown.crowd.plots = trees
-            .iter()
-            .map(|p| self.grown.piece(gpu, &self.seen, &self.moment, p).unwrap())
-            .collect();
+        self.seen.pieces = trees.into();
+        let start = Instant::now();
+        self.grown.place(gpu, &self.seen, &self.moment);
+        self.prepare = start.elapsed().as_secs_f64() * 1000.;
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
         self.renderer.draw(
             gpu,
@@ -525,4 +535,286 @@ fn no_wood_crosses_either_end_even_at_a_fork() {
             }
         }
     }
+}
+
+fn split(stem: &[Drawn; 3], number: u32, height: f64) -> [Drawn; 2] {
+    let mut pair = [stem[0].clone(), stem[1].clone()];
+    for (i, p) in pair.iter_mut().enumerate() {
+        p.name.place = number;
+        p.slot = oxel_ground::systems::Slot::fixed(2 * number + i as u32);
+        p.links[0].span = [[0., height], [height, p.tree.height]][i];
+    }
+    pair
+}
+
+#[test]
+#[ignore = "timed profile and timestamp queries"]
+fn cost_of_the_first_cut_of_a_class() {
+    let mut over = 0;
+    for kind in [&SPRUCE, &PINE, &OAK] {
+        let mut stem = staged();
+        for p in &mut stem {
+            p.tree = Tree::new(kind, 0.78, 31.);
+            p.links[0].span[1] = p.tree.height;
+        }
+        stem[2].name.place = 0;
+        let mut view = View::new(&stem);
+        view.renderer.meter = Meter::start(&view.gpu).unwrap();
+        // Compile the pipelines and show the uncut tree first.
+        for _ in 0..6 {
+            view.frame(&stem[2..], [0.; 2], 1.6);
+            view.renderer.meter.read(&view.gpu).unwrap();
+        }
+        view.moment.wait = false;
+        for (i, z) in [0.38, 0.61, 0.94].into_iter().enumerate() {
+            let pair = split(&stem, i as u32, z);
+            if i > 0 {
+                // Further trees are still in their tile when the saw
+                // reaches them. Keep that standing copy for one frame.
+                let piece = &pair[0];
+                let class = Class::of(&piece.tree, piece.looks, false);
+                let one = Copy {
+                    size: class.stretch(&piece.tree),
+                    ..Copy::default()
+                };
+                view.grown.stood.insert(piece.name, (piece.origin, one));
+            }
+            // Measure the request and the upload separately. Include both
+            // rendering frames, but no waiting on the rendering thread.
+            for stage in ["request", "upload"] {
+                let start = Instant::now();
+                view.frame(&pair, [0.; 2], 1.6);
+                let submitted = start.elapsed().as_secs_f64() * 1e3;
+                let spans = view.renderer.meter.read(&view.gpu).unwrap();
+                eprintln!(
+                    "{} cut {} {stage}, preparation {:.3}, CPU through submission {:.3}, GPU {:.3}, elapsed {:.3} ms",
+                    kind.shape,
+                    i + 1,
+                    view.prepare,
+                    submitted,
+                    spans.last().unwrap().1,
+                    start.elapsed().as_secs_f64() * 1e3
+                );
+                over += usize::from(view.prepare > 2.);
+                if stage == "request" {
+                    assert_eq!(view.grown.crowd.plots.len(), 1);
+                    view.complete();
+                    eprintln!(
+                        "{} cut {} ready after {:.3} ms",
+                        kind.shape,
+                        i + 1,
+                        start.elapsed().as_secs_f64() * 1e3
+                    );
+                }
+            }
+            assert_eq!(view.grown.crowd.plots.len(), 2);
+        }
+    }
+    assert_eq!(over, 0, "cuts that held the rendering thread for over 2 ms");
+}
+
+#[test]
+#[ignore = "measure allocation on a graphics device"]
+fn five_hundred_cuts_reuse_their_space() {
+    let mut stem = staged();
+    for p in &mut stem {
+        p.tree = Tree::new(&PINE, 0.58, 26.);
+    }
+    let mut view = View::new(&stem);
+    let start = view.grown.crowd.geometry_bytes();
+    let mut at_one_hundred = [0; 2];
+    for i in 0..500 {
+        let pair = split(&stem, i, 0.05 + f64::from(i % 25) * 0.11);
+        view.seen.pieces = pair.into();
+        view.grown.place(&view.gpu, &view.seen, &view.moment);
+        view.gpu.queue.submit([]);
+        if (i + 1) % 25 == 0 {
+            view.gpu.wait().unwrap();
+        }
+        if i == 99 {
+            at_one_hundred = view.grown.crowd.geometry_bytes();
+        }
+    }
+    let after = view.grown.crowd.geometry_bytes();
+    eprintln!(
+        "bytes in use and reserved: before {start:?} after 100 {at_one_hundred:?} after 500 {after:?}"
+    );
+    assert_eq!(after, at_one_hundred);
+}
+
+impl View {
+    fn complete(&mut self) {
+        loop {
+            let (finished, more) = self.grown.hands.as_ref().unwrap().wait(None);
+            for done in finished {
+                self.grown.take(&self.gpu, done);
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_worker_replaces_the_parent_in_one_picture() {
+    let stem = staged();
+    let mut view = View::new(&stem);
+    view.moment.wait = false;
+    let pair = split(&stem, 1, 0.8);
+    let mut whole = stem[2].clone();
+    whole.name = pair[0].name;
+    view.frame(&[whole], [0.; 2], 1.6);
+    let old = view.grown.crowd.plots[0].clone();
+    view.frame(&pair, [0.; 2], 1.6);
+    assert!(Arc::ptr_eq(&old, &view.grown.crowd.plots[0]));
+    // The standing shape in the first picture. Even if both meshes
+    // finished meanwhile, the next picture has not taken them yet.
+    assert_eq!(view.grown.crowd.plots.len(), 1);
+    view.complete();
+    view.frame(&pair, [0.; 2], 1.6);
+    let before = view.grown.crowd.plots.clone();
+    assert_eq!(before.len(), 2);
+    let again = split(&stem, 1, 0.53);
+    view.frame(&again, [0.; 2], 1.6);
+    let held = &view.grown.crowd.plots;
+    assert_eq!(held.len(), 2);
+    assert!(before.iter().zip(held).all(|(a, b)| Arc::ptr_eq(a, b)));
+    view.complete();
+    view.frame(&again, [0.; 2], 1.6);
+    let after = &view.grown.crowd.plots;
+    assert_eq!(after.len(), 2);
+    assert!(before.iter().zip(after).all(|(a, b)| !Arc::ptr_eq(a, b)));
+}
+
+#[test]
+fn sections_return_their_room_beyond_the_horizon() {
+    let stem = staged();
+    let mut view = View::new(&stem);
+    let initial = view.grown.crowd.geometry_bytes()[0];
+    let mut pair = split(&stem, 1, 0.8);
+    view.frame(&pair, [0.; 2], 1.6);
+    assert!(view.grown.crowd.geometry_bytes()[0] > initial);
+    let far = view.moment.picture.woods.horizon + 100.;
+    for piece in &mut pair {
+        piece.origin = Location::new(far, 0., 0.);
+    }
+    view.frame(&pair, [0.; 2], 1.6);
+    assert!(view.grown.crowd.plots.is_empty());
+    assert_eq!(view.grown.crowd.geometry_bytes()[0], initial);
+}
+
+#[test]
+#[ignore = "measure allocation on a graphics device"]
+fn five_hundred_visible_pairs_release_their_buffers() {
+    let mut stem = staged();
+    for piece in &mut stem {
+        piece.tree = Tree::new(&PINE, 0.58, 26.);
+    }
+    let mut view = View::new(&stem);
+    let start = view.grown.crowd.geometry_bytes();
+    let all: Vec<_> = (0..500)
+        .flat_map(|i| split(&stem, i, 0.05 + f64::from(i % 25) * 0.11))
+        .collect();
+    view.seen.pieces = all.into();
+    view.grown.place(&view.gpu, &view.seen, &view.moment);
+    view.gpu.queue.submit([]);
+    view.gpu.wait().unwrap();
+    assert_eq!(view.grown.crowd.plots.len(), 1000);
+    let full = view.grown.crowd.geometry_bytes();
+    assert!(full[0] > start[0]);
+    view.seen.pieces = vec![].into();
+    view.grown.place(&view.gpu, &view.seen, &view.moment);
+    let empty = view.grown.crowd.geometry_bytes();
+    eprintln!(
+        "bytes in use and reserved: starting {start:?}, 500 pairs present {full:?}, after removal {empty:?}"
+    );
+    assert_eq!(start, empty);
+}
+
+#[test]
+fn retinting_the_inner_bark_keeps_one_coat() {
+    let tree = Tree::new(&PINE, 0.48, 20.);
+    let trunk = shape::mesh(&tree, 1, Detail::Near, SUMMER);
+    let cut = shape::Timber::of(&trunk).between([0., 1.], [Edge::Grown, Edge::Sawn]);
+    let mut rim = cut
+        .into_iter()
+        .find(|p| p.material.surface == Surface::Rings && p.material.pages.is_none())
+        .unwrap();
+    let mut coats = vec![];
+    for n in 0..300 {
+        let tint = [n as f32 / 300., 0.58, 0.37];
+        rim.material.low = tint;
+        rim.material.high = tint;
+        let (corners, _) = crate::class::corners(std::slice::from_ref(&rim), &mut coats, None);
+        assert_eq!(coats.len(), 1);
+        assert_eq!(corners[0].uv, [tint[0], tint[1]]);
+        assert_eq!(corners[0].tone, tint[2]);
+    }
+}
+
+#[test]
+fn a_section_that_outgrows_its_place_leaves_no_old_room() {
+    let stem = staged();
+    let mut view = View::new(&stem);
+    let start = view.grown.crowd.geometry_bytes();
+    // Give a very short stump the log's much larger span in the same
+    // slot. Retiring it must return every allocation, early and late.
+    let mut pair = split(&stem, 1, 0.05);
+    for height in [0.05, 0.46, 2., 6., 12.] {
+        pair[0].links[0].span[1] = height;
+        view.seen.pieces = std::slice::from_ref(&pair[0]).into();
+        view.grown.place(&view.gpu, &view.seen, &view.moment);
+    }
+    assert!(view.grown.crowd.geometry_bytes()[0] > start[0]);
+    view.grown.clear();
+    assert_eq!(view.grown.crowd.geometry_bytes(), start);
+}
+
+#[test]
+fn a_job_finished_after_the_tree_left_can_never_replace_a_new_one() {
+    let stem = staged();
+    let mut view = View::new(&stem);
+    view.moment.wait = false;
+    let pair = split(&stem, 1, 0.61);
+    view.frame(&pair, [0.; 2], 1.6);
+    let (late, more) = view.grown.hands.as_ref().unwrap().wait(None);
+    assert!(!more && !late.is_empty());
+    // Leave and re-enter before receiving the first worker's answer.
+    // Even a tree of the same name and span has its own new request.
+    view.frame(&[], [0.; 2], 1.6);
+    view.frame(&pair, [0.; 2], 1.6);
+    for done in late {
+        view.grown.take(&view.gpu, done);
+    }
+    view.frame(&pair, [0.; 2], 1.6);
+    assert!(view.grown.crowd.plots.is_empty());
+    view.complete();
+    view.frame(&pair, [0.; 2], 1.6);
+    assert_eq!(view.grown.crowd.plots.len(), 2);
+}
+
+#[test]
+fn leaving_the_wood_cancels_its_waiting_sections() {
+    let stem = staged();
+    let mut view = View::new(&stem);
+    view.moment.wait = false;
+    // Hold all requests in the queue until the exercise is over.
+    view.grown.hands = Some(Hands::new(
+        view.seen.plan,
+        (view.seen.lush, false),
+        &view.grown.nursery,
+        (0, false),
+    ));
+    let cuts: Vec<_> = (0..32).flat_map(|i| split(&stem, i, 0.76)).collect();
+    view.seen.pieces = cuts.into();
+    view.grown.place(&view.gpu, &view.seen, &view.moment);
+    let pending = |v: &View| {
+        let queue = v.grown.hands.as_ref().unwrap().table.open();
+        (queue.cuts.len(), queue.left[1])
+    };
+    assert_eq!(pending(&view), (32, 32));
+    view.seen.pieces = Arc::default();
+    view.grown.place(&view.gpu, &view.seen, &view.moment);
+    assert_eq!(pending(&view), (0, 0));
 }

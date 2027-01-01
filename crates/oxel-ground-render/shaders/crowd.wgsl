@@ -4,7 +4,7 @@ struct Coat {
     low: vec4f,    // colour below the first height, and that height in metres
     high: vec4f,   // colour above the second, and that
     sheet: vec4f,  // brightness inside a crown, light let through over light sent back, share of the foot under moss
-    finish: vec4f, // roughness, 1 if the colour goes by the tone of a piece and not by height, 1 for sheets
+    finish: vec4f, // roughness, 1 if the colour goes by the tone of a piece and not by height, 1 for sheets, 1 for pigment at corners
     skin: vec4f,   // the tiles of bark below and above and how wide they are, m, or a page. Below zero there is none
     deep: vec4f,   // depth of the cracks in both tiles, m, and 0 for a picture that shows once, 1 for ones that repeat
 }
@@ -641,7 +641,9 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
     var hides=0.;
     // Which of its two colours and tiles it has here, from the first to the second.
     var turned=0.;
-    if coat.finish.y>0. {
+    if coat.finish.w>0. {
+        albedo=vec3f(s.uv,s.more.w);
+    } else if coat.finish.y>0. {
         albedo=mix(coat.low.rgb,coat.high.rgb,clamp(s.more.w+0.35*(s.more.x-0.5),0.,1.))*page;
     } else {
         turned=saturate((s.height-coat.low.w)/max(coat.high.w-coat.low.w,0.01));

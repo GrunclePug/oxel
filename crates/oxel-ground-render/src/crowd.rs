@@ -40,6 +40,9 @@ pub struct Coat {
 /// Which of the [`Pictures`] that a crowd [`wears`](Crowd::wear) a coat shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Skin {
+    /// Linear pigment at each corner: red and green in its unused texture
+    /// coordinates and blue in its tone. All colours share one coat.
+    Pigment,
     /// Bark. `uv` is metres around and along.
     Bark {
         /// Below the first of the heights in `turns` and above the second. In between the
@@ -342,6 +345,13 @@ impl Plot {
         });
         self
     }
+    /// An articulated tree before any section has taken the stem's place.
+    /// Its most recent pose can stand in for a split still being prepared.
+    pub fn whole_tree(&self, id: u64) -> bool {
+        self.tree.is_some_and(|tree| {
+            tree.id == id && self.copies.first().is_some_and(|c| c.shape == tree.shape)
+        })
+    }
     /// Its copies, to fill their room again.
     pub fn into_copies(self) -> Vec<Copy> {
         self.copies
@@ -564,13 +574,65 @@ const SOFT: f32 = 0.12;
 const UMBRA: f32 = 2. / 0.0093;
 /// Two levels share a stretch in which the distance grows by this factor.
 const BAND: f32 = 1.35;
+/// Ranges in a buffer returned when a piece grows or leaves the wood.
+/// Only a buffer with a hole needs a list. Merge its neighbours on return.
+#[derive(Default)]
+struct Space {
+    end: u64,
+    holes: Vec<Range<u64>>,
+}
+
+impl Space {
+    fn find(&self, count: u64, limit: u64) -> Option<usize> {
+        self.holes
+            .iter()
+            .position(|r| r.end - r.start >= count)
+            .or_else(|| (self.end + count <= limit).then_some(self.holes.len()))
+    }
+    fn take(&mut self, index: usize, count: u64) -> u64 {
+        if let Some(hole) = self.holes.get_mut(index) {
+            let start = hole.start;
+            hole.start += count;
+            if hole.is_empty() {
+                self.holes.remove(index);
+            }
+            start
+        } else {
+            let start = self.end;
+            self.end += count;
+            start
+        }
+    }
+    fn give(&mut self, start: u64, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut room = start..start + count;
+        let i = self.holes.partition_point(|r| r.end < room.start);
+        while i < self.holes.len() && self.holes[i].start <= room.end {
+            let next = self.holes.remove(i);
+            debug_assert!(next.end == room.start || next.start == room.end);
+            room.start = room.start.min(next.start);
+            room.end = room.end.max(next.end);
+        }
+        if room.end == self.end {
+            self.end = room.start;
+        } else {
+            self.holes.insert(i, room);
+        }
+    }
+    fn used(&self) -> u64 {
+        self.end - self.holes.iter().map(|r| r.end - r.start).sum::<u64>()
+    }
+}
+
 /// Room for the corners and triangles of many shapes, so that one draw after
 /// another needs no other buffers.
 struct Page {
     corners: Buffer,
     indices: Buffer,
-    /// How many of each are taken.
-    taken: [u64; 2],
+    space: [Space; 2],
+    layers: usize,
 }
 impl Page {
     /// Corners and triangles of a page. The first ones are smaller.
@@ -595,12 +657,25 @@ impl Page {
                 room[1] * 4,
                 BufferUsages::INDEX | (gpu.traced() & BufferUsages::STORAGE),
             ),
-            taken: [0; 2],
+            space: Default::default(),
+            layers: 0,
         }
     }
-    fn holds(&self, more: [u64; 2]) -> bool {
-        (self.taken[0] + more[0]) * size_of::<Packed>() as u64 <= self.corners.size()
-            && (self.taken[1] + more[1]) * 4 <= self.indices.size()
+    fn reserve(&mut self, more: [u64; 2]) -> Option<[u64; 2]> {
+        // Both must fit on the same page before either can claim its room.
+        let a = self.space[0].find(more[0], self.corners.size() / size_of::<Packed>() as u64)?;
+        let b = self.space[1].find(more[1], self.indices.size() / 4)?;
+        self.layers += 1;
+        Some([
+            self.space[0].take(a, more[0]),
+            self.space[1].take(b, more[1]),
+        ])
+    }
+    fn give(&mut self, layer: &Layer) {
+        self.layers -= 1;
+        for (i, space) in self.space.iter_mut().enumerate() {
+            space.give(u64::from(layer.first[i]), layer.room[i]);
+        }
     }
 }
 struct Layer {
@@ -981,7 +1056,7 @@ impl Crowd {
         let [inside, through] = c.sheet.unwrap_or([1., 0.]);
         let flag = |on: bool| if on { 1. } else { 0. };
         let (tiles, moss) = match c.skin {
-            None => ([-1., 0., 0., 0.], 0.),
+            None | Some(Skin::Pigment) => ([-1., 0., 0., 0.], 0.),
             Some(Skin::Page(number)) => ([number.into(); 4], 0.),
             Some(Skin::Once(t)) => ([t.number.into(), t.number.into(), t.wide, t.wide], 0.),
             Some(Skin::Bark {
@@ -1001,7 +1076,7 @@ impl Crowd {
                 c.rough,
                 flag(c.turns.is_none()),
                 flag(c.sheet.is_some()),
-                0.,
+                flag(c.skin == Some(Skin::Pigment)),
             ),
             tiles.into(),
             deep,
@@ -1067,6 +1142,9 @@ impl Crowd {
     pub fn replace(&mut self, gpu: &Gpu, shape: usize, mut model: Model, coats: &[Coat]) {
         self.count(&mut model, coats);
         let old = &mut self.shapes[shape];
+        for layer in old.levels.iter().skip(model.levels.len()) {
+            self.pages[layer.page].give(layer);
+        }
         let levels = model
             .levels
             .into_iter()
@@ -1082,6 +1160,22 @@ impl Crowd {
             motion: model.motion,
         };
         // The ray tracer caches both the bent vertices and the topology.
+        self.bent.retain(|b| b.of[0] != shape);
+    }
+    /// Release a private shape which no plot uses any longer. It may be
+    /// assigned to another piece with [Self::replace].
+    pub fn retire(&mut self, shape: usize) {
+        let old = &mut self.shapes[shape];
+        for layer in old.levels.drain(..) {
+            self.pages[layer.page].give(&layer);
+        }
+        // Pages have stable numbers, so only drop wholly unused pages
+        // at the end. Interior holes go to the next shape on the card.
+        while self.pages.last().is_some_and(|page| page.layers == 0) {
+            self.pages.pop();
+        }
+        old.shoots.clear();
+        (old.radius, old.middle, old.high) = (0., 0., 0.);
         self.bent.retain(|b| b.of[0] != shape);
     }
     /// Associate the twigs of the finest crown with their instanced
@@ -1145,6 +1239,16 @@ impl Crowd {
             motion,
         });
         self.shapes.len() - 1
+    }
+    /// Space taken up by shapes on the card, and total buffer capacity, in bytes.
+    pub fn geometry_bytes(&self) -> [u64; 2] {
+        let mut used = 0;
+        let mut room = 0;
+        for page in &self.pages {
+            used += page.space[0].used() * size_of::<Packed>() as u64 + page.space[1].used() * 4;
+            room += page.corners.size() + page.indices.size();
+        }
+        [used, room]
     }
     /// Triangles of the last frame in the picture and in the shadow maps.
     pub fn triangles(&self) -> [usize; 2] {
@@ -1984,13 +2088,22 @@ fn write_layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready, old: Option<&Laye
         let room = old.map_or(more, |l| {
             [0, 1].map(|i| l.room[i].max(more[i].next_power_of_two()))
         });
-        let page = pages.iter().position(|p| p.holds(room)).unwrap_or_else(|| {
-            let base = Page::ROOM >> 4_usize.saturating_sub(pages.len());
-            pages.push(Page::new(gpu, [room[0].max(base), room[1].max(3 * base)]));
-            pages.len() - 1
-        });
-        let first = pages[page].taken;
-        pages[page].taken = [first[0] + room[0], first[1] + room[1]];
+        if let Some(l) = old {
+            pages[l.page].give(l);
+        }
+        let (page, first) = pages
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, p)| p.reserve(room).map(|at| (i, at)))
+            .unwrap_or_else(|| {
+                let base = Page::ROOM >> 4_usize.saturating_sub(pages.len());
+                let mut page = Page::new(gpu, [room[0].max(base), room[1].max(3 * base)]);
+                let first = page
+                    .reserve(room)
+                    .expect("a new page holds its first shape");
+                pages.push(page);
+                (pages.len() - 1, first)
+            });
         (page, first, room)
     };
     let place = &pages[page];
@@ -2829,4 +2942,28 @@ fn degenerate_tree_scale_produces_finite_transform() {
     assert!(at.is_finite());
     assert!((at.matrix3.y_axis.x - 0.2).abs() < 1e-6);
     assert!((at.matrix3.y_axis.z - (-0.1)).abs() < 1e-6);
+}
+
+#[test]
+fn room_returned_by_a_cut_can_span_old_neighbours() {
+    let mut space = Space::default();
+    let mut spans = vec![];
+    for amount in [3, 11, 4, 18, 5] {
+        let slot = space.find(amount, 41).unwrap();
+        spans.push((space.take(slot, amount), amount));
+    }
+    assert_eq!(space.used(), 41);
+    for i in [1, 3, 2] {
+        let (from, n) = spans[i];
+        space.give(from, n);
+    }
+    assert_eq!(space.used(), 8);
+    let i = space.find(33, 41).unwrap();
+    assert_eq!(space.take(i, 33), 3);
+    assert!(space.find(1, 41).is_none());
+    space.give(3, 33);
+    space.give(0, 3);
+    space.give(36, 5);
+    assert!(space.holes.is_empty());
+    assert_eq!(space.end, 0);
 }

@@ -52,6 +52,11 @@ fn write_record(face:u32, ids:vec3u) {
             let factor=select(saturate((p.y-low.w)/max(high.w-low.w,0.01)),
                 unpack4x8unorm(packed[a+9]).z,coats[coat+3].y>0.);
             colour=mix(low.rgb,high.rgb,factor);
+            // Pigment instead of texture coordinates. The inner bark is
+            // the same colour on a ray hit as it is from the eye.
+            if coats[coat+3].w>0. {
+                colour=vec3f(triple(a+6).xy,unpack4x8unorm(packed[a+9]).z);
+            }
             let skin=coats[coat+4];
             if textured && skin.x>=0. {
                 var scale=vec2f(1.);
