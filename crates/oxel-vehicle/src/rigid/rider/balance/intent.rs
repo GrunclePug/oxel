@@ -18,6 +18,15 @@ pub(super) struct Slide {
     thrust: f64,
 }
 
+// With the fork too light to build more bank, a last push can
+// preserve the part of the turn already reached. Count only a
+// sole far enough down to take weight on that side.
+fn held_bank(now: f64, want: f64, feet: [f64; 2], leaving: f64) -> f64 {
+    let held = now.clamp(want.min(0.), want.max(0.));
+    let out = feet[usize::from(held < 0.)];
+    stance::ready(out) * leaving * held
+}
+
 impl Ride {
     /// Ask for a curvature that fits both steering lock and the side force
     /// left at each tyre. Across a grade some of the grip already goes uphill.
@@ -55,7 +64,13 @@ impl Ride {
         let excess = q - next - (q - next).clamp(-limit, limit);
         let q = q - (1. - self.leg) * excess.clamp(q.min(0.), q.max(0.));
         let want = self.crown.bank(q - slope) + slope;
-        let want = (self.road.level + (want - self.road.level) * light).clamp(-r.leans, r.leans);
+        // Of the support available now, this much will be out
+        // of reach in a fall time. Asking for an immediate return
+        // would put a hard kick into the road as the fork lifts.
+        let level = self.road.level;
+        let leaving = self.leg - self.carrying;
+        let held = level + held_bank(self.bank - level, want - level, v.feet(), leaving);
+        let want = (held + (want - held) * light).clamp(-r.leans, r.leans);
         let want = self.can_return(r, want, v.after_shift(r, self));
         let spin = self.rear.slip / self.rear.slip.hypot(self.v);
         // Use a transient turn only where a bend is asked for. Going
@@ -68,7 +83,6 @@ impl Ride {
         let desired = request * geometry.min(yaw) * self.g / self.v;
         let slide = self.slide(r, desired, bars.locks * lock, share);
         let bank = want + slide.share * (slide.bank - want);
-        let level = self.road.level;
         let bank = level + ease(self.speed / r.crawls) * (bank - level);
         Bend {
             bank: bank.clamp(-r.leans, r.leans),
@@ -365,4 +379,16 @@ impl Ride {
             ((angle + travel).clamp(-r.leans, r.leans), next)
         }
     }
+}
+
+#[test]
+fn only_a_ready_inside_boot_can_keep_the_bend() {
+    let left = [1., 0.];
+    assert_eq!(held_bank(0.1, 0.2, left, 0.5), 0.05);
+    assert_eq!(held_bank(0.3, 0.2, left, 1.), 0.2);
+    assert_eq!(held_bank(0.1, -0.2, left, 1.), 0.);
+    assert_eq!(held_bank(-0.1, -0.2, left, 1.), 0.);
+    assert_eq!(held_bank(-0.1, -0.2, [0., 1.], 1.), -0.1);
+    assert_eq!(held_bank(0.1, 0.2, [0.5, 0.], 1.), 0.);
+    assert_eq!(held_bank(0.1, 0.2, left, 0.), 0.);
 }
