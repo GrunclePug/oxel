@@ -42,6 +42,7 @@ impl Viewer {
             guests: vec![],
             dug: [0; SEATS],
             lag_ms: 0,
+            says: None,
             area,
             cells: vec![],
             prints: None,

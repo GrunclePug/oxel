@@ -62,6 +62,7 @@ impl Wood {
             velocity,
             hubs: vec![],
             stand: 0,
+            squat: [0; 2],
             asleep: self.rests(bodies, world),
         }
     }

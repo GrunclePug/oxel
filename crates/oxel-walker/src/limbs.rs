@@ -232,7 +232,25 @@ impl Person {
         } else {
             self.roof
         });
-        follow(&mut l.stoop, low, manner.stoop, h);
+        let (low, time) = match self.heave.filter(|_| !self.floating) {
+            Some([down, _]) => (down / SQUAT, 0.7 * manner.stoop),
+            None => (low, manner.stoop),
+        };
+        follow(&mut l.stoop, low, time, h);
+        let [share, bow] = &mut self.heaves;
+        follow(
+            share,
+            f64::from(u8::from(self.heave.is_some())),
+            manner.stoop,
+            h,
+        );
+        if let Some([_, back]) = self.heave {
+            // From a posture that is not theirs yet it does not have to come.
+            if share[0] < 0.02 {
+                *bow = [back, 0.];
+            }
+            follow(bow, back, 0.7 * manner.stoop, h);
+        }
 
         // What the chest goes through, along itself.
         let v = self.velocity;

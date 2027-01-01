@@ -105,7 +105,11 @@ impl Person {
             }
         }
         self.span = dt;
+        self.down = if self.lies() { self.down + dt } else { 0. };
         self.roof = self.headroom();
+        if self.heave.is_some() {
+            self.still = 0.;
+        }
         if self.fall.is_some() || self.floating {
             self.mount = None;
         }
@@ -148,6 +152,7 @@ impl Person {
         self.tire(if self.lies() { 0. } else { speed }, dt);
         self.press(ground, dt);
         self.leant = 0.;
+        self.heave = None;
     }
 
     /// Go over into standing and out of it, never at once.
@@ -1640,7 +1645,7 @@ impl Person {
         // Gently at the top, or a high step ends in a hop.
         let eases = (5. * (floor - self.level).max(0.)).sqrt() * h;
         self.level += (floor - self.level).clamp(-pace.max(2. * h), pace.min(eases.max(0.1 * h)));
-        let rate = (self.level - before) / h - 0.34 * self.limbs.stoop[1];
+        let rate = (self.level - before) / h - SQUAT * self.limbs.stoop[1];
         // To the speed `to` when `whole` seconds on the ground are over.
         let kick = |time: f64, whole: f64, to: f64| {
             let part = (PI * (time / whole).min(1.)).cos();
@@ -1653,7 +1658,12 @@ impl Person {
         {
             return kick(s.time, s.push, s.speed).clamp(0., self.build.legs * 1.1);
         }
-        let crouch = 0.34 * (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.);
+        let crouch = SQUAT
+            * if self.heave.is_some() {
+                self.limbs.stoop[0].max(0.)
+            } else {
+                (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.)
+            };
         // Lower the centre of mass on the approach to a stop or a cut.
         let braking = 0.06 * self.prep.braking;
         if self.run && !both && !self.hard && self.spring.is_none() {

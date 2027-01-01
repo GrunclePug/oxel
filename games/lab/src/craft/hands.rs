@@ -80,6 +80,8 @@ pub struct Hands {
     near: Option<(Slot, f64)>,
     /// Take hold or let go, and throw with this share of all they have.
     takes: bool,
+    /// They want to take hold of something else, or have it already.
+    pub spares: bool,
     throws: Option<f64>,
     wound: f64,
     swinging: Option<Swing>,
@@ -230,7 +232,7 @@ impl Hands {
         let (Some(bodies), Some(own)) = (self.bodies.clone(), self.own) else {
             return;
         };
-        let takes = std::mem::take(&mut self.takes);
+        let takes = std::mem::take(&mut self.takes) && !self.spares;
         let free = !who.lies() && !who.swims();
         self.near = None;
         if takes || !free {
@@ -239,7 +241,7 @@ impl Hands {
         }
         if self.load.is_some() && (takes || !free) {
             self.load = None;
-        } else if free && self.load.is_none() {
+        } else if free && self.load.is_none() && !self.spares {
             let found = self.find(world, who, &bodies);
             self.near = found.as_ref().map(|(body, mass)| (body.0, *mass));
             if let (true, Some((body, mass))) = (takes, found) {

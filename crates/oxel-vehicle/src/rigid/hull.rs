@@ -63,8 +63,18 @@ impl Build {
     /// above it, as one that touches several parts would feel the stiffness of the front once for
     /// each. And a tyre is a ball for it.
     pub fn pieces(&self) -> Pieces {
+        self.solids(&self.body.shell)
+    }
+    /// The same while nobody sits on it. The last part of the shell of a motorcycle is its
+    /// rider. Left there on one that lies on its side they were in the way of whoever wanted
+    /// to pick it up, and lay on whoever was under it.
+    pub fn pieces_alone(&self) -> Pieces {
+        let rider = usize::from(self.rider.is_some());
+        self.solids(&self.body.shell[..self.body.shell.len() - rider])
+    }
+    fn solids(&self, shell: &[[Vec3; 2]]) -> Pieces {
         let around = |above: bool| {
-            let shell = self.body.shell.iter();
+            let shell = shell.iter();
             let parts = shell
                 .filter(|b| (b[0][1] >= self.body.belt) == above)
                 .copied();
@@ -77,7 +87,7 @@ impl Build {
             let all = parts.reduce(ends)?;
             Some(Piece::block(all).gives(Gives::SHEET).meets(Meets::TRUNKS))
         };
-        let shell = self.body.shell.iter().map(|b| {
+        let shell = shell.iter().map(|b| {
             Piece::block(*b)
                 .gives(Gives::SHEET)
                 .meets(Meets::BODIES.and(Meets::GRAINS))

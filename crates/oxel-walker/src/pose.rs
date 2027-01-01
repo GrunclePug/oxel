@@ -93,6 +93,8 @@ pub struct Shown {
     /// Horizontal lean of the trunk, radians towards world x and z.
     pub(crate) lean: [f64; 2],
     pub(crate) crouch: f64,
+    /// How far somebody keeps their back straight to lift, 0 to 1, and how far it bows, rad.
+    pub(crate) heave: [f64; 2],
     /// Physical segment rotations when the boots cannot carry the body.
     bones: Option<Bones>,
     /// 1 for somebody who swims.
@@ -162,6 +164,7 @@ impl Person {
             soles,
             lean,
             crouch: (self.limbs.crouches() + brace_dip).clamp(0., 1.),
+            heave: self.heaves.map(|[x, _]| x),
             bones: self.fall.as_ref().map(|f| f.bones()),
             water: self.afloat,
             swim: self.swim,
@@ -259,6 +262,7 @@ impl Shown {
             soles,
             lean: two(self.lean, to.lean),
             crouch: mix(self.crouch, to.crouch, s),
+            heave: two(self.heave, to.heave),
             bones,
             water: mix(self.water, to.water, s),
             swim: Swim {
@@ -386,6 +390,21 @@ pub(crate) fn bend(a: Vec3, b: Vec3, [upper, lower]: [f64; 2], pole: Vec3) -> (V
     )
 }
 
+/// Where the shoulders of somebody with a straight back are, from the middle between the hips.
+pub(crate) fn shoulders(yaw: f64, bow: f64, scale: f64) -> [Vec3; 2] {
+    let rest = |j: Joint| PERSON.fitted(j as usize, scale);
+    let hips = midway(rest(Joint::ThighL), rest(Joint::ThighR), 0.5);
+    let raised = (scale - 1.) * (STAND - ANKLE);
+    let turned = compose(turn(Y, yaw), turn(X, bow));
+    [Joint::UpperArmL, Joint::UpperArmR].map(|j| {
+        let [x, y, z] = rotate(turned, sub(rest(j), hips));
+        [x, y + raised, z]
+    })
+}
+/// From the shoulder to the palm of a hand that holds something: with an easy arm, and as
+/// far as it goes, m.
+pub(crate) const ARM: [f64; 2] = [0.605, 0.633];
+
 struct Solver {
     scale: f64,
     joints: [Placed; JOINTS],
@@ -428,19 +447,22 @@ impl Solver {
         let upright = 1. - s.water;
         let hold = &s.hold;
         // Lean as a turn about a level axis.
-        let size = s.lean[0].hypot(s.lean[1]);
+        // Whoever lifts keeps the back in one line from the hips to the shoulders.
+        let straight = s.heave[0].clamp(0., 1.) * upright;
+        let loose = 1. - straight;
+        let size = s.lean[0].hypot(s.lean[1]) * loose;
         let tilt = |share: f64| {
             if size < 1e-6 {
                 return IDENTITY;
             }
             turn(
-                [s.lean[1] / size, 0., -s.lean[0] / size],
+                [s.lean[1] * loose / size, 0., -s.lean[0] * loose / size],
                 share * size.min(0.7) * upright,
             )
         };
         let head = heading(s.yaw);
         let across = [head[1], 0., -head[0]];
-        let bow = |angle: f64| turn(across, angle);
+        let bow = |angle: f64| turn(across, angle * loose + s.heave[1] * straight);
         let crouch = s.crouch * upright;
 
         // Reaching low or swinging a tool bows the trunk, bends the knees and twists the chest.
@@ -487,7 +509,7 @@ impl Solver {
         let middle = self.rest(Pelvis);
         let hips = scale(add(self.rest(ThighL), self.rest(ThighR)), 0.5);
         let mut pelvis_at = rotate(pelvis, sub(middle, hips));
-        pelvis_at[1] += (s.scale - 1.) * (STAND - ANKLE) * upright - hand_drop;
+        pelvis_at[1] += (s.scale - 1.) * (STAND - ANKLE) * upright - hand_drop * loose;
         self.joints[Pelvis as usize] = Placed {
             at: pelvis_at,
             turn: pelvis,

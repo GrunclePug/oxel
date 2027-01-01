@@ -5,6 +5,7 @@
 use super::{
     N,
     dynamics::{Motion, Tree},
+    free::{self, Pin, Press},
     parent,
     segment::{Skeleton, offset},
 };
@@ -24,6 +25,8 @@ pub(super) enum Effort {
     Kneel,
     Plant,
     Stand,
+    /// Out from under what lies on them.
+    Free,
 }
 
 /// Nobody changes their mind sooner than this, s.
@@ -41,6 +44,19 @@ pub(super) struct Control {
     pub air: f64,
     /// Share of their strength that is in what holds the hips. It takes a moment to build up.
     pub grasp: f64,
+    /// What lies on them. They look again after a load.
+    #[serde(skip)]
+    pub pin: Option<Pin>,
+    /// What has borne them of late while they try to get free, as an acceleration, m/s². A
+    /// weight that stays on them is no blow. It is there again soon after a load.
+    #[serde(skip)]
+    pub steady: f64,
+    /// For how long something has been right over them, s.
+    #[serde(skip)]
+    pub under: f64,
+    /// They could not get up from under it the usual way.
+    #[serde(skip)]
+    pub in_vain: bool,
 }
 
 pub(super) struct Goal {
@@ -48,6 +64,8 @@ pub(super) struct Goal {
     pub torques: [V; N],
     pub strength: f64,
     pub guide: Guide,
+    /// What the limbs give to what lies on them.
+    pub presses: Vec<Press>,
 }
 
 /// What holds the hips on their way up: a force and a torque on them, N and N m, and the place
@@ -100,11 +118,11 @@ fn reach(to: V, rest: [V; 2], pole: V, front: V) -> [Rot; 2] {
     })
 }
 
-struct Field<'a> {
-    p: &'a Person,
+pub(super) struct Field<'a> {
+    pub p: &'a Person,
     ground: &'a dyn Ground,
-    ahead: f64,
-    scale: f64,
+    pub ahead: f64,
+    pub scale: f64,
     root: V,
     /// How high the hips of somebody who stands up are to be. They go up with the back, not
     /// before it: with straight knees they would hang there head down.
@@ -115,7 +133,7 @@ struct Field<'a> {
 
 impl Field<'_> {
     /// Surface point relative to the current pelvis, and normal.
-    fn floor(&self, at: V) -> (V, V) {
+    pub fn floor(&self, at: V) -> (V, V) {
         let q = self.root + at;
         let (_, y, n) = self.p.below(
             self.ground,
@@ -127,7 +145,7 @@ impl Field<'_> {
             V::from(n).normalize_or(V::Y),
         )
     }
-    fn arm(&self, q: &mut [Rot; N], i: usize, to: V, pole: V, fingers: V, palm: V) {
+    pub fn arm(&self, q: &mut [Rot; N], i: usize, to: V, pole: V, fingers: V, palm: V) {
         let [upper, fore, hand] = [
             UpperArmL as usize + i,
             ForearmL as usize + i,
@@ -160,7 +178,7 @@ impl Field<'_> {
             q[fore] = Rot::from_axis_angle(axis, delta.clamp(-1.26, 1.26)) * q[fore];
         }
     }
-    fn leg(&self, q: &mut [Rot; N], i: usize, to: V, pole: V, boot: Rot) {
+    pub fn leg(&self, q: &mut [Rot; N], i: usize, to: V, pole: V, boot: Rot) {
         let [thigh, shin, foot] = [ThighL as usize + i, ShinL as usize + i, FootL as usize + i];
         let rest = [shin, foot].map(|j| offset(j, self.scale));
         [q[thigh], q[shin]] = reach(to, rest, pole, V::Z);
@@ -179,6 +197,10 @@ impl Control {
             since: 0.,
             air: 0.,
             grasp: 0.,
+            pin: None,
+            steady: 0.,
+            under: 0.,
+            in_vain: false,
         }
     }
     pub fn rises(&self) -> bool {
@@ -190,7 +212,15 @@ impl Control {
         for (f, j) in self.support.iter_mut().zip(loads) {
             *f += j / 0.033;
         }
-        self.shock = (self.shock + (change - 18. * dt).max(0.) / 8.).min(1.);
+        self.shock = (self.shock + (change - self.bearable() * dt).max(0.) / 8.).min(1.);
+    }
+    /// A harder push than this stuns them, m/s². What has lain on them for a while does not.
+    fn bearable(&self) -> f64 {
+        if self.in_vain {
+            (1.5 * self.steady).max(18.)
+        } else {
+            18.
+        }
     }
     pub fn touch(&mut self, loads: [V; N], h: f64, mass: f64) {
         let mut pulse = 0.;
@@ -198,7 +228,12 @@ impl Control {
             *s += (v.y.max(0.) / h - *s) * -(-h / 0.033).exp_m1();
             pulse += v.length();
         }
-        let hit = (pulse / mass - 18. * h).max(0.);
+        let hit = (pulse / mass - self.bearable() * h).max(0.);
+        self.steady = if self.in_vain {
+            self.steady + (pulse / (mass * h) - self.steady) * -(-h / 0.4_f64).exp_m1()
+        } else {
+            0.
+        };
         self.shock = (self.shock * (-h / 0.85).exp() + hit / 8.).min(1.);
     }
 
@@ -337,6 +372,31 @@ impl Control {
         {
             self.effort = Effort::Catch;
         }
+        // Whoever lies under something has to get out before anything else. Bent over it on
+        // their way up they are no longer under it.
+        let stands = matches!(self.effort, Effort::Plant | Effort::Stand);
+        let bent = stands && up.y < 0.45 && self.since > p.gets_free.bends;
+        let lies = !stands || bent;
+        self.under = if !stands && free::under(p, body, tree, ahead) {
+            self.under + h
+        } else {
+            0.
+        };
+        if self.pin.is_some_and(|pin| pin.since > p.gets_free.works) {
+            // That leads nowhere either. What lies on them may lie better now.
+            (self.pin, self.under) = (None, 0.);
+        }
+        self.in_vain = self.pin.is_some() || bent || self.under > p.gets_free.waits;
+        self.pin = if lies && self.in_vain && slow && !awash && load > 0.1 && self.shock < 0.8 {
+            free::look(p, body, tree, ahead, self.pin, (velocity, bent, h))
+        } else {
+            None
+        };
+        if self.pin.is_some() {
+            self.effort = Effort::Free;
+        } else if self.effort == Effort::Free {
+            self.effort = Effort::Catch;
+        }
         let wades = awash && self.shock < 0.72;
         if wades {
             self.effort = Effort::Stand;
@@ -344,6 +404,11 @@ impl Control {
         if self.effort != began {
             self.since = 0.;
         }
+        let strength = (0.60 + 0.40 * p.stamina()) * (1. - 0.78 * self.shock);
+        let presses = match &self.pin {
+            Some(pin) if !wades => free::presses(p, body, tree, pin, strength, ahead),
+            _ => vec![],
+        };
         let mut q = [pelvis; N];
         if wades {
             self.wade(&field, &mut q, tree, body);
@@ -351,6 +416,10 @@ impl Control {
             match self.effort {
                 Effort::Catch => self.protect(&field, &mut q, body, tree, motion, velocity),
                 Effort::Roll => self.roll(&mut q, pelvis),
+                Effort::Free => {
+                    let leg = self.pin.map_or(0, |pin| free::draws(p, &pin));
+                    free::pose(&field, &mut q, tree, body, &presses, leg);
+                }
                 Effort::Kneel => self.kneel(&field, &mut q, tree, body),
                 Effort::Plant | Effort::Stand => {
                     self.push_up(&field, &mut q, tree, velocity, height, advanced);
@@ -371,7 +440,6 @@ impl Control {
             }
         }
         let relative = std::array::from_fn(|i| q[parent(i)].inverse() * q[i]);
-        let strength = (0.60 + 0.40 * p.stamina()) * (1. - 0.78 * self.shock);
         let torques = if self.rises() {
             self.support_torques(tree, p.gravity, velocity)
         } else {
@@ -380,7 +448,9 @@ impl Control {
         let holds = self.effort != Effort::Catch && (awash || load > 0.);
         let way = if holds { h / how.grasps } else { -h / 0.1 };
         self.grasp = (self.grasp + way).clamp(0., 1.);
-        let guide = if holds {
+        let guide = if let Some(pin) = self.pin.filter(|_| !wades) {
+            free::drag(p, tree, &self.support, &pin, velocity, strength)
+        } else if holds {
             let lift = (awash && deep).then_some(lift);
             self.guide(&field, tree, motion, [pelvis, q[0]], height, strength, lift)
         } else {
@@ -391,6 +461,7 @@ impl Control {
             torques,
             strength,
             guide,
+            presses,
         }
     }
 

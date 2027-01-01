@@ -166,6 +166,9 @@ pub struct Person {
     /// How they get up after a fall.
     #[serde(skip)]
     pub gets_up: crate::fall::plan::GetsUp,
+    /// How they get out from under something.
+    #[serde(skip)]
+    pub gets_free: crate::fall::free::GetsFree,
     /// Metabolic power limits and sprint reserve.
     pub effort: Effort,
     /// Buoyancy and hydrodynamic drag properties of the body in water.
@@ -182,6 +185,10 @@ pub struct Person {
     pub hands: [Option<Touch>; 2],
     /// Horizontal hand effort exerted on a tool or bench in world `[x, z]`, N.
     pub brace: [f64; 2],
+    /// To lift something in the next tick: how far the hips are to go down, m, and how far
+    /// the straight back bows, rad. Gone after that tick.
+    #[serde(skip)]
+    pub heave: Option<[f64; 2]>,
     /// Shovel held in the hands, relative to the hips, when using one.
     pub shovel: Option<crate::skeleton::Placed>,
     /// Signed [min, max] relative hip yaw while carrying, in radians. Unset for free turning.
@@ -194,6 +201,13 @@ pub struct Person {
 
     /// Smoothly filtered horizontal brace force for torso lean and knee bend, N.
     pub(crate) brace_now: [f64; 2],
+    /// How far they are in the posture of [`Self::heave`], 0 to 1, and its bow, with the rate
+    /// of each.
+    #[serde(skip)]
+    pub(crate) heaves: [[f64; 2]; 2],
+    /// For how long they have been off their feet, s.
+    #[serde(skip)]
+    pub(crate) down: f64,
     /// How far each hand is on its way to what it holds, 0 to 1, and where that is or was.
     pub(crate) grasps: [(f64, Touch); 2],
     /// All positions are metres from here. It follows the person.
@@ -436,6 +450,10 @@ impl Params for Person {
             self.gets_up
                 .walk(&crate::fall::plan::GetsUp::default(), &GROUP, to);
         });
+        to.group("getting free", |to| {
+            self.gets_free
+                .walk(&crate::fall::free::GetsFree::default(), &GROUP, to);
+        });
         to.group("posture", |to| {
             self.manner.walk(&Manner::default(), &GROUP, to);
         });
@@ -462,6 +480,7 @@ impl Person {
             habit: Habit::default(),
             leads: Default::default(),
             gets_up: Default::default(),
+            gets_free: Default::default(),
             effort: Effort::default(),
             water_body: WaterBody::default(),
             reach: crate::pose::ReachPose::default(),
@@ -471,11 +490,14 @@ impl Person {
             air: 1.225,
             hands: [None; 2],
             brace: [0.; 2],
+            heave: None,
             shovel: None,
             hip_turn: None,
             decks: Vec::new(),
             prints: 1000,
             brace_now: [0.; 2],
+            heaves: [[0.; 2]; 2],
+            down: 0.,
             grasps: [(0., Touch::default()); 2],
             origin: at,
             hip: [0., STAND, 0.],
@@ -587,6 +609,7 @@ impl Person {
         let old = std::mem::replace(self, Self::new(at, yaw));
         (self.build, self.manner, self.habit) = (old.build, old.manner, old.habit);
         (self.leads, self.gets_up) = (old.leads, old.gets_up);
+        self.gets_free = old.gets_free;
         self.gravity = old.gravity;
         self.stature = old.stature;
         (self.wind, self.air) = (old.wind, old.air);
@@ -730,6 +753,15 @@ impl Person {
     pub fn lies(&self) -> bool {
         self.fall.is_some()
     }
+    /// They have tried to get up for a while and are still down.
+    pub fn stuck(&self) -> bool {
+        self.lies() && !self.swims() && self.down > self.gets_free.asks
+    }
+    /// How far down their hips are to lift something, m, and how far the back bows, rad.
+    pub fn heaving(&self) -> Option<[f64; 2]> {
+        let [[share, _], [bow, _]] = self.heaves;
+        (share > 0.02).then(|| [SQUAT * self.limbs.stoop[0], bow])
+    }
     /// Whether somebody who fell is on the way up again.
     pub fn rises(&self) -> bool {
         self.fall.as_ref().is_some_and(|f| f.rises())
@@ -807,11 +839,12 @@ impl Person {
     /// Lean against a push, in N s, that comes over so many s. What they stand on gets as
     /// much of it as the feet hold, and all that presses down. The answer is the rest.
     pub fn brace(&mut self, push: Vec3, long: f64) -> Vec3 {
-        let most = self.withstands(long);
-        if most <= 0. {
+        let [x, y, z] = push;
+        // What presses them down holds their feet as well.
+        let most = self.withstands(long) + self.hold * (-y).max(0.);
+        if self.withstands(long) <= 0. {
             return push;
         }
-        let [x, y, z] = push;
         let share = (most / x.hypot(z).max(1e-9)).min(1.);
         let held = [x * share, y.min(0.), z * share];
         let down = self.feet.iter().filter(|f| f.down).count();
@@ -887,6 +920,8 @@ impl Person {
 
 /// Height of the hips over the soles of somebody who stands at ease.
 pub(crate) const STAND: f64 = 0.95;
+/// How far down the hips go in a full crouch, m. Whoever squats to lift goes deeper.
+pub(crate) const SQUAT: f64 = 0.34;
 /// Longest distance from hip to ankle, and the ankle over the sole.
 pub(crate) const LEG: f64 = 0.867;
 /// The same with the knee bent as far as people do on a high step.
