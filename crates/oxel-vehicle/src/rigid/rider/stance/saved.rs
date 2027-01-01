@@ -69,3 +69,31 @@ impl From<&Stance> for Tenth {
         }
     }
 }
+
+#[test]
+fn an_old_lever_reading_cannot_press_the_pedal() -> std::io::Result<()> {
+    let v = Vehicle::new(crate::fleet::motorcycle());
+    let mut old = v.stance.as_deref().unwrap().clone();
+    // Version 11 held three fractions of lost grip, the hand lever
+    // and the hill hold here, even with both boots on the ground.
+    (old.front, old.rear, old.fork, old.lever) = (0.3, 0.6, 0.7, 0.8);
+    old.sampled = true;
+    let encode = |version, stance: &Stance| {
+        let saved = (&v, crate::rigid::Parking::default(), stance);
+        oxel_systems::state::encode(*b"RIGS", version, &saved)
+    };
+    let bytes = encode(11, &old)?;
+    let (w, _) = crate::state::decode(&bytes)?;
+    assert!(!w.stance.as_ref().unwrap().on_pedal());
+    assert_eq!(w.stance, v.stance);
+    old.pedal = 80.;
+    let (w, _) = crate::state::decode(&encode(12, &old)?)?;
+    let now = w.stance.as_ref().unwrap();
+    assert!(!now.on_pedal());
+    assert_eq!([now.front, now.rear, now.fork], [0.3, 0.6, 0.7]);
+    old.lever = 2.;
+    assert!(crate::state::decode(&encode(11, &old)?).is_err());
+    old.lever = -1.;
+    assert!(crate::state::decode(&encode(12, &old)?).is_err());
+    Ok(())
+}

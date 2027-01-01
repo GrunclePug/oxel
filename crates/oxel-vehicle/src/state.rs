@@ -13,7 +13,8 @@ use std::{
 
 const VERSION: u16 = 9;
 const TENTH: u16 = 10;
-const WITH_RIDER: u16 = 11;
+const ELEVENTH: u16 = 11;
+const WITH_RIDER: u16 = 12;
 
 static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| fleet::all().map(|b| b.name).into());
 
@@ -94,6 +95,14 @@ pub fn decode(bytes: &[u8]) -> io::Result<(Vehicle, Parking)> {
             (v, p, None)
         } else if let Ok((v, p, old)) = state::decode::<(_, _, Tenth)>(*b"RIGS", TENTH, bytes) {
             (v, p, Some(Box::new(old.into())))
+        } else if let Ok((v, p, mut s)) =
+            state::decode::<(_, _, Box<Stance>)>(*b"RIGS", ELEVENTH, bytes)
+        {
+            if !s.old_readings_valid() {
+                return Err(invalid("bad rider or side stand state"));
+            }
+            s.take_readings_again();
+            (v, p, Some(s))
         } else {
             let (v, p, s) = state::decode(*b"RIGS", WITH_RIDER, bytes)?;
             (v, p, Some(s))

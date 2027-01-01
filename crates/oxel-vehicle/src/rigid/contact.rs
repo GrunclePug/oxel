@@ -22,6 +22,9 @@ fn constraint<const W: usize>(v: &Vehicle, h: &Hit, dir: Vec3, at_hub: bool) -> 
     }
 }
 
+/// Slip angles at which the rider feels the soil shear, rad.
+pub(super) const SHEAR: [f64; 3] = [0.07, 0.15, 0.3];
+
 fn is_snow(bed: &Surface) -> bool {
     bed.snow_depth > 0.001 || bed.material == 5
 }
@@ -187,6 +190,16 @@ impl<const W: usize> Patch<W> {
         let mount = hit.wheel.map(|i| v.wheels[i].mount);
         let tyre = mount.map_or(pickup::TYRE, |m| m.tyre);
         let (radius, wide) = (tyre.radius, tyre.width);
+        // A turn about the stem sweeps the contact back under
+        // the rider. The rolling resistance acts at the hub instead.
+        let (hub, patch) = match hit.wheel.and_then(|i| v.fork_motion(i)) {
+            Some([sweep, turn]) => {
+                let hub = rotate(v.orientation, sweep);
+                let arm = sub(hit.point, v.wheels[0].position);
+                (hub, add(hub, cross(rotate(v.orientation, turn), arm)))
+            }
+            None => ([0.; 3], [0.; 3]),
+        };
         let row = constraint(v, &hit, hit.n, false);
         let body_v = [
             dot(hit.body_vel, hit.n),
@@ -211,13 +224,18 @@ impl<const W: usize> Patch<W> {
             mob(hit.n, hit.f),
             mob(hit.n, lat),
         ];
-        if hit.gap > 0. && hit.gap + h * (product(&row, &m.q) - body_v[0]) > 0. {
+        let swept = dot(patch, hit.n);
+        if hit.gap > 0. && hit.gap + h * (product(&row, &m.q) + swept - body_v[0]) > 0. {
             return None;
         }
-        let normal = Constraint::new(m, row);
-        let rolling_hub = Constraint::new(m, constraint(v, &hit, hit.f, true));
-        let long = Constraint::new(m, constraint(v, &hit, hit.f, false));
-        let side = Constraint::new(m, constraint(v, &hit, lat, false));
+        let mut normal = Constraint::new(m, row);
+        let mut rolling_hub = Constraint::new(m, constraint(v, &hit, hit.f, true));
+        let mut long = Constraint::new(m, constraint(v, &hit, hit.f, false));
+        let mut side = Constraint::new(m, constraint(v, &hit, lat, false));
+        normal.prescribed = swept;
+        rolling_hub.prescribed = dot(hub, hit.f);
+        long.prescribed = dot(patch, hit.f);
+        side.prescribed = dot(patch, lat);
         let cross_term = product(&long.row, &side.delta);
         let wheel = hit.wheel.is_some();
         // The unforced interval up to the next contact evaluation
@@ -302,7 +320,7 @@ impl<const W: usize> Patch<W> {
         let mut sunk = if wheel {
             0.
         } else {
-            let closing = (-product(&normal.row, incoming)).max(0.);
+            let closing = (-normal.at(incoming)).max(0.);
             (h * closing - hit.gap).max(0.) * hit.n[1].max(0.)
         };
         // Collapsible cover is pressed down ahead of the tyre, where its
@@ -311,7 +329,7 @@ impl<const W: usize> Patch<W> {
         // A wheel at rest looks ahead of the truck, or the last bit of its speed would
         // choose between two places in every step.
         let speed = rolling_hub.speed(m);
-        let going = (product(&rolling_hub.row, incoming).abs() / REST).min(1.);
+        let going = (rolling_hub.at(incoming).abs() / REST).min(1.);
         let ahead = if going < 1. {
             radius
         } else {
@@ -343,9 +361,9 @@ impl<const W: usize> Patch<W> {
         if soft {
             // Without a way to go there is no edge ahead of it.
             paid = resting_on_lip(&hit, g, speed, radius) * going;
-            let lost = (paid * hit.n[1] * product(&rolling_hub.row, incoming)).abs();
+            let lost = (paid * hit.n[1] * rolling_hub.at(incoming)).abs();
             if lost > 0. {
-                level = (-product(&normal.row, incoming) / lost).clamp(0., 1.);
+                level = (-normal.at(incoming) / lost).clamp(0., 1.);
             }
         }
         let track = soft
@@ -360,9 +378,9 @@ impl<const W: usize> Patch<W> {
             })
             .flatten();
         let initial = [
-            product(&long.row, incoming),
-            product(&side.row, incoming),
-            product(&rolling_hub.row, incoming),
+            long.at(incoming),
+            side.at(incoming),
+            rolling_hub.at(incoming),
         ];
         let hub_term = product(&rolling_hub.row, &long.delta);
         // Soil and snow give way before the tyre bends much.
@@ -755,10 +773,13 @@ impl<const W: usize> Patch<W> {
                 if let Some(s) = v.stance.as_deref_mut()
                     && let Some(soil) = s.soil.get_mut(i)
                 {
-                    *soil = self.track.as_mut().map(|track| {
+                    *soil = Some(if let Some(track) = self.track.as_mut() {
                         let held = (load + self.beside / h) * self.dry;
-                        [0.07, 0.15, 0.3]
-                            .map(|slip| track.footing(held, slip).grip * self.tread * self.dry)
+                        SHEAR.map(|slip| track.footing(held, slip).grip * self.tread * self.dry)
+                    } else {
+                        // No yield of the bed. The patch has a single friction
+                        // limit and any compliance is in the tyre itself.
+                        [self.grip * self.dry; 3]
                     });
                 }
                 w.deflection = plane.compression;

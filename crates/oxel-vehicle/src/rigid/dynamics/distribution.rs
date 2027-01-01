@@ -134,11 +134,14 @@ impl Vehicle {
             };
             let u = inverse(self.orientation, sub(w.velocity, origin));
             let axis = w.local_axle();
-            let vel = rotor(
+            let mut vel = rotor(
                 axis,
                 inverse(self.orientation, self.angular_velocity),
                 w.omega,
             );
+            if let Some([_, turn]) = self.fork_motion(i) {
+                vel = add(vel, turn);
+            }
             a[i] += dot(cross(vel, d.first), w.mount.way) / w.mass();
             b[i] = (w.mount.inertia * w.omega + dot(axis, add(d.moment(vel), cross(d.first, u))))
                 / w.inertia();
@@ -154,10 +157,13 @@ pub(super) struct Rates {
     pub spin_accel: f64,
 }
 impl<const W: usize> Motion<W> {
-    pub(super) fn rates(&self, i: usize, w: &Wheel, omega: Vec3) -> Rates {
+    pub(super) fn rates(&self, i: usize, w: &Wheel, omega: Vec3, fork: Option<[Vec3; 2]>) -> Rates {
         let [x, y, z, ..] = self.q.body;
         let way = w.mount.way;
         let mut hub = add([x, y, z], cross(omega, w.local_position()));
+        if let Some([sweep, _]) = fork {
+            hub = add(hub, sweep);
+        }
         let mut r = Rates {
             guide_speed: self.q.guide[i],
             spin_speed: self.q.spin[i],
@@ -171,7 +177,10 @@ impl<const W: usize> Motion<W> {
             hub = sub(hub, scale(way, dot(hub, way)));
             hub = add(hub, scale(way, r.guide_speed));
             let axis = w.local_axle();
-            let rot = rotor(axis, omega, r.spin_speed);
+            let mut rot = rotor(axis, omega, r.spin_speed);
+            if let Some([_, turn]) = fork {
+                rot = add(rot, turn);
+            }
             let d = c[i].coat;
             let j = d.moment(rot);
             let dh = cross(rot, d.first);
