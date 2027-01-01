@@ -252,11 +252,19 @@ impl Ride {
         };
         let front = angle(0, self.front, push);
         let rear = angle(1, self.rear, total - push);
-        // A change in rear side force Y changes speed across that
-        // patch by (1/M + b²/J)Y per second. Use the drift remaining
-        // after one prediction interval in both errors. With a spinning
-        // wheel this can be most of the slide the rider feels now.
-        let mobility = self.mass.recip() + self.b * self.b / self.yaw;
+        // A pair of contacts can pin the line only to the extent
+        // that both hold. A planted leg can take the missing moment.
+        let support = |i: usize, tyre: Tyre| {
+            let grip = (tyre.lateral() / (tyre.load * tyre.grip).max(1.)).min(1.);
+            (v.wheels[i].normal_load * grip / tyre.load.max(1.)).min(1.)
+        };
+        let held = support(0, self.front).min(support(1, self.rear));
+        let free = (1. - self.leg) * (1. - held);
+        // A rear impulse changes both yaw and lateral speed. Its
+        // unopposed share changes roll as well, adding h²/I.
+        let mobility = self.mass.recip()
+            + self.b * self.b / self.yaw
+            + free * self.height().powi(2) / self.roll;
         let remains = (-0.5 * self.time() * self.rear.stiff(self.v) * mobility).exp();
         let now = self.drift();
         let steady = -self.speed * rear.tan();

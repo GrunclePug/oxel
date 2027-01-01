@@ -101,16 +101,8 @@ impl Ride {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::Flat;
     use super::*;
-    use oxel_systems::ground::{Ground, Surface};
-
-    struct Level;
-    impl Ground for Level {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            Surface::default()
-        }
-    }
-    impl Road for Level {}
 
     #[test]
     fn a_shared_lever_runs_out_of_rear_load_first() {
@@ -167,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_lever_comes_all_the_way_back_on_when_upright() {
-        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &Level);
+        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &Flat);
         let r = v.build.rider.unwrap();
         v.velocity = scale(Z, 10.);
         v.orientation = turn(Z, -0.18);
@@ -179,7 +171,7 @@ mod tests {
         v.takes_lever(&r, input);
         v.stance.as_deref_mut().unwrap().knows = [Some([0.3, 0.4, 0.6]); 2];
         let falls = v.topples(v.gravity);
-        let mut ride = Ride::feel(&mut v, &r, &Level, 1. / 240., &falls);
+        let mut ride = Ride::feel(&mut v, &r, &Flat, 1. / 240., &falls);
         let lever = ride.squeeze(&v, &r);
         assert!(lever > 0. && lever < 1.);
         ride.bank = ride.road.level;
@@ -204,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_straight_stop_keeps_the_whole_lever_on_every_step() {
-        let mut road = Level;
+        let mut road = Flat;
         let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &road);
         let r = v.build.rider.unwrap();
         v.roll_at(10.);

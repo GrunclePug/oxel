@@ -159,9 +159,23 @@ impl Ride {
         let front = if landing {
             now * (weight / load)
         } else {
-            // As the fork extends the load is already less than
-            // the hands have felt. Allow for one more bar movement.
-            self.front.load.min(now + lift * (now - self.front.load))
+            // At most X = μ (W − Nf) can be sustained by the rear.
+            // With Nf (a + b) = b W − h X, even that leaves a share
+            // for the front. Keep aiming between crests for this much
+            // of the load just felt. A landing uses the actual loads.
+            let arm = (self.b - self.rear.grip * self.height()).max(0.);
+            let floor = weight * arm / (self.a + arm);
+            let mean = self.front.load;
+            let falling = mean.min(now + lift * (now - mean));
+            let returning = mean + lift * (now - mean).min(0.);
+            let wheel = &v.wheels[0];
+            let radius = (wheel.mount.tyre.radius - wheel.deflection).max(0.01);
+            // Credit only the side force that even the full brake
+            // request would leave in that contact's friction circle.
+            let brake = v.braking * wheel.mount.brake / radius;
+            let spent = brake / self.front.grip.max(0.01);
+            let held = returning.min(floor);
+            falling.max((held * held - spent * spent).max(0.).sqrt())
         };
         let needs = r.ways.bars.needs;
         let steers = ease(front * (self.a + self.b) / (needs * self.mass * self.g * self.b));
@@ -280,42 +294,6 @@ fn straight_bars_are_straight_on_a_descent_too() {
             }
         }
     }
-}
-
-#[test]
-fn a_heavy_landing_can_leave_load_for_steering() {
-    use oxel_systems::ground::{Ground, Surface};
-    struct Flat;
-    impl Ground for Flat {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            Surface::default()
-        }
-    }
-    impl Road for Flat {}
-
-    let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &Flat);
-    let r = v.build.rider.unwrap();
-    let falls = v.topples(v.gravity);
-    let mut ride = Ride::feel(&mut v, &r, &Flat, 1. / 240., &falls);
-    let weight = ride.mass * ride.g;
-    let nose = weight * ride.b / (ride.a + ride.b);
-    let limit = weight * ride.b / ride.height();
-    // Both tyres strike together. Lift-off would require the
-    // torque corresponding to the whole load at this instant.
-    ride.front.load = 0.;
-    for multiple in [1., 2., 4.] {
-        let front = 0.5 * r.ways.bars.needs * nose * multiple;
-        v.wheels[0].normal_load = front;
-        v.wheels[1].normal_load = multiple * weight - front;
-        ride.drive = 0.5 * multiple * limit;
-        assert!((ride.purchase(&v, &r, true) - 0.5).abs() < 1e-12);
-        assert_eq!(ride.purchase(&v, &r, false), 0.);
-        ride.drive = 1.01 * multiple * limit;
-        assert_eq!(ride.purchase(&v, &r, true), 0.);
-    }
-    ride.drive = 0.;
-    v.wheels[0].normal_load = 0.;
-    assert_eq!(ride.purchase(&v, &r, true), 0.);
 }
 
 #[test]

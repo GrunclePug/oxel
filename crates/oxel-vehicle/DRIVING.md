@@ -98,9 +98,14 @@ across the bike. Solve for w on the measured shear curve.
 The two side forces F and G give M(y′ + vr) = F + G. They also give
 yaw moment aF − bG and roll moment −h(F + G). Include trail, drive,
 wheel spin and the drag of a sliding boot. Solve for the tyre forces
-in a steady turn. A change in rear force G changes the speed across
-the patch at (1/M + b²/J) G for yaw inertia J. With little stiffness
-most of the rear slide will persist. Aim the front along that drift.
+in a steady turn. A rear impulse j changes y by j/M and r by −bj/J
+for yaw inertia J. The part free to roll also changes p by −hj/I.
+At each end compare the side force left under the current load to
+the full grip at the mean load. The lesser fraction is how much of
+the contact line both tyres can hold. A boot can support part of
+the rest. For a free fraction f, rear drift changes by
+(1/M + b²/J + f h²/I) j. Multiply this mobility by rear side stiffness
+to get the drift decay rate. Aim the fork along the remaining slide.
 
 When the rear spins, ask what change of yaw rate the front alone
 can give. An impulse there changing r by Δr also changes rear drift
@@ -176,6 +181,13 @@ Try a constant steering rate in each half of that flight. The final
 bank, roll rate, yaw rate and both sideways patch speeds depend
 linearly on these two rates to first order. Minimize those five
 errors and the two efforts, then ask the hands for the first rate.
+
+A dip between crests takes away the front force for an instant.
+For weight W, steady rear drive satisfies X ≤ μ(W − Nf) and
+(a + b) Nf = bW − hX. Write u = max(0, b − μh). The front must
+regain at least Wu/(a + u) in steady pitch. Keep aiming the bars
+for that much of the load just felt, allowing for lift and for
+the share of grip the brake could take.
 
 On landing, both tyre loads can rise faster than the rider feels them.
 In steady pitch the front load would be (bN − hX)/(a + b), with drive X

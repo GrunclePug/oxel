@@ -273,14 +273,7 @@ impl Vehicle {
 
 #[test]
 fn zero_lock_stiffness_and_drift_remain_finite() {
-    use oxel_systems::ground::{Ground, Surface};
-    struct Flat;
-    impl Ground for Flat {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            Surface::default()
-        }
-    }
-    impl Road for Flat {}
+    use tests::Flat;
     let mut build = crate::fleet::motorcycle();
     let edit = std::sync::Arc::make_mut(&mut build);
     edit.steering.lock = 0.;
@@ -317,3 +310,6 @@ fn zero_lock_stiffness_and_drift_remain_finite() {
         assert_eq!(ride.plan(&r, 0., 0., 0.5, 0.1, 1. / 240.), (0., 0.));
     }
 }
+
+#[cfg(test)]
+mod tests;
