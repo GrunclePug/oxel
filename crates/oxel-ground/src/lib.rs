@@ -1,8 +1,4 @@
 //! Body-fixed terrain generation and camera-independent page addressing.
-/// The bundled map for the unit tests here. A crate that depends on this one would
-/// bring its own copy of every type.
-#[cfg(test)]
-extern crate self as oxel_ground;
 mod afar;
 mod api;
 mod archive;
@@ -17,14 +13,6 @@ pub const GROUND_ROW_VERSION: u16 = 5;
 mod coats;
 mod contact;
 mod coverage;
-#[cfg(test)]
-#[expect(
-    dead_code,
-    unused_imports,
-    reason = "the unit tests need a part of the map"
-)]
-#[path = "../../oxel-divide/src/lib.rs"]
-mod divide;
 mod ground;
 mod inventory;
 mod jet;
