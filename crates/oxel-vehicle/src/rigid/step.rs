@@ -458,6 +458,7 @@ impl Vehicle {
             dries: build.aids.dries,
             idle_release: build.aids.idle_release,
             unhurried: controls.help.shifts(controls.keys, &build.aids),
+            goes: build.rider.as_ref().map(|r| self.rolls(r)),
         };
         self.power.step(hands.controls, around, h);
         self.substep::<W>(h, hands, build, ground)
@@ -539,13 +540,14 @@ impl Vehicle {
         let rolls = self.wheels.iter().any(|w| w.grounded);
         let against = controls.throttle * ahead < 0.;
         let back = rolls && against && ahead.abs() > self.build.aids.turns_back;
-        if back && self.build.rider.is_some() {
-            // Who balances takes both brakes, and as much of them as the front wheel holds.
+        let rides = self.build.rider.is_some();
+        if back && rides && controls.throttle < 0. {
+            // Who balances takes both brakes.
             (controls.throttle, controls.brake) = (0., true);
         } else if back && controls.throttle < 0. {
             // The pedal for the way back holds the rear axle until it nearly stands.
             (controls.throttle, controls.handbrake) = (0., true);
-        } else if back {
+        } else if back && !rides {
             // The brakes help an engine that pulls against the roll.
             controls.brake = true;
         }
@@ -566,6 +568,8 @@ impl Vehicle {
             eases: 1.,
             bears: f64::INFINITY,
             posture: [0.; 3],
+            covers: 0.,
+            lever: 1.,
         }
     }
     /// Whether nothing holds a wheel up, neither the ground nor a body that lies on it. The
@@ -589,10 +593,22 @@ impl Vehicle {
         // time as the normal impulse, keeping static equilibrium exact.
         let bites = self.braking * hands.brakes * h;
         let mut brakes: [f64; W] = from_fn(|i| self.wheels[i].mount.brake * bites);
+        if hands.lever < 1. {
+            let [front, _] = build.end_axles();
+            for i in front.all() {
+                brakes[i] *= hands.lever;
+            }
+        }
         if input.handbrake {
             let [_, rear] = build.end_axles();
             for i in rear.all() {
                 brakes[i] = self.wheels[i].mount.brake * h;
+            }
+        }
+        if hands.covers > 0. {
+            let [_, rear] = build.end_axles();
+            for i in rear.all() {
+                brakes[i] = brakes[i].max(self.wheels[i].mount.brake * hands.covers * h);
             }
         }
         let free_guides: [bool; W] = from_fn(|i| self.hangs(i));
@@ -770,6 +786,7 @@ impl Vehicle {
         self.position = add(self.position, sub(old_com, self.com_offset()));
         let moved = Motion::transport(self, vcm, l, joint);
         moved.store(self);
+        self.bear_rider();
         moved
     }
 }

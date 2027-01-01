@@ -1,8 +1,10 @@
 //! Somebody on two wheels, who keeps them upright with what a real one has for it. On
-//! the move that is the handlebar alone: they turn it to the side to which they fall, so
+//! the move that is the handlebar: they turn it to the side to which they fall, so
 //! the wheels run back under them. To lean into a bend they let go of that balance and
 //! first steer the other way, which nobody has to tell them: it follows from the same
-//! law. Near a stand they put a foot down, and a leg only bears so much.
+//! law. Their weight goes forward as it pulls and back as it brakes, and near a stand
+//! they put a foot down, and a leg only bears so much. The throttle and the brakes belong
+//! to the player: nothing here takes any of them away.
 use super::contact::holds;
 use super::dynamics::*;
 use super::geometry::normal;
@@ -10,20 +12,19 @@ use super::rubber::Rubber;
 use super::*;
 use crate::build::Rider;
 mod body;
+mod looks;
 mod stance;
 mod stand;
-mod unweight;
+mod steps;
+pub(crate) use stance::Tenth;
 pub use stance::{Foot, Stance};
 
 /// What a rider feels of the machine and the ground, and keeps in mind.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(from = "Kept", into = "Kept")]
 pub struct Feels {
-    /// How far the hand lets the throttle open, 0 to 1.
-    pub eased: f64,
-    /// How many times as hard as the ground should hold they dare to pull, from 1.
-    pub dares: f64,
-    /// How rough it is: the share of the last moments that a wheel was in the air.
-    pub rough: f64,
+    /// How far the wrist has opened the throttle, 0 to 1.
+    pub gas: f64,
     /// How much of their weight they bear on their own feet, to walk a machine that does
     /// not get on.
     pub walks: f64,
@@ -37,24 +38,30 @@ pub struct Feels {
     pub soles: [Option<Vec3>; 2],
     /// Seconds on the side of the machine. A brief scrape or a jump cannot
     /// trip its cut-off. A settled trip itself is saved in Vehicle::fallen.
-    #[serde(skip)]
     down: f64,
 }
-impl Default for Feels {
-    fn default() -> Self {
+/// The places of a save. Two of them held what riders no longer do.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept([f64; 6], f64, [Option<Vec3>; 2]);
+impl From<Feels> for Kept {
+    fn from(f: Feels) -> Self {
+        Self([f.gas, 1., 0., f.walks, f.aims, f.wanted], f.swing, f.soles)
+    }
+}
+impl From<Kept> for Feels {
+    fn from(Kept([gas, _, _, walks, aims, wanted], swing, soles): Kept) -> Self {
         Self {
-            eased: 1.,
-            dares: 1.,
-            rough: 0.,
-            walks: 0.,
-            aims: 0.,
-            wanted: 0.,
-            swing: 0.,
+            gas,
+            walks,
+            aims,
+            wanted,
+            swing,
+            soles,
             down: 0.,
-            soles: [None; 2],
         }
     }
 }
+
 /// What reaches the machine of what the driver asks for.
 #[derive(Clone, Copy)]
 pub(super) struct Hands {
@@ -64,10 +71,20 @@ pub(super) struct Hands {
     /// Share of the brakes, and of the throttle.
     pub brakes: f64,
     pub eases: f64,
-    /// N m on the rear wheel up to which the clutch bites.
+    /// N m on the driven wheels up to which the clutch bites.
     pub bears: f64,
     /// Where the rider is moving their weight, in frame axes.
     pub posture: Vec3,
+    /// How far their right foot presses the rear brake against a nose that comes up, over what
+    /// it does for a stop.
+    pub covers: f64,
+    /// How far their right hand pulls the front lever as they brake, 0 to 1.
+    pub lever: f64,
+}
+/// What the ground under the rear wheel holds, over its load, where it does not give way.
+fn under_grip(v: &Vehicle) -> f64 {
+    let w = &v.wheels[1];
+    if w.material == 0 { 1. } else { 0.6 }
 }
 /// Slope of an angle, up to nearly upright.
 fn steep(angle: f64) -> f64 {
@@ -82,6 +99,45 @@ struct Topples {
     /// N m for each rad of lean.
     weight: f64,
 }
+/// The ground under both wheels, as far as somebody in the saddle knows it.
+struct Under {
+    /// What it holds to the side, over the load.
+    grip: f64,
+    /// How far it falls away to the left, rad.
+    slope: f64,
+    /// Lean at which it goes straight on across that, rad.
+    level: f64,
+    /// The middle of the frame over it, m.
+    clear: f64,
+    /// Either wheel sinks in.
+    soft: bool,
+    /// The front one is on asphalt or rock.
+    firm: bool,
+}
+/// The contact line of a leaning bike moves into the bend by the roundness of its tyres.
+#[derive(Clone, Copy)]
+struct Crown {
+    radius: f64,
+    arm: f64,
+}
+impl Crown {
+    /// How far it leans where its weight pulls at such an angle.
+    fn bank(self, angle: f64) -> f64 {
+        angle + (angle.sin() * self.radius / self.arm).clamp(-1., 1.).asin()
+    }
+    /// The angle of that pull while it leans so far.
+    fn force(self, bank: f64) -> f64 {
+        let (side, up) = bank.sin_cos();
+        (side * self.arm).atan2(up * self.arm + self.radius)
+    }
+}
+
+impl Feels {
+    /// The lean that the rider means to take, rad to the left.
+    pub fn wants(&self) -> f64 {
+        self.wanted
+    }
+}
 
 impl Vehicle {
     /// Lean to the left from upright in rad, and how fast it grows in rad/s.
@@ -94,10 +150,26 @@ impl Vehicle {
             -dot(self.angular_velocity, ahead),
         ]
     }
-    /// Lean in rad beyond that which the bend holds up.
-    pub fn tips(&self) -> f64 {
-        let held = self.angular_velocity[1] * dot(self.velocity, self.forward());
+    /// Lean in rad beyond that which its tyres hold up. How fast it turns does not tell: a
+    /// rear wheel that spins goes round without a bend. At a stand there is no bend.
+    fn tips(&self) -> f64 {
+        let speed = self.velocity[0].hypot(self.velocity[2]);
+        let held = self.stance.as_deref().map_or(0., |s| s.held) * speed.min(1.);
         self.lean()[0] - held.atan2(self.gravity)
+    }
+    /// How hard the ground pushes it to the left through its tyres, m/s².
+    fn held(&self) -> f64 {
+        let [x, _, z] = rotate(self.orientation, X);
+        let level = unit_or([x, 0., z], X);
+        let push = self.wheels.iter().map(|w| {
+            let ahead = rotate(self.orientation, rotate(turn(w.mount.kingpin, w.steer), Z));
+            let left = unit_or(cross(w.normal, ahead), X);
+            let ahead = cross(left, w.normal);
+            let up = scale(w.normal, w.normal_load);
+            let along = add(scale(ahead, w.tractive_force), scale(left, w.lateral_force));
+            dot(add(up, along), level)
+        });
+        push.sum::<f64>() / self.mass()
     }
     fn topples(&self, g: f64) -> Topples {
         let middle = self.local_com()[1];
@@ -115,6 +187,68 @@ impl Vehicle {
             weight: mass * g * high,
         }
     }
+    fn crown(&self, falls: &Topples) -> Crown {
+        // As a round tyre rolls onto its shoulder the contact line moves
+        // into the bend. From there the centre of mass is a crown radius
+        // straight up, then the rest of its height along the leaning bike.
+        let crown = |w: &Wheel| w.mount.tyre.radius - w.mount.tyre.core;
+        let radius = 0.5 * (crown(&self.wheels[0]) + crown(&self.wheels[1]));
+        Crown {
+            radius,
+            arm: (falls.high - radius).max(radius),
+        }
+    }
+    /// Look at the ground under the wheels. A stone that one of them hits, or a hop, does not
+    /// change what they know of it.
+    fn under(&mut self, crown: Crown, ground: &impl Road) -> Under {
+        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
+        let beds = [front, rear].map(|w| ground.sample(w.position[0], w.position[2]));
+        let [bed, behind] = &beds;
+        let [surface, _] = holds(
+            &self.build.grips,
+            self.tyre,
+            &front.mount.tyre,
+            bed,
+            front.coverage,
+        );
+        let level = unit_or(cross(Y, self.forward()), X);
+        let slope = (0.5 * (dot(bed.normal, level) + dot(behind.normal, level)))
+            .clamp(-1., 1.)
+            .asin();
+        let floor = 0.5 * (bed.height + behind.height);
+        let clear = (self.position[1] - floor).clamp(0.4, 1.5);
+        let mut grip = surface;
+        let mut soft = false;
+        if let Some(s) = self.stance.as_deref_mut() {
+            for ((known, fresh), bed) in s.knows.iter_mut().zip(s.soil).zip(&beds) {
+                if fresh.is_some() || bed.material == 0 {
+                    *known = fresh;
+                }
+                if let Some([.., most]) = *known {
+                    grip = grip.min(most);
+                    soft = true;
+                }
+            }
+        }
+        Under {
+            grip,
+            slope,
+            // On a cross-slope a round tyre touches on its uphill shoulder, so
+            // straight-ahead balance leans slightly uphill.
+            level: slope + crown.bank(-slope),
+            clear,
+            soft,
+            firm: bed.material == 0,
+        }
+    }
+    /// Which share of its grip a wheel has left to hold to the side, with as much of a slide
+    /// as they let it have. One that spins or drags pushes along the way that it slips.
+    fn spare(&self, i: usize, speed: f64, most: f64) -> f64 {
+        let aside = speed * most.sin();
+        let along = self.stance.as_deref().map_or(0., |s| s.slips[i]);
+        aside / aside.hypot(along).max(f64::MIN_POSITIVE)
+    }
+
     /// What the hands of its rider do with what the driver asks for: a turn is a lean.
     pub(super) fn rides(
         &mut self,
@@ -124,15 +258,13 @@ impl Vehicle {
         dt: f64,
     ) -> Hands {
         let input = hands.controls;
-        let g = self.gravity;
-        let earth = g / STANDARD_GRAVITY;
         let [lean, falling] = self.lean();
         // A bank-angle switch responds to the resultant, which is nearly
         // upright in a balanced bend. Wait for weight on the frame as well.
         let down = self.chassis_grounded && lean.abs() > rider.falls;
         self.feels.down = if down { self.feels.down + dt } else { 0. };
         self.fallen |= self.feels.down >= 0.5;
-        let (front, rear) = (&self.wheels[0], &self.wheels[self.wheels.len() - 1]);
+        let front = &self.wheels[0];
         if input.engine_off {
             // Only a walker within reach can turn the fork or squeeze
             // the brake. Otherwise let go wherever the fork was left. Whoever
@@ -147,12 +279,13 @@ impl Vehicle {
                     ..input
                 },
                 angle,
-                eases: 0.,
                 ..hands
             };
         }
         if self.fallen || down {
+            let angle = front.steer;
             self.feels.soles = [None; 2];
+            self.feels.gas = 0.;
             if let Some(stance) = &mut self.stance {
                 stance.stow();
             }
@@ -164,77 +297,208 @@ impl Vehicle {
                     engine_off: self.fallen || input.engine_off,
                     ..input
                 },
-                angle: front.steer,
+                angle,
                 brakes: rider.drags,
-                eases: 0.,
-                bears: f64::INFINITY,
-                posture: [0.; 3],
+                ..hands
             };
         }
-        let steering = self.build.steering;
-        let base = front.mount.at[2] - rear.mount.at[2];
-        let ahead = dot(self.velocity, self.forward());
-        let speed = ahead.max(0.);
-        let bed = ground.sample(front.position[0], front.position[2]);
-        let [surface, _] = holds(
-            &self.build.grips,
-            self.tyre,
-            &front.mount.tyre,
-            &bed,
-            front.coverage,
-        );
-        let [front_soil, rear_soil] = self.stance.as_ref().map_or([None; 2], |s| s.soil);
-        let soil = front_soil.is_some() || rear_soil.is_some();
-        let grip = [front_soil, rear_soil]
-            .into_iter()
-            .flatten()
-            .fold(surface, |mu, values| mu.min(values[2]));
+        // The wrist turns the grip as far as the player asks, whatever the machine does.
         let ways = &rider.ways;
-        let least = ways.bars.least;
-        // They know what the ground holds and how tight they can turn.
-        let tightest = (ways.bars.locks * steering.lock).tan() / base;
-        // A wheel in the air holds nothing, so on rough ground they lean less.
-        let flies = f64::from(u8::from(!(front.grounded && rear.grounded)));
-        let rough = self.feels.rough;
-        let rough = rough + (flies - rough) * (dt / rider.rough).min(1.);
-        let trusts = rider.trusts * (1. - rider.caution * rough);
-        let trail = if front.material == 0 { 1. } else { rider.trail };
+        let wrist = ways.hand.wrist * dt;
+        let asked = input.throttle.max(0.) - self.feels.gas;
+        self.feels.gas += asked.clamp(-wrist, wrist);
+        let throttle = if input.throttle < 0. {
+            input.throttle
+        } else {
+            self.feels.gas
+        };
+        let angle = self.steers(rider, input, ground, dt);
+        let sees = self.looks(ground, dt);
+        self.walks(rider, input, ground, dt);
+        // Nobody lets it roll back down a slope: they hold it until they are asked to go.
+        let ahead = dot(self.velocity, self.forward());
+        let still = input.throttle.abs() <= ways.feet.means;
+        let brake = input.brake
+            || self.stance.as_deref_mut().is_some_and(|s| {
+                s.holds = still && (s.holds || ahead < -ways.feet.back) && ahead < ways.feet.back;
+                s.holds
+            });
+        let posture = self.places_weight(rider, sees, falling);
+        let lever = self.squeezes(rider, brake, ground, dt);
+        Hands {
+            controls: Controls {
+                throttle,
+                brake,
+                ..input
+            },
+            angle,
+            posture,
+            covers: self.covers(rider, ground),
+            lever,
+            ..hands
+        }
+    }
+
+    /// How fast the rear wheel would turn if it rolled, as far as the rider lets it spin before
+    /// they take the next gear, rad/s.
+    pub(super) fn rolls(&self, rider: &Rider) -> f64 {
+        let radius = self.wheels[1].mount.tyre.radius;
+        rider.ways.hand.spins * dot(self.velocity, self.forward()).max(0.) / radius
+    }
+
+    /// The throttle stays where the player has it. They know the pull that lifts the front wheel
+    /// off the ground from where their weight is, and the foot on the rear brake holds what the
+    /// engine gives beyond that.
+    fn covers(&self, rider: &Rider, ground: &impl Road) -> f64 {
+        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
+        if !rear.grounded || self.feels.gas == 0. {
+            return 0.;
+        }
+        let how = &rider.ways.hand;
+        let radius = rear.mount.tyre.radius;
+        let up = rear.normal;
+        let ahead = unit_or(cross(rotate(self.orientation, X), up), Z);
+        let foot = sub(rear.position, scale(up, radius));
+        let middle = sub(self.center_of_mass(), foot);
+        let (along, high) = (dot(middle, ahead), dot(middle, up).max(0.1));
+        let mass = self.mass();
+        let clear = |w: &Wheel| {
+            let [x, y, z] = w.position;
+            y - w.mount.tyre.radius - ground.height(x, z)
+        };
+        let base = front.mount.at[2] - rear.mount.at[2];
+        let nose = (clear(front) - clear(rear)) / base;
+        let rises = -dot(self.angular_velocity, unit_or(cross(up, ahead), X));
+        // And bring it back down as fast as they can press.
+        let turns = self.build.body.inertia[0] + mass * dot(middle, middle);
+        let sinks = turns * how.lowers * (how.lowers * nose.max(0.) + 2. * rises);
+        // More of it has to stay there to steer.
+        let keeps = 1. - how.light - how.bends * self.feels.aims.abs();
+        let lifts = (keeps * mass * self.gravity * up[1] * along - sinks) / high;
+        let pulls = (self.power.pulls() / radius).min(self.holds_behind() * rear.normal_load);
+        ((pulls - lifts) * radius / rear.mount.brake.max(1.)).clamp(0., how.presses)
+    }
+
+    /// How hard the hand pulls the front lever, 0 to 1: so far that the rear wheel stays on the
+    /// ground, and less as soon as the front one slips more than its tread can hold.
+    fn squeezes(&mut self, rider: &Rider, brakes: bool, ground: &impl Road, dt: f64) -> f64 {
+        let how = &rider.ways.hand;
+        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
+        let speed = dot(self.velocity, self.forward()).max(0.);
+        let up = front.normal;
+        let ahead = unit_or(cross(rotate(self.orientation, X), up), Z);
+        let radius = front.mount.tyre.radius;
+        let middle = sub(
+            self.center_of_mass(),
+            sub(front.position, scale(up, radius)),
+        );
+        let (along, high) = (-dot(middle, ahead), dot(middle, up).max(0.1));
+        let mass = self.mass();
+        let clear = |w: &Wheel| {
+            let [x, y, z] = w.position;
+            y - w.mount.tyre.radius - ground.height(x, z)
+        };
+        let tail = (clear(rear) - clear(front)) / (front.mount.at[2] - rear.mount.at[2]);
+        let rises = dot(self.angular_velocity, unit_or(cross(up, ahead), X));
+        let turns = self.build.body.inertia[0] + mass * dot(middle, middle);
+        let sinks = turns * how.lowers * (how.lowers * tail.max(0.) + 2. * rises);
+        let lifts = ((1. - how.light) * mass * self.gravity * up[1] * along - sinks) / high;
+        let most = (lifts * radius / front.mount.brake.max(1.)).clamp(0., 1.);
+        let slips = -front.patch_speed.slip / speed.max(rider.crawls);
+        let grounded = front.grounded;
+        let Some(s) = self.stance.as_deref_mut() else {
+            return 1.;
+        };
+        if !brakes {
+            s.lever = how.first;
+        } else if grounded {
+            let eases = (1. - slips / how.skids).clamp(-2., 1.);
+            let rate = if eases < 0. { how.releases } else { how.pulls };
+            s.lever = (s.lever + eases * rate * dt).clamp(0.05, 1.);
+        }
+        s.lever.min(most)
+    }
+
+    /// What share of its grip the rear wheel needs for the pull of the engine.
+    fn drives_with(&self) -> f64 {
+        let rear = &self.wheels[1];
+        let holds = self.holds_behind() * rear.normal_load;
+        (rear.tractive_force / holds.max(1.)).clamp(0., 1.)
+    }
+
+    /// What the ground under the rear wheel holds at the most, over the load, as they know it.
+    fn holds_behind(&self) -> f64 {
+        let knows = self.stance.as_deref().and_then(|s| s.knows[1]);
+        knows.map_or(under_grip(self), |[.., most]| most)
+    }
+
+    /// Where the bars go: to the bend in which the machine rolls as the rider wants, and round
+    /// so far that the front tyre holds it.
+    fn steers(&mut self, rider: &Rider, input: Controls, ground: &impl Road, dt: f64) -> f64 {
+        let g = self.gravity;
+        let [lean, falling] = self.lean();
         let falls = self.topples(g);
-        // As a round tyre rolls onto its shoulder the contact line moves
-        // into the bend. From there the centre of mass is a crown radius
-        // straight up, then the rest of its height along the leaning bike.
-        let crown = |w: &Wheel| w.mount.tyre.radius - w.mount.tyre.core;
-        let radius = 0.5 * (crown(front) + crown(rear));
-        let arm = (falls.high - radius).max(radius);
-        let bank = |angle: f64| angle + (angle.sin() * radius / arm).clamp(-1., 1.).asin();
+        let crown = self.crown(&falls);
+        let under = self.under(crown, ground);
+        let ways = &rider.ways;
+        let bars = &ways.bars;
+        let steering = self.build.steering;
+        let speed = dot(self.velocity, self.forward()).max(0.);
+        let quickly = speed.max(rider.crawls);
+        let held = self.held();
+        let drives = self.drives_with();
+        if let Some(s) = self.stance.as_deref_mut() {
+            let feels = (dt / bars.feels).min(1.);
+            s.held += (held - s.held) * feels;
+            // While a wheel is in the air for a moment they go by what it did before.
+            let [front, rear] = [&self.wheels[0], &self.wheels[1]];
+            if rear.grounded {
+                let holds = quickly * bars.lets.sin();
+                let slips = rear.patch_speed.slip.hypot(rear.patch_speed.lateral);
+                let loose = 1. - holds / holds.hypot(slips);
+                s.loose += (loose - s.loose) * feels;
+                s.drives += (drives - s.drives) * feels;
+            }
+            let load = front.mount.load() * g / STANDARD_GRAVITY;
+            let light = 1. - (front.normal_load / (bars.needs * load).max(1.)).min(1.);
+            s.light += (light - s.light) * feels;
+            for (slips, w) in s.slips.iter_mut().zip(&self.wheels) {
+                *slips += (w.patch_speed.slip.abs() - *slips) * feels;
+            }
+            s.aside += (self.wheels[1].patch_speed.lateral.abs() - s.aside) * feels;
+        }
+        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
+        let base = front.mount.at[2] - rear.mount.at[2];
+        // They know what the ground holds and how tight they can turn. A wheel that spins or
+        // brakes leaves less to lean on.
+        let tightest = (bars.locks * steering.lock).tan() / base;
+        let mut left = [0, 1].map(|i| self.spare(i, quickly, bars.slides));
+        let (loose, light) = self.stance.as_deref().map_or((0., 0.), |s| {
+            // What pulls at the rear wheel is not there to hold it in a bend, and a front one
+            // that hardly touches the ground does not steer.
+            left[1] = left[1].min((1. - s.drives.powi(2)).max(0.).sqrt().max(bars.least_left));
+            (s.loose, s.light)
+        });
+        let trail = if under.firm { 1. } else { rider.trail };
         // The bank takes time to establish. When driving out of a slow
         // turn, look ahead by a fraction of a second at the thrust that
         // has actually reached the road.
         let picks_up = (rear.tractive_force / self.mass()).clamp(0., g);
-        let entering =
-            speed + ways.bars.foresees * picks_up * (2. - speed / rider.crawls).clamp(0., 1.);
-        let most = bank(
-            (trusts * trail * grip)
-                .min(entering * entering * tightest / g)
-                .atan(),
-        )
-        .min(rider.leans);
+        let entering = speed + bars.foresees * picks_up * (2. - speed / rider.crawls).clamp(0., 1.);
+        let most = crown
+            .bank(
+                (rider.trusts * trail * under.grip * left[0].min(left[1]))
+                    .min(entering * entering * tightest / g)
+                    .atan(),
+            )
+            .min(rider.leans)
+            * (1. - light);
         // Across a slope the ground pushes to one side already. Where that is all it holds,
         // they let it run downhill.
-        let level = unit_or(cross(Y, self.forward()), X);
-        let rear_bed = ground.sample(rear.position[0], rear.position[2]);
-        let slope = (0.5 * (dot(bed.normal, level) + dot(rear_bed.normal, level)))
-            .clamp(-1., 1.)
-            .asin();
-        let floor = 0.5 * (bed.height + rear_bed.height);
-        let clear = (self.position[1] - floor).clamp(0.4, 1.5);
-        // On a cross-slope a round tyre touches on its uphill shoulder, so
-        // straight-ahead balance leans slightly uphill.
-        let level_lean = slope + bank(-slope);
-        let reach = bank((trusts * grip).atan());
+        let reach = crown.bank((rider.trusts * under.grip).atan());
         let steer = input.steer.clamp(-1., 1.);
-        let aims = self.feels.aims
-            + (steer - self.feels.aims).clamp(-steering.rate * dt, steering.rate * dt);
+        let turned = steering.rate * dt;
+        self.feels.aims += (steer - self.feels.aims).clamp(-turned, turned);
         let rest = self.stance.as_mut().map_or(0., |s| {
             s.lean_on(
                 rider,
@@ -243,319 +507,204 @@ impl Vehicle {
                     steer,
                     lean,
                     falling,
-                    slope,
-                    level: level_lean,
-                    clear,
+                    slope: under.slope,
+                    level: under.level,
+                    clear: under.clear,
+                    stands: front.grounded && rear.grounded,
                 },
                 &falls,
                 crate::fleet::MOTORCYCLE_SEAT,
             )
         });
-        let wanted = (level_lean + steer * most + rest).clamp(slope - reach, slope + reach);
-        let force = |bank: f64| {
-            let (side, up) = bank.sin_cos();
-            (side * arm).atan2(up * arm + radius)
-        };
-        let balanced = force(lean - slope);
+        // A rear wheel that spins holds nothing to the side, and only the front one steers and
+        // balances. What brings the lean about turns the nose as well. So they stop a nose that
+        // comes round faster than the bend, or a tail that hangs out farther than they want it
+        // to in a bend, by the opposite lean.
+        let [x, _, z] = rotate(self.orientation, X);
+        let level = unit_or([x, 0., z], X);
+        let goes = |w: &Wheel| dot(w.velocity, level) - falling * w.mount.tyre.radius;
+        let [walks, rolls] = bars.balances;
+        let balances = ((speed - walks) / (rolls - walks).max(0.01)).clamp(0., 1.);
+        let slides = |w: &Wheel| goes(w).atan2(quickly);
+        let held = self.stance.as_deref().map_or(0., |s| s.held);
+        let strays = self.angular_velocity[1] - held / quickly;
+        let hangs = slides(rear) + bars.hangs * steer;
+        let picks = balances * loose * (bars.trails * hangs - bars.picks * strays);
+        let picks = picks.clamp(-bars.picks_most, bars.picks_most);
+        let wanted = (under.level + steer * most + rest + picks)
+            .clamp(under.slope - reach, under.slope + reach);
+        self.feels.wanted = wanted;
+        let balanced = crown.force(lean - under.slope);
         // The bars must catch the roll before reaching the requested bank.
         // Estimate the available angular deceleration across the remaining arc.
-        // On a reversal gravity initially helps it stop. Only the fork receives
-        // this request, through its angle, rate and actual front tyre contact.
+        // On a reversal gravity initially helps it stop.
         let delta = wanted - lean;
-        let average = 0.5 * (steep(balanced) + steep(force(wanted - slope)));
-        let reserve = (grip - delta.signum() * average).max(least * grip);
-        let reserve = if soil {
-            ways.bars.soft * reserve
+        let average = 0.5 * (steep(balanced) + steep(crown.force(wanted - under.slope)));
+        let reserve = (under.grip - delta.signum() * average).max(bars.least * under.grip);
+        let reserve = if under.soft {
+            bars.soft * reserve
         } else {
             reserve
         };
         let catch = (2. * rider.stops * reserve * g / falls.slow * delta.abs()).sqrt();
         let quick = rider.quick / (2. * rider.calm);
-        let rapid = (ways.bars.rolls + ways.bars.rolls_more * speed).min(ways.bars.rolls_most);
+        let rapid = (bars.rolls + bars.rolls_more * speed).min(bars.rolls_most);
         let mut rate = catch.min(rapid);
-        if wanted * delta > 0. && lean * wanted >= 0. && speed > rider.crawls {
+        if wanted * delta > 0. && lean * wanted >= 0. {
             // An initial press sends the contact line briefly outwards. Let
             // gravity build the roll from there. On a reversal first pick
             // up the previous lean while the tyres still have purchase.
             // At the handover from pointing the wheel to pressing
             // the bar, there is little forward motion to start the roll.
-            let start = speed * ways.bars.press / falls.slow
-                * (1. + ways.bars.presses * (ways.bars.until - speed / rider.crawls).clamp(0., 1.));
-            let fall = ways.bars.drops * (g / falls.slow).sqrt() * lean;
+            let start = quickly * bars.press / falls.slow
+                * (1. + bars.presses * (bars.until - quickly / rider.crawls).clamp(0., 1.));
+            let fall = bars.drops * (g / falls.slow).sqrt() * lean;
             rate = rate.min(start.hypot(fall));
         }
-        let swings = (ways.bars.eager * quick * delta).clamp(-rate, rate);
+        let swings = (bars.eager * quick * delta).clamp(-rate, rate);
+        if let Some(s) = self.stance.as_deref_mut() {
+            s.swings = swings;
+        }
         let sway = 2. * rider.calm * rider.quick * (falling - swings);
         // What the ground holds to either side, and more on the side to which it falls.
         let holds = |side: f64| {
-            let falls = (side * slope).max(0.);
-            side * g * (falls + grip.atan()).min(1.4).tan()
+            let falls = (side * under.slope).max(0.);
+            side * g * (falls + under.grip.atan()).min(1.4).tan()
         };
-        let aside = (g * steep(slope + balanced) + falls.slow * sway).clamp(holds(-1.), holds(1.));
-        let bend = aside / speed.max(rider.crawls).powi(2);
+        let aside =
+            (g * steep(under.slope + balanced) + falls.slow * sway).clamp(holds(-1.), holds(1.));
+        let bend = aside / quickly.powi(2);
         // Its axle says which way it rolls: with the nose up and a lean that is not where
         // the nose points.
-        let [x, _, z] = rotate(self.orientation, X);
-        let level = unit_or([x, 0., z], X);
-        let slides = |w: &Wheel| {
-            let aside = dot(w.velocity, level) - falling * w.mount.tyre.radius;
-            aside.atan2(speed.max(rider.crawls))
-        };
-        // A fork that leans turns its wheel further on the ground.
-        let turns = lean.cos() / front.mount.kingpin[1];
-        let angle = if front.grounded {
-            // Where the rear wheel slides to one side the front one has to follow. And a
-            // tyre needs an angle to hold, they know how much.
-            let holds = steep(aside.atan2(g) - slope);
-            let holds = holds.clamp(-rider.most * grip, rider.most * grip);
-            let needs = if front.material == 0 && self.build.grips.compliant {
-                Rubber::angle(&front.mount.tyre, holds, steep(lean - slope), grip)
-            } else if let Some([low, mid, high]) = front_soil {
-                // Invert the measured lateral force curve. Match only
-                // what the tread can mobilise in a finite contact patch.
-                let force = holds.abs();
-                let [first, second, third] = ways.bars.shears;
-                let between = |a: f64, b: f64| ((force - a) / (b - a).max(0.001)).clamp(0., 1.);
-                (first * between(0., low) + second * between(low, mid) + third * between(mid, high))
-                    .copysign(holds)
-            } else if (1..=4).contains(&front.material) {
-                // Loose soil has to move before it can hold a lateral force.
-                rider.shear_angle * holds / grip.max(least)
-            } else {
-                0.
-            };
-            // Both the bend and the required tyre slip are angles on
-            // the road. Turn the raked fork until its axle is perpendicular
-            // to that rolling direction.
-            let course = (bend * base + slides(rear).tan()).atan() + needs;
-            let (left, forward) = course.sin_cos();
-            let (sine, cosine) = lean.sin_cos();
-            let [_, up, back] = front.mount.kingpin;
-            let turned = (left * cosine).atan2(forward * up - left * sine * back);
-            let turn_in = (steer.abs() / rider.tips).min(1.);
-            let points = ways.bars.points;
-            let balances = ((speed - turn_in * rider.crawls * points)
-                / ((2. - points) * rider.crawls))
-                .clamp(0., 1.);
-            let braced = self.stance.as_deref().map_or(0., Stance::braced);
-            let still = (1. - speed / rider.backs).clamp(0., 1.);
-            let on_pegs =
-                ((speed - rider.stands - rider.backs) / (0.25 * rider.backs)).clamp(0., 1.);
-            let points = steer
-                * steering.lock
-                * (braced.max(balances) / (1. + speed / rider.crawls))
-                    .max(still)
-                    .max(on_pegs);
-            // While crossing from one lean to the other the front wheel
-            // has to come under the old lean first. Pointing it straight
-            // into the new bend works against that roll.
-            let pressing = balances.powf(ways.bars.late);
-            let pick_up = (-steer * lean / 0.25).clamp(0., 1.) * balances;
-            let mixing = pressing + (1. - pressing) * pick_up;
-            (points + (turned - points) * mixing).clamp(-steering.lock, steering.lock)
-        } else {
-            // In the air they hold it the way it goes, so that it lands rolling.
-            slides(front) * turns
-        };
-        // What the lean takes of the grip is gone for the throttle and the brakes.
-        let leant = (steep(balanced) / grip.max(least)).clamp(-1., 1.);
-        let eases = (1. - leant * leant).sqrt();
-        // The hand on the throttle feels when the engine asks for more than the rest.
-        // The harder it pulls the more of the weight goes to the rear wheel.
-        // To get going they try it even where the slope alone seems to take all.
-        let slow = (1. - speed / rider.goes).clamp(0., 1.);
-        // Rear drive and lateral thrust share the same patch. Give
-        // the tread time to bite before the rider commits to the bank.
-        let bend = (wanted.abs().max(lean.abs()) / rider.cares).min(1.);
-        let drive = if soil {
-            // A spinning rear can mobilise more shear in a straight
-            // launch than the front can use at a moderate slip angle.
-            surface + (ways.hand.bends * grip - surface) * bend
-        } else {
-            grip
-        };
-        let holds = rider.pulls * eases.max(rider.tries * slow) * drive;
-        let high = falls.high / base;
-        let sits = 1. - self.feels.walks * self.carries(rider) / self.mass();
-        let torque = self.power.pulls();
-        let load = rear.mount.load() * earth * sits;
-        // When the clutch spins the engine up, its drag transfers weight
-        // to the front. Solve F = holds * (load - F * high) and respect
-        // the smaller load if the rear has already gone light.
-        let spare = if torque < 0. {
-            holds * rear.normal_load.min(load / (1. + holds * high))
-        } else {
-            holds * load / (1. - holds * high).max(0.3)
-        };
-        let cares = (lean.abs().max(wanted.abs()) / rider.cares).min(1.);
-        let spare = spare.min((1. - rider.steers * cares) * front.mount.load() * earth / high);
-        // Knowing the ground is one thing. To get going they dare more as long as the wheel
-        // holds, and less once it spins.
-        let spare = spare * (1. + (self.feels.dares - 1.) * slow);
-        let pulls = torque.max(0.) / rear.mount.tyre.radius;
-        let [opens, closes] = [rider.opens, rider.closes];
-        // While the clutch is out the hand waits.
-        let turns = if pulls > 0. {
-            (opens * (1. - pulls / (rider.reserve * spare).max(1.))).max(-closes) * dt
-        } else {
-            0.
-        };
-        let mut gas = (self.feels.eased + turns).clamp(rider.opening, 1.);
-        let eased = gas;
-        let pitch = |level| {
-            let rises = -dot(self.angular_velocity, rotate(self.orientation, X));
-            let nose = dot(self.forward(), level).clamp(-1., 1.).asin();
-            (nose + rider.anticipation * rises) / rider.lifts
-        };
-        let lifts = if front.grounded {
-            1.
-        } else {
-            (1. - pitch(if rear.grounded { rear.normal } else { Y })).clamp(0., 1.)
-        };
-        gas *= lifts;
-        // In a jump too, or it would kick as it lands.
-        // The shoulder rolls on a smaller circle. The solver already
-        // knows how fast the tread slips there, including the hub motion.
-        let spin = if rear.grounded {
-            let patch = rear.patch_speed;
-            let reference = if rear.material == 0 {
-                patch.hub.abs()
-            } else {
-                // The lugs have to shear a loose surface to build thrust.
-                (patch.hub + patch.slip).abs().max(patch.hub.abs())
-            };
-            patch.slip / reference.max(rider.rolls)
-        } else {
-            (rear.omega * rear.mount.tyre.radius - ahead) / ahead.max(rider.rolls)
-        };
-        let loose = spin.max(rider.swings * slides(rear).abs());
-        let [some, all] = rider.spins;
-        let some = if rear.material == 0 {
-            some
-        } else {
-            (ways.hand.spins * some).min(ways.hand.closes * all)
-        };
-        let [some, all] = if soil {
-            [
-                (ways.hand.digs * some).min(all * ways.hand.dug) * (1. - ways.hand.sooner * bend),
-                (all + 0.1) * (1. - ways.hand.closed * bend),
-            ]
-        } else {
-            [some, all]
-        };
-        let holds = ((all - loose) / (all - some)).clamp(0., 1.);
-        gas *= holds;
-        let [more, less] = [rider.tries_harder, rider.lets_go];
-        let dares = if loose > some {
-            -less
-        } else if rear.grounded && pulls > ways.hand.more * spare {
-            more
-        } else {
-            0.
-        };
-        let dares = (self.feels.dares + dares * dt).clamp(1., rider.boldest);
-        // Where the wheels are more in the air than on the ground they go slower, once they go.
-        gas *= (1. - rider.minds * rough * (1. - slow)).max(ways.hand.floor);
-        // They hear it when it screams behind a clutch that slips.
-        gas *= ((rider.flares + rider.flare_span - self.power.flares()) / rider.flare_span)
-            .clamp(0., 1.);
-        // An engine at idle pushes on, so they pull the clutch as well.
-        let bears = spare * rear.mount.tyre.radius * holds * lifts;
-        // Brakes are built for the weight on Earth. Where it is less, less of them throws it
-        // over its front wheel.
-        // On both brakes the back can lift even with ABS. Ease the
-        // front lever as the nose pitches down, until the rear lands.
-        let on_front = if rear.grounded {
-            1.
-        } else if front.grounded {
-            0.5 * (1. + pitch(front.normal)).clamp(0., 1.)
-        } else {
-            0.5
-        };
-        // On loose ground the fork may need a large steering angle to
-        // stand the bike up. Braking that wheel hard makes the braking
-        // force pull sideways *against* the turn. Squeeze progressively
-        // as the wheel comes back in line and the rider catches the roll.
-        let mut brakes = eases * earth.min(1.) * on_front;
-        if soil && (input.brake || self.braking > 0.) {
-            let force = |w: &Wheel| w.mount.brake / w.mount.tyre.radius;
-            let full = force(front) + force(rear);
-            // In the catch, leave room for as much lateral as longitudinal
-            // force in the available friction circle. Once straight the
-            // whole lever travel is available again.
-            let each = rider.trusts * grip * std::f64::consts::FRAC_1_SQRT_2;
-            let limit = each * self.mass() * g / full.max(1.);
-            let bank = lean.abs() + ways.hand.tips * self.tips().abs() + 0.25 * front.steer.abs();
-            let loading = bank.max(ways.hand.rolls * falling.abs());
-            let turning = (loading / (ways.hand.cares * rider.cares)).min(1.);
-            let rolling = (speed / (ways.hand.free * rider.crawls) - 1.).clamp(0., 1.);
-            brakes *= 1. - turning * rolling * (1. - limit.min(1.));
+        if !front.grounded {
+            // In the air they hold it the way it goes, so that it lands rolling. A fork that
+            // leans turns its wheel further on the ground.
+            return (slides(front) * lean.cos() / front.mount.kingpin[1])
+                .clamp(-steering.lock, steering.lock);
         }
-        let wants = if input.throttle < 0. && !input.brake {
-            1.
-        } else if input.throttle > 0.
-            && !input.brake
-            && (input.throttle < rider.effort
-                || rear.sinkage > ways.feet.sunk
-                // In a rut even a few tenths of a metre a second of
-                // tread motion can be all spin and no progress.
-                || (spin > ways.feet.spun && ahead < ways.feet.spun_below)
-                || (ahead < 0.5 && (front.sinkage > ways.feet.sunk
-                    || (rear.material != 0 && rear.patch_speed.slip > ways.feet.slipped)))
-                || (self.feels.walks > ways.feet.goes_on && ahead < ways.feet.on_below))
-        {
-            2. * (1. - ahead / rider.pace).clamp(0., 0.5)
+        // Where the rear wheel slides to one side the front one has to follow. And a
+        // tyre needs an angle to hold, they know how much.
+        let holds = steep(aside.atan2(g) - under.slope);
+        let holds = holds.clamp(-rider.most * under.grip, rider.most * under.grip);
+        let known = self.stance.as_deref().and_then(|s| s.knows[0]);
+        let free = if under.firm && self.build.grips.compliant {
+            Rubber::angle(
+                &front.mount.tyre,
+                holds,
+                steep(lean - under.slope),
+                under.grip,
+            )
+        } else if let Some([low, mid, high]) = known {
+            // Invert the measured lateral force curve. Match only
+            // what the tread can mobilise in a finite contact patch.
+            let force = holds.abs();
+            let [first, second, third] = bars.shears;
+            let between = |a: f64, b: f64| ((force - a) / (b - a).max(0.001)).clamp(0., 1.);
+            (first * between(0., low) + second * between(low, mid) + third * between(mid, high))
+                .copysign(holds)
+        } else if !under.firm {
+            // Loose soil has to move before it can hold a lateral force.
+            rider.shear_angle * holds / under.grip.max(bars.least)
         } else {
             0.
         };
-        let [up, down] = [rider.stands_up, rider.sits_down];
-        let walks = self.feels.walks;
-        let walks = walks + (wants - walks).clamp(-down * dt, up * dt);
-        let shift = self.stance.as_deref().map_or(0., |s| s.shift);
-        let moving = (speed / rider.crawls).clamp(0., 1.);
-        // At a walking turn a rider counterweights the bike, moving
-        // their torso out so the frame can roll in beneath them.
-        let upright = (2. - speed / rider.crawls).clamp(0., 1.);
-        let trunk = &ways.trunk;
-        let across = ((trunk.into - trunk.under * upright) * aims - trunk.stays * lean
-            + trunk.damps * (falling - swings))
-            .clamp(-trunk.most, trunk.most);
-        let towards =
-            (wanted - lean) * trunk.balances - trunk.settles * falling - trunk.uphill * slope;
-        let towards = towards.clamp(-0.5, 0.5);
-        let moving = (moving + 0.5 * steer.abs().min(1.)).min(1.).max(flies);
-        let body = across * moving + (1. - moving) * towards;
-        let [rise, fore] = self.unweight(speed, ground, dt);
-        let posture = [trunk.hips * shift + trunk.high * body, rise, fore];
-        self.feels = Feels {
-            eased,
-            dares,
-            rough,
-            walks,
-            aims,
-            wanted,
-            ..self.feels
-        };
-        Hands {
-            controls: input,
-            angle,
-            eases: gas,
-            bears,
-            // With the rear wheel up nobody pulls harder.
-            brakes,
-            posture,
-        }
+        // One that brakes slips along as well, and needs more of an angle for the same force.
+        let share = (holds / under.grip.max(bars.least)).clamp(-0.95, 0.95);
+        let along = self.stance.as_deref().map_or(0., |s| s.slips[0]) / quickly;
+        let more = along * share / (1. - share * share).sqrt();
+        let needs = free + more.clamp(-bars.brakes, bars.brakes);
+        // Both the bend and the required tyre slip are angles on
+        // the road. Turn the raked fork until its axle is perpendicular
+        // to that rolling direction.
+        let course = (bend * base + slides(rear).tan()).atan() + needs;
+        // A tyre that stands across the way it goes by more than it can hold only ploughs, and
+        // one that brakes pushes the wheels out from under them.
+        let way = goes(front).atan2(speed.max(bars.balances[0]));
+        let pressed = -front.tractive_force / (under.grip * front.normal_load).max(1.);
+        let [free, braked] = bars.bites;
+        let bites = free + (braked - free) * pressed.clamp(0., 1.);
+        let course = course.clamp(way - bites, way + bites);
+        let (left, forward) = course.sin_cos();
+        let (sine, cosine) = lean.sin_cos();
+        let [_, up, back] = front.mount.kingpin;
+        let turned = (left * cosine).atan2(forward * up - left * sine * back);
+        // Hardly rolling the bars cannot balance it. They point into the bend then, and the
+        // boots hold it up.
+        // Once it rolls they let it lean to that side first. Bars that point there under an
+        // upright machine throw it over to the other one.
+        let leans = (steer.signum() * (lean - under.level) / rider.tips).clamp(0., 1.);
+        let leans = 1. - (1. - leans) * (speed / walks.max(0.1)).min(1.);
+        let points = steer * leans * steering.lock / (1. + speed / rider.crawls);
+        (points + (turned - points) * balances).clamp(-steering.lock, steering.lock)
     }
-    // A dab catches an unintended fall. The opposite bar pressure
-    // used to enter a turn temporarily puts the lean outside the
-    // current bend. Catching it there fights the rider's own hands.
-    fn catch(&self, lean: f64) -> f64 {
-        let tips = self.tips();
-        if tips * (self.feels.wanted - lean) > 0. {
-            0.
+
+    /// Where the weight of the rider goes from the middle of the saddle, in frame axes: over
+    /// the bars as it pulls or climbs, back as it brakes, and into the bend.
+    fn places_weight(&self, rider: &Rider, [rise, fore]: [f64; 2], falling: f64) -> Vec3 {
+        let Some(s) = self.stance.as_deref() else {
+            return [0.; 3];
+        };
+        let trunk = &rider.ways.trunk;
+        let g = self.gravity;
+        let (front, rear) = (&self.wheels[0], &self.wheels[1]);
+        let [lean, _] = self.lean();
+        let speed = dot(self.velocity, self.forward()).max(0.);
+        let steer = self.feels.aims;
+        let across = {
+            // At a walking turn a rider counterweights the bike, moving
+            // their torso out so the frame can roll in beneath them.
+            let upright = (2. - speed / rider.crawls).clamp(0., 1.);
+            let moving = ((trunk.into - trunk.under * upright) * steer - trunk.stays * lean
+                + trunk.damps * (falling - s.swings))
+                .clamp(-trunk.most, trunk.most);
+            let standing = ((self.feels.wanted - lean) * trunk.balances
+                - trunk.settles * falling
+                - trunk.uphill * s.slope)
+                .clamp(-0.5, 0.5);
+            let flies = f64::from(u8::from(!(front.grounded && rear.grounded)));
+            let rolls = (speed / rider.crawls).clamp(0., 1.) + 0.5 * steer.abs();
+            let rolls = rolls.min(1.).max(flies);
+            standing + (moving - standing) * rolls
+        };
+        // What presses them back or forward shifts the load of the wheels as well, on a climb
+        // too. They bring back so much of it that both keep a part of theirs.
+        let mass = self.mass();
+        let own = self.carries(rider);
+        let high = self.build.height() + self.local_com()[1];
+        let base = front.mount.at[2] - rear.mount.at[2];
+        // They know the pull of an engine that they open up, and are over the bars before it
+        // comes, as far as the ground holds.
+        let gears = &self.build.gears;
+        let gear = self.power.drive.gear.max(1);
+        let expects =
+            self.feels.gas * trunk.expects * gears.ratio(gear, false) / gears.ratio(1, false);
+        let pulls = expects.min(self.holds_behind() * rear.normal_load / mass);
+        let shoves = if self.braking > 0. {
+            s.body.shoves()
         } else {
-            tips
-        }
+            s.body.shoves().max(pulls)
+        };
+        let shifts = mass * shoves * high / base;
+        let keeps = 1. - trunk.keeps;
+        let light = |w: &Wheel| keeps * w.mount.load() * g / STANDARD_GRAVITY;
+        let ahead = (shifts - light(front)).max(0.) - (-shifts - light(rear)).max(0.);
+        let ahead = ahead * base / (own * g).max(1.);
+        // The nose comes up: as far over the bars as they get.
+        let lifts = !front.grounded && rear.grounded;
+        // And back over a rear wheel that spins, which gives it more to hold on to.
+        let spins = 1. - self.spare(1, speed.max(rider.crawls), rider.ways.bars.slides);
+        let back = if self.feels.gas > 0. && ahead == 0. {
+            trunk.behind * spins
+        } else {
+            0.
+        };
+        let ahead = if lifts { trunk.over } else { ahead - back } + fore;
+        let ahead = ahead.clamp(-trunk.behind, trunk.over);
+        // The tank is in the way of the hips.
+        let rise = rise.max(trunk.clears * (ahead - trunk.folds));
+        // To heave it out of a hole they get off the saddle and over the bars.
+        let (rise, ahead) = self.gets_up(rider).unwrap_or((rise, ahead));
+        [trunk.hips * s.shift + trunk.high * across, rise, ahead]
     }
 
     /// What of its mass is that of the rider, kg.

@@ -170,6 +170,9 @@ pub struct Feel {
     /// N m on the wheels up to which they let the clutch bite. What the engine has beyond
     /// that slips.
     pub bears: f64,
+    /// How fast the vehicle itself goes, in rad/s of its wheels. Somebody who feels their wheel
+    /// spin stays in the gear.
+    pub goes: f64,
 }
 /// Only a throttle: the driver gets what they ask for, and lets the clutch bite as it will.
 impl From<f64> for Feel {
@@ -178,6 +181,7 @@ impl From<f64> for Feel {
             gas,
             asks: gas,
             bears: f64::INFINITY,
+            goes: f64::INFINITY,
         }
     }
 }
@@ -318,7 +322,7 @@ impl Drive {
         } else {
             lever
         };
-        self.shift(gears, lever, feel.asks, low, wheels, dt);
+        self.shift(gears, lever, feel, low, wheels, dt);
         // The road can spin the wheels up while the clutch is open. If the
         // selected gear would now drive the engine past redline, abandon
         // the shift and let the unloaded crank respond to the pedal. A
@@ -330,7 +334,7 @@ impl Drive {
                 self.missed_shifts = self.missed_shifts.wrapping_add(1);
                 self.miss_speed = self.crank - shaft;
                 self.retry = gears.takes;
-                self.shift(gears, Lever::Neutral, feel.asks, low, wheels, 0.);
+                self.shift(gears, Lever::Neutral, feel, low, wheels, 0.);
             }
         }
         let cut = self.cut(gears);
@@ -400,7 +404,8 @@ impl Drive {
             at: wheels,
         }
     }
-    fn shift(&mut self, gears: &Gears, lever: Lever, gas: f64, low: bool, wheels: f64, dt: f64) {
+    fn shift(&mut self, gears: &Gears, lever: Lever, feel: Feel, low: bool, wheels: f64, dt: f64) {
+        let gas = feel.asks;
         self.since += dt.max(0.);
         let was = self.gear;
         // The low range is there to crawl: it keeps its gear, and so the engine brakes
@@ -425,7 +430,9 @@ impl Drive {
                 (1..was).find(|&g| turns(g) < up).unwrap_or(was)
             }
             Lever::Drive if self.since < 0.5_f64.max(2. * gears.takes) => was,
-            Lever::Drive if turns(was) > up => (was + 1).min(last),
+            Lever::Drive if turns(was).min(feel.goes * gears.ratio(was, low)) > up => {
+                (was + 1).min(last)
+            }
             Lever::Drive if turns(was) < gears.drops * up => {
                 if gas > gears.coupling.opens {
                     (1..was).find(|&g| turns(g) < up).unwrap_or(was)
@@ -672,6 +679,7 @@ mod tests {
                 gas: 0.1,
                 asks: 0.55,
                 bears: f64::INFINITY,
+                goes: f64::INFINITY,
             };
             for _ in 0..hz {
                 drive.step(

@@ -1,0 +1,254 @@
+//! What the player asks for and what somebody who can ride does with it, from many starts.
+use super::*;
+
+const RATES: [i32; 3] = [30, 60, 144];
+
+/// Numbers from 0 to 1 that look random and are the same in every run.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 40) as f64 / (1_u64 << 24) as f64
+    }
+    fn within(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.next()
+    }
+    fn side(&mut self) -> f64 {
+        if self.next() < 0.5 { -1. } else { 1. }
+    }
+}
+
+/// A slope of one material.
+struct Bank {
+    material: u32,
+    moisture: f64,
+    grade: [f64; 2],
+}
+impl Bank {
+    fn any(dice: &mut Dice, most: f64) -> Self {
+        let material = [0, 1, 2, 4][(dice.next() * 4.) as usize];
+        Self {
+            material,
+            moisture: if material == 4 { 0.85 } else { 0. },
+            grade: [dice.within(-most, most), dice.within(-most, most)],
+        }
+    }
+}
+impl Ground for Bank {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        let [a, b] = self.grade;
+        Surface {
+            height: a * x + b * z,
+            normal: unit_or([-a, 1., -b], Y),
+            material: self.material,
+            moisture: self.moisture,
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Bank {}
+
+fn rolling(road: &impl Road, speed: f64) -> Vehicle {
+    let mut bike = stands(&fleet::motorcycle(), road);
+    bike.velocity = scale(bike.forward(), speed);
+    for w in &mut bike.wheels {
+        w.omega = speed / (w.mount.tyre.radius - w.deflection);
+    }
+    bike.sync_wheels();
+    bike
+}
+
+/// Whatever the machine does, the engine gets as much throttle as the player asks for, a turn
+/// of the wrist later. Only a change of gears closes it for a moment.
+#[test]
+fn the_throttle_is_the_players_alone() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut dice = Dice(1);
+        for k in 0..36 {
+            let mut road = Bank::any(&mut dice, 0.15);
+            let mut bike = rolling(&road, dice.within(0., 12.));
+            let (mut asks, mut steer) = (1., 0.);
+            let (mut since, mut gear) = (0., 0);
+            let mut spins = 0_f64;
+            for i in 0..5 * hz {
+                if i % hz == 0 {
+                    asks = if i % (2 * hz) == 0 { 1. } else { dice.next() };
+                    steer = if dice.next() < 0.5 {
+                        0.
+                    } else {
+                        dice.within(-1., 1.)
+                    };
+                    since = 0.;
+                }
+                bike.step(dt, go(asks, steer), &mut road);
+                // Whoever lies there lets go of the grip. Falls have their own tests.
+                if bike.fallen || bike.chassis_grounded {
+                    break;
+                }
+                let now = bike.telemetry();
+                if now.gear != gear {
+                    (gear, since) = (now.gear, 0.);
+                }
+                since += dt;
+                spins = spins.max(bike.wheels[1].patch_speed.slip);
+                assert!(
+                    since < 0.5 || (now.gas - asks).abs() < 0.02,
+                    "{hz} Hz, ride {k}, {:.2} s: {} instead of {asks}, lean {:?}, slip {}",
+                    f64::from(i) * dt,
+                    now.gas,
+                    bike.lean(),
+                    bike.wheels[1].patch_speed.slip
+                );
+            }
+        }
+    }
+}
+
+/// In a bend at up to 15 km/h the inside boot is out over the ground, also where the rear
+/// wheel spins and slides and on any slope, and nothing goes down.
+#[test]
+fn the_inside_foot_is_out_in_slow_bends_and_catches_slides() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut dice = Dice(2);
+        for k in 0..36 {
+            let mut road = Bank::any(&mut dice, 0.18);
+            let hold = dice.within(1.2, 4.);
+            let mut bike = rolling(&road, hold);
+            let side = dice.side();
+            let steer = side * dice.within(0.6, 1.);
+            let foot = usize::from(side < 0.);
+            let (mut bends, mut out) = (0, 0);
+            for i in 0..5 * hz {
+                let t = f64::from(i) * dt;
+                // Every other one is ridden with all of the gas or none, as keys do.
+                let gas = if k % 2 == 0 {
+                    (0.1 + 0.4 * (hold - ahead(&bike))).clamp(0., 1.)
+                } else {
+                    f64::from(u8::from(t % 1.1 < 0.4))
+                };
+                bike.step(dt, go(gas, steer), &mut road);
+                let [lean, _] = bike.lean();
+                assert!(
+                    !bike.fallen && !bike.chassis_grounded,
+                    "{hz} Hz, ride {k}, {t:.2} s: lies at {lean} rad, {} m/s",
+                    ahead(&bike)
+                );
+                if t > 0.8 && side * lean > 0. && (0.5..4.1).contains(&ahead(&bike)) {
+                    bends += 1;
+                    out += i32::from(bike.feet()[foot] > 0.9);
+                }
+            }
+            assert!(
+                f64::from(out) >= 0.9 * f64::from(bends),
+                "{hz} Hz, ride {k}: foot out in {out} of {bends} steps"
+            );
+        }
+    }
+}
+
+/// Whoever stops picks a side, leans onto that foot a little and stays like that.
+#[test]
+fn at_a_stand_one_boot_stays_where_it_is() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut dice = Dice(3);
+        for k in 0..36 {
+            let mut road = Bank::any(&mut dice, 0.14);
+            let mut bike = rolling(&road, if k % 2 == 0 { 0. } else { dice.within(1., 5.) });
+            bike.stance.as_mut().unwrap().person.height = dice.within(1.65, 1.9);
+            if k % 3 == 0 {
+                // They have just sat down on it and folded the stand.
+                bike.side_stand(true);
+                drive(&mut bike, &mut road, dt, 2., brake());
+                bike.side_stand(false);
+            }
+            drive(&mut bike, &mut road, dt, 4., brake());
+            let place = |bike: &Vehicle, foot: usize| {
+                let sole = bike.feels.soles[foot].expect("a boot on the ground");
+                add(bike.position, rotate(bike.orientation, sole))
+            };
+            let foot = usize::from(bike.feet()[1] > bike.feet()[0]);
+            let (from, lean) = (place(&bike, foot), bike.lean()[0]);
+            for i in 0..10 * hz {
+                bike.step(dt, brake(), &mut road);
+                let feet = bike.feet();
+                assert!(
+                    feet[foot] > 0.99 && feet[1 - foot] < 0.01,
+                    "{hz} Hz, stand {k}, step {i}: feet at {feet:?}"
+                );
+                let moves = norm(sub(place(&bike, foot), from));
+                let leans = (bike.lean()[0] - lean).abs().to_degrees();
+                assert!(
+                    moves < 0.01 && leans < 0.5,
+                    "{hz} Hz, stand {k}, step {i}: boot moved {moves} m, lean {leans}°"
+                );
+            }
+            let onto = [1., -1.][foot] * bike.lean()[0].to_degrees();
+            assert!(
+                (1.5..12.).contains(&onto),
+                "{hz} Hz, stand {k}: leans {onto}° onto it"
+            );
+        }
+    }
+}
+
+/// Backwards they walk it: one boot stands ahead of the hip and pushes, then the other one.
+#[test]
+fn backing_up_takes_a_long_push_from_a_boot_that_stands() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        let mut dice = Dice(4);
+        for k in 0..36 {
+            let mut road = Bank::any(&mut dice, 0.04);
+            let mut bike = rolling(&road, 0.);
+            drive(&mut bike, &mut road, dt, 1., brake());
+            let mut down: [Option<(Vec3, Vec3)>; 2] = [None; 2];
+            let (mut steps, mut stroke) = (0, 0.);
+            let from = bike.position;
+            for i in 0..8 * hz {
+                bike.step(dt, go(-1., 0.), &mut road);
+                for (foot, down) in down.iter_mut().enumerate() {
+                    let sole = bike.feels.soles[foot].filter(|_| bike.feet()[foot] > 0.95);
+                    let at = sole.map(|s| add(bike.position, rotate(bike.orientation, s)));
+                    let stands = at.filter(|p| p[1] - road.height(p[0], p[2]) < 0.005);
+                    match (&down, stands) {
+                        (None, Some(at)) => *down = Some((at, bike.position)),
+                        (Some((_, was)), None) => {
+                            if i > hz {
+                                steps += 1;
+                                stroke += norm(sub(bike.position, *was));
+                            }
+                            *down = None;
+                        }
+                        (Some((first, _)), Some(at)) => {
+                            let slides = norm(sub(at, *first));
+                            assert!(
+                                slides < 0.03,
+                                "{hz} Hz, walk {k}, step {i}: a boot slid {slides} m"
+                            );
+                        }
+                        (None, None) => {}
+                    }
+                }
+                assert!(!bike.fallen && !bike.chassis_grounded, "{hz} Hz, walk {k}");
+            }
+            assert_eq!(bike.power.drive.gear, 0, "{hz} Hz, walk {k}");
+            let pace = norm(sub(bike.position, from)) / 8.;
+            let rate = f64::from(steps) / 7.;
+            assert!(
+                (0.35..0.95).contains(&pace) && (0.6..1.6).contains(&rate),
+                "{hz} Hz, walk {k}: {pace} m/s at {rate} steps/s"
+            );
+            assert!(
+                stroke / f64::from(steps) > 0.25,
+                "{hz} Hz, walk {k}: {} m with each step",
+                stroke / f64::from(steps)
+            );
+        }
+    }
+}

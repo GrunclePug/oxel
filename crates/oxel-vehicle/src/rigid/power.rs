@@ -64,6 +64,9 @@ pub(super) struct Around {
     /// which they let the clutch bite.
     pub eases: f64,
     pub bears: f64,
+    /// How fast the driven wheels would turn if they rolled, rad/s, where somebody shifts by
+    /// that.
+    pub goes: Option<f64>,
 }
 impl PartialEq for Power {
     fn eq(&self, o: &Self) -> bool {
@@ -116,13 +119,6 @@ impl Power {
     /// N m of the engine on all driven wheels together.
     pub fn pulls(&self) -> f64 {
         self.pull.torque
-    }
-    /// How many times as fast the crank turns as the wheels or, while they are slow, the
-    /// clutch need.
-    pub(super) fn flares(&self) -> f64 {
-        let ratio = self.gears.ratio(self.drive.gear, self.low).abs();
-        let bites = self.gears.coupling.locks.1.max(self.make.idle);
-        self.drive.crank / (self.turned * ratio).abs().max(bites)
     }
     /// It drew water and stands.
     pub fn drowned(&self) -> bool {
@@ -197,6 +193,7 @@ impl Power {
                 gas: asks * around.eases,
                 asks: asks * around.unhurried,
                 bears: around.bears,
+                goes: around.goes.unwrap_or(f64::INFINITY),
             },
             !self.drowned() && !input.engine_off,
             self.low,

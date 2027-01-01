@@ -25,6 +25,7 @@ pub use park::Parking;
 mod power;
 pub use power::Power;
 mod rider;
+pub(crate) use rider::Tenth;
 pub use rider::{Feels, Foot, Stance};
 mod road;
 mod rubber;
