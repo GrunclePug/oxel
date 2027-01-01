@@ -330,9 +330,6 @@ fn nobody_goes_over_the_front_or_off_in_a_small_jump() {
             assert_eq!(gears.len(), 1, "{what}: gears {gears:?}");
             assert!(lowest > -0.9, "{what}: nose at {lowest} rad");
         }
-        // One lands on the rear wheel alone with the throttle half open all the way. On asphalt
-        // that pulls with 4 g, which no hand holds.
-        assert!(falls.len() <= 1, "{}", falls.join("\n"));
+        assert!(falls.is_empty(), "{}", falls.join("\n"));
     }
-    assert!(falls.is_empty(), "{}", falls.join("\n"));
 }
