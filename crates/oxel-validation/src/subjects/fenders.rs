@@ -5,7 +5,7 @@ use super::rates::{DIRT, SNOW};
 use crate::{Bench, Rig};
 use oxel_ground::{CELL, Column, Controls, Domain, Geology, Particle};
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const SOURCE: &str = "Snow must not come through the rear fender into the bed, pebbles through the tailgate, or \
      clods fly 10 m high.";
@@ -78,9 +78,10 @@ struct Seen {
     bed: usize,
     roof: usize,
     all: usize,
-    /// Highest piece above the roof and above the ground there, m.
-    over: f64,
+    /// Highest piece above the ground, m.
     high: f64,
+    /// How far over the roof each piece got, the highest first, m.
+    peaks: Vec<f64>,
     /// Share of the covering power of the clouds that is higher than a tree, at worst.
     trees: f64,
     /// The same share of all of it that is left five seconds after the throttle closed.
@@ -91,13 +92,11 @@ struct Seen {
 fn run(ground: Column, wall: bool) -> Seen {
     const DT: f64 = 1. / 60.;
     let mut world = Domain::new_with_pickup(Yard { ground, wall });
-    let mut seen = Seen {
-        over: f64::NEG_INFINITY,
-        ..Seen::default()
-    };
+    let mut seen = Seen::default();
     let covers = |p: &Particle| f64::from(p.radius).powi(3) / f64::from(p.drop_diameter);
     let mut most = 0_f64;
     let mut fell = HashSet::new();
+    let mut peaks = HashMap::new();
     for t in 0..(15. / DT) as usize {
         let drives = (t as f64 * DT) < 10.;
         world.step(
@@ -143,7 +142,8 @@ fn run(ground: Column, wall: bool) -> Seen {
             seen.bed += usize::from(inside && !came);
             seen.roof += usize::from(at[1] > ROOF);
             seen.high = seen.high.max(height);
-            seen.over = seen.over.max(at[1] - ROOF);
+            let peak = peaks.entry(p.id).or_insert(f64::NEG_INFINITY);
+            *peak = peak.max(at[1] - ROOF);
         }
         if sum > 0. {
             most = most.max(sum);
@@ -153,6 +153,8 @@ fn run(ground: Column, wall: bool) -> Seen {
             seen.hangs = above / most;
         }
     }
+    seen.peaks = peaks.into_values().collect();
+    seen.peaks.sort_unstable_by(|a, b| b.total_cmp(a));
     seen
 }
 
@@ -162,9 +164,15 @@ fn throttle(bench: &mut Bench, wall: bool) {
         .map(|(name, g)| (name, run(g, wall)))
         .collect();
     for (name, s) in all {
+        let over = |rank: usize| s.peaks.get(rank).copied().unwrap_or(-ROOF);
         println!(
-            "{name}: {} pieces, {} came into the bed, {} over the roof, {:.1} m high, {:.1} m over the roof, {:.0} m/s",
-            s.all, s.bed, s.roof, s.high, s.over, s.fastest
+            "{name}: {} pieces, {} came into the bed, {} over the roof, {:.1} m high, {:.1?} m over the roof, {:.0} m/s",
+            s.all,
+            s.bed,
+            s.roof,
+            s.high,
+            [0, 1, 2].map(over),
+            s.fastest
         );
         bench
             .within(
@@ -174,14 +182,23 @@ fn throttle(bench: &mut Bench, wall: bool) {
                 0.0..=0.,
             )
             .must();
-        // A pebble that leaves under the bumper 29 degrees up, as fast as wheels spin
-        // against a wall, does fly over a metre above the roof. Clods and heaps do not.
+        // A single pebble that leaves under the bumper 29 degrees up, as fast as wheels spin
+        // against a wall, flies over a metre above the roof in one drive of twenty. Clods
+        // and heaps do not: when they did, the third piece got 1.5 to 6.5 m over it.
+        bench
+            .within(
+                &format!("{name}: the third highest piece above the roof"),
+                "m",
+                over(2),
+                -3.0..=1.,
+            )
+            .must();
         bench
             .within(
                 &format!("{name}: the highest piece above the roof"),
                 "m",
-                s.over,
-                -3.0..=1.5,
+                over(0),
+                -3.0..=6.,
             )
             .must();
         bench
