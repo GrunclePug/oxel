@@ -232,13 +232,15 @@ impl Vehicle {
                 (angle - ride.fork.course) * steering.rate / steering.lock
             }
         };
-        // While leaving a stop the fork has a finite way to go
-        // before it can carry the lean. In the time to take the
-        // bars off the stop it can gain most of a walking speed.
-        // Roll ahead to the curvature supported by the present bank.
-        let turn_time = steering.lock / steering.rate + r.ways.bars.feels;
+        // A pull already felt can last until the bars come off
+        // the stop. Before the clutch bites, allow for the drive
+        // that could arrive while the hands turn as far as asked.
+        // A small turn needs only part of the travel to the stop.
+        let feel = r.ways.bars.feels;
+        let full = steering.lock / steering.rate + feel;
+        let part = self.feels.aims.abs() * steering.lock / steering.rate + feel;
         let pull = (ride.drive / ride.mass).max(0.);
-        let rolls_at = ride.speed + pull * turn_time;
+        let rolls_at = ride.speed + (pull * full).max(ride.gain * part);
         let bank = (ride.bank - ride.road.level).abs().max(r.tips);
         let curve = (ride.g * (ride.a + ride.b) * bank.tan()).atan2(rolls_at.powi(2));
         let direct = point(self.feels.aims * steering.lock.min(curve.max(0.)));

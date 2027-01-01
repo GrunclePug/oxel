@@ -125,12 +125,22 @@ be able to follow that change of course.
 
 The grip can disappear before a planned lean changes. With a leg in
 reach, move the plan with critical damping over one fall time. Ask
-the boot for the share of the lean the tyres cannot hold.
-The hands aim for the turn that the supported part allows. Measure the
-fork's course along the grade and across it. Projecting the axle onto
-the horizontal adds a false turn of −atan(sin α tan φ) with straight
-bars on a grade α at bank φ. With pitch α uphill, the bearing changes
-at r + p tan α. Turn the lateral axis through (r + p tan α)T
+the boot for the share of the lean the tyres cannot hold. Of the
+support available now, some will be gone in a fall time. While the
+fork is light and the inside boot can still bear, keep that fraction
+of the bank already reached, up to what the turn calls for. This
+saves a last hard push that would unload the driven tyre.
+
+When setting off, limit the fork angle by v² |tan δ| ≤ (a + b)g |tan φ|.
+Use at least the lean that takes a boot off its peg. Allow for the
+speed the bike can reach while the hands unwind the bars.
+Count the pull already felt over the full swing. Before the clutch
+bites, count the expected pull only over the swing just asked for.
+Take the larger speed gain. Measure the fork's course along the grade
+and across it. Projecting the axle onto the horizontal adds a false
+turn of −atan(sin α tan φ) with straight bars on a grade α at bank φ.
+With pitch α uphill, the bearing changes at r + p tan α. Turn
+the lateral axis through (r + p tan α)T
 and project the ground normal onto it. Leave grip for the steeper
 cross-slope if the bike will turn downhill. Correcting a yaw error Δr
 at the front in time T takes another JΔr/(aT) of side force, so allow
