@@ -11,6 +11,9 @@ pub(in crate::rigid) struct Ahead {
     rough: Option<[f64; 2]>,
     /// The same to where both wheels were last in the air.
     lands: Option<f64>,
+    /// The heading of the way that they looked over, rad. Whoever gets on looks again.
+    #[serde(skip)]
+    way: Option<f64>,
 }
 
 /// What they do about a rough place.
@@ -77,6 +80,17 @@ impl Vehicle {
             let forward = unit_or(cross(axle, Y), Z);
             let [nearest, farthest] = how.between;
             let far = (how.sees * speed).clamp(nearest, farthest);
+            // In a turn the wheel goes somewhere else. Once that is a tyre beside the way they
+            // looked over, they look again from the wheel on. What it is on stays.
+            let heading = forward[0].atan2(forward[2]);
+            let turned = (heading - *look.way.get_or_insert(heading)).sin();
+            if (turned * look.seen).abs() > front.mount.tyre.width {
+                look.rough = look
+                    .rough
+                    .filter(|[first, _]| *first <= 0.)
+                    .map(|[first, last]| [first, last.min(0.)]);
+                (look.seen, look.way) = (0., Some(heading));
+            }
             // Once they see the next stretch they look all over it.
             while look.seen + how.steps <= far {
                 look.seen += how.steps;
@@ -183,6 +197,45 @@ impl Vehicle {
             raised |= hit.arm[1] + radius > how.rock;
         });
         raised
+    }
+}
+
+/// They had looked over the old way up to its end, and after a turn saw only what was beyond.
+#[test]
+fn a_rock_on_a_new_way_is_seen_in_time() {
+    use oxel_systems::ground::{Ground, Surface};
+    struct Rock([f64; 2]);
+    impl Ground for Rock {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            let far = (x - self.0[0]).hypot(z - self.0[1]);
+            Surface {
+                height: 0.15 * f64::from(u8::from(far < 0.3)),
+                ..Default::default()
+            }
+        }
+    }
+    impl Road for Rock {}
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut road = Rock([1e3, 1e3]);
+        let mut v = Vehicle::new(crate::fleet::motorcycle()).put(0., 0., 0., &road);
+        v.roll_at(10.);
+        let rolls = crate::Controls::default();
+        for _ in 0..hz / 3 {
+            v.step(dt, rolls, &mut road);
+        }
+        let ahead = |v: &Vehicle| v.stance.as_ref().expect("a rider").ahead;
+        assert!(ahead(&v).seen > 5. && ahead(&v).rough.is_none());
+        // They turn by 17° onto a way with a rock 3 m ahead of the wheel.
+        let (s, c) = 0.15_f64.sin_cos();
+        v.orientation = [0., s, 0., c];
+        v.roll_at(10.);
+        let [x, _, z] = v.wheels[0].position;
+        let way = v.forward();
+        road.0 = [x + 3. * way[0], z + 3. * way[2]];
+        v.step(dt, rolls, &mut road);
+        let seen = ahead(&v).rough.expect("the rock");
+        assert!((2. ..3.2).contains(&seen[0]), "{hz} Hz: {seen:?}");
     }
 }
 

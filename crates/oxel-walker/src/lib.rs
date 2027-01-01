@@ -12,6 +12,7 @@ mod limbs;
 pub mod motorcycle;
 mod person;
 mod pose;
+pub mod room;
 pub mod seat;
 pub mod skeleton;
 mod solid;

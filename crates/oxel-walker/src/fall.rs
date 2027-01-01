@@ -814,6 +814,41 @@ mod impulse_tests {
         fn apply(&mut self, _: Contact) {}
     }
 
+    /// Arms at the sides of somebody pushed a thing over their chest up as soon as a hand could
+    /// have got there.
+    #[test]
+    fn only_a_hand_that_is_on_it_pushes_a_thing_up() {
+        let mut p = Person::new(Location::ZERO, 0.);
+        let lies = Rot::from_rotation_x(-1.5).to_array();
+        p.release(Location::new(0., 0.2, 0.), 0., [0.; 3], lies, [0.; 3]);
+        let fall = p.fall.take().expect("they fall");
+        let tree = fall.body.tree(&p);
+        let hip = V::from(p.hip);
+        let hands = [HandL, HandR].map(|j| tree.link[j as usize].joint);
+        let chest = tree.link[Chest as usize].joint;
+        let mut push = |low: f64| {
+            let middle = hip + V::new(chest.x, low + 0.1, chest.z);
+            p.decks = vec![crate::Deck {
+                at: p.origin.translated(middle.to_array()),
+                boxes: vec![[[-0.8, -0.1, -0.8], [0.8, 0.1, 0.8]]],
+                ..Default::default()
+            }];
+            let seen = free::look(&p, &fall.body, &tree, 0., None, (V::ZERO, false, 0.));
+            let pin = free::Pin {
+                since: 1.,
+                ..seen.expect("it is over them")
+            };
+            let all = free::presses(&p, &fall.body, &tree, &pin, 1., 0.);
+            let arms = all.iter().filter(|press| press.limb < 2);
+            arms.map(|press| (press.at.distance(hands[press.limb]), press.force.length()))
+                .collect::<Vec<_>>()
+        };
+        let far = push(chest.y + 0.28);
+        assert!(!far.is_empty(), "no arm is long enough");
+        for (gap, force) in far {
+            assert!(gap > 0.2 && force == 0., "{force} N from {gap} m away");
+        }
+    }
     #[test]
     fn a_prediction_waits_for_the_host_to_finish_the_fall() {
         let mut p = Person::new(Location::ZERO, 0.);

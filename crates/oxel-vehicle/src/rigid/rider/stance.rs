@@ -998,6 +998,15 @@ impl Vehicle {
                 self.stride_at(r, foot, ground)
             } else {
                 self.foothold(r, side, ground).map(|at| {
+                    // On its way down the boot follows a place that shifts with every jolt only
+                    // as fast as a leg moves. It goes along with the machine.
+                    let was = self.feels.soles[foot].filter(|_| out < 1.);
+                    let at = was.map_or(at, |was| {
+                        let was = add(self.position, rotate(self.orientation, was));
+                        let way = sub(at, was);
+                        let most = r.reach / how.reaches[1] * dt;
+                        add(was, scale(way, most / norm(way).max(most)))
+                    });
                     let s = self.stance.as_deref_mut().expect("somebody rides");
                     let far = still.then_some(0.5 * r.boot + how.gives);
                     let share = dt / how.reaches[1];

@@ -58,8 +58,15 @@ params! {
         pub asks: f64 = 7., "is told of the way out after" [1.0..=60., "s", 1.];
         /// Until arms and legs push with all that they have.
         pub strains: f64 = 0.3, "strains within" [0.05..=2., "s", 0.05];
+        /// A palm or a sole gives it nothing from further away than this, and all from half as
+        /// far.
+        pub touches: f64 = 0.06, "pushes from within" [0.01..=0.3, unit::CENTIMETRE, 0.01];
     }
 }
+
+/// From the wrist to the palm of a bent hand, and from the ankle to the sole, m.
+const PALM: f64 = 0.09;
+const SOLE: f64 = 0.09;
 
 /// What one limb gives to what lies on them.
 #[derive(Clone, Copy)]
@@ -141,13 +148,20 @@ fn narrow(size: V) -> bool {
 }
 
 /// Where of the box a limb presses, for a socket there, and how far that is. Both from the
-/// hips. It is a place on the skin of the box that they can see from below or from the side.
+/// hips. It is a place on the skin of the box that they can see from below or from the side, and
+/// a bit away from its edges.
 fn hold(p: &Person, k: usize, [low, high]: [V; 2], socket: V, ahead: f64) -> (V, f64) {
     let d = &p.decks[k];
     let base = V::from(p.hip);
     let from = V::from(d.local((base + socket).to_array(), p.origin, ahead));
     let inner = 0.06 * (high - low);
-    let near = from.clamp(low + inner, high - inner);
+    let mut near = from.clamp(low + inner, high - inner);
+    let skin = from.clamp(low, high);
+    let faces = (from - skin).abs();
+    if faces != V::ZERO {
+        let axis = faces.max_position();
+        near[axis] = skin[axis];
+    }
     let at = V::from(d.world(near.to_array(), p.origin, ahead)) - base;
     (at, at.distance(socket))
 }
@@ -311,9 +325,13 @@ pub(super) fn presses(
         // Along the limb, so that no joint has to hold it. Never down onto themselves, and
         // not the way that they go.
         let mut way = (at - from) / far;
+        // Only what is on it pushes it. The rest is on its way there.
+        let beyond = if leg { SOLE } else { PALM } * scale;
+        let off = (tree.link[end].joint + way * beyond).distance(at);
+        let on = (2. * (1. - off / how.touches)).clamp(0., 1.);
         way.y = way.y.max(0.);
         way -= pin.out * way.dot(pin.out).max(0.);
-        let force = way * ease * if leg { how.leg } else { how.arm };
+        let force = way * ease * on * if leg { how.leg } else { how.arm };
         all.push(Press {
             limb,
             deck,
@@ -386,7 +404,7 @@ pub(super) fn pose(
             let to = press.at - shoulder;
             // Palm on it, fingers up the arm. The wrist stays short of it by a hand.
             let away = to.normalize_or(front);
-            field.arm(q, i, to - away * (0.09 * scale), s * across - up, up, away);
+            field.arm(q, i, to - away * (PALM * scale), s * across - up, up, away);
         } else {
             let place = shoulder + s * across * (0.2 * scale) - up * (0.25 * scale);
             let (floor, n) = field.floor(place);
