@@ -339,6 +339,9 @@ impl Contacts {
             }
         }
         if let Some(woods) = &report.woods {
+            for &(at, load) in &woods.chains {
+                self.events.push(path(at, false), Blow::chain(load, dt));
+            }
             for tree in woods.pieces.iter() {
                 // Only the new upper piece speaks. The stump has the same break.
                 if let Some(split) = tree.breaks[0]

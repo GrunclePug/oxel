@@ -121,6 +121,10 @@ world snapshot, propagation paths and mixer as a live game.
   `a_working_stance_moves_the_foot_off_its_mark` closes the last 6 cm of
   a stance with the rear boot already in position. A boot off by 49 mm or
   turned by 0.56 rad still calls for a step and prevents a powered stroke.
+- [Saw sound](../crates/oxel-audio/src/live/impacts.rs)
+  `saw_bogs_down_under_load_and_pays_by_the_second` and
+  `a_running_saw_leaves_voices_for_the_break` check pitch, energy per
+  second and two free mixer voices under a cutting load at the three rates.
 
 # Ground mesh guards
 
