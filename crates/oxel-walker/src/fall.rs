@@ -840,7 +840,7 @@ mod impulse_tests {
             };
             let all = free::presses(&p, &fall.body, &tree, &pin, 1., 0.);
             let arms = all.iter().filter(|press| press.limb < 2);
-            arms.map(|press| (press.at.distance(hands[press.limb]), press.force.length()))
+            arms.map(|press| (press.goal.distance(hands[press.limb]), press.force.length()))
                 .collect::<Vec<_>>()
         };
         let far = push(chest.y + 0.28);

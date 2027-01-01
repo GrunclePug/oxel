@@ -58,7 +58,7 @@ params! {
         pub asks: f64 = 7., "is told of the way out after" [1.0..=60., "s", 1.];
         /// Until arms and legs push with all that they have.
         pub strains: f64 = 0.3, "strains within" [0.05..=2., "s", 0.05];
-        /// A palm or a sole gives it nothing from further away than this, and all from half as
+        /// An arm or a leg gives it nothing from further away than this, and all from half as
         /// far.
         pub touches: f64 = 0.06, "pushes from within" [0.01..=0.3, unit::CENTIMETRE, 0.01];
     }
@@ -67,6 +67,8 @@ params! {
 /// From the wrist to the palm of a bent hand, and from the ankle to the sole, m.
 const PALM: f64 = 0.09;
 const SOLE: f64 = 0.09;
+/// Half as thick as a forearm and a shin, m.
+const THICK: [f64; 2] = [0.045, 0.055];
 
 /// What one limb gives to what lies on them.
 #[derive(Clone, Copy)]
@@ -74,7 +76,9 @@ pub(super) struct Press {
     /// Hand or boot: 0 and 1 the hands, 2 and 3 the boots.
     pub limb: usize,
     pub deck: usize,
-    /// From the hips.
+    /// Where they want the palm or the sole, from the hips.
+    pub goal: V,
+    /// What touches it pushes here, from the hips.
     pub at: V,
     /// On the thing, N.
     pub force: V,
@@ -164,6 +168,31 @@ fn hold(p: &Person, k: usize, [low, high]: [V; 2], socket: V, ahead: f64) -> (V,
     }
     let at = V::from(d.world(near.to_array(), p.origin, ahead)) - base;
     (at, at.distance(socket))
+}
+
+/// Where the nearest part of a forearm and hand, or of a shin and boot, meets the box, and how far
+/// that part is from it. What lies close over a shoulder leaves no room for a hand, and an elbow
+/// or a knee pushes it.
+fn meets(
+    p: &Person,
+    k: usize,
+    [low, high]: [V; 2],
+    joints: [V; 3],
+    thick: f64,
+    ahead: f64,
+) -> (V, f64) {
+    let d = &p.decks[k];
+    let base = V::from(p.hip);
+    let parts = joints
+        .windows(2)
+        .flat_map(|ends| [0., 0.25, 0.5, 0.75, 1.].map(|share| ends[0].lerp(ends[1], share)));
+    let met = parts.map(|part| {
+        let from = V::from(d.local((base + part).to_array(), p.origin, ahead));
+        let skin = from.clamp(low, high);
+        let at = V::from(d.world(skin.to_array(), p.origin, ahead)) - base;
+        (at, (from.distance(skin) - thick).max(0.))
+    });
+    met.min_by(|a, b| a.1.total_cmp(&b.1)).expect("ten places")
 }
 
 /// Joints whose parts the thing can hold down. Arms get out by themselves.
@@ -294,6 +323,7 @@ pub(super) fn presses(
         }
     }
     let ease = strength * (pin.since / how.strains).clamp(0., 1.);
+    let front = body.rotation(Chest as usize) * V::Z;
     let mut all = vec![];
     for limb in 0..4 {
         let leg = limb >= 2;
@@ -315,26 +345,34 @@ pub(super) fn presses(
         let reach = if leg { 0.88 } else { 0.62 } * scale;
         let holds = on
             .iter()
-            .map(|&(k, sides)| (k, hold(p, k, sides, from, ahead)));
-        let Some((deck, (at, far))) = holds.min_by(|a, b| a.1.1.total_cmp(&b.1.1)) else {
+            .map(|&(k, sides)| (k, sides, hold(p, k, sides, from, ahead)));
+        let Some((deck, sides, (goal, far))) = holds.min_by(|a, b| a.2.1.total_cmp(&b.2.1)) else {
             continue;
         };
         if far > reach || far < 0.05 {
             continue;
         }
+        // Nobody pushes with an arm what lies on their back. On their elbows they pull instead.
+        if !leg && (goal - from).dot(front) < -0.2 * far {
+            continue;
+        }
+        // Only what is on it pushes it. The rest is on its way there.
+        let [bend, tip] = [end - 2, end].map(|j| tree.link[j].joint);
+        let beyond = if leg { SOLE } else { PALM } * scale;
+        let pad = tip + (goal - tip).clamp_length_max(beyond);
+        let thick = THICK[usize::from(leg)] * scale;
+        let (at, off) = meets(p, deck, sides, [bend, tip, pad], thick, ahead);
+        let on = (2. * (1. - off / how.touches)).clamp(0., 1.);
         // Along the limb, so that no joint has to hold it. Never down onto themselves, and
         // not the way that they go.
-        let mut way = (at - from) / far;
-        // Only what is on it pushes it. The rest is on its way there.
-        let beyond = if leg { SOLE } else { PALM } * scale;
-        let off = (tree.link[end].joint + way * beyond).distance(at);
-        let on = (2. * (1. - off / how.touches)).clamp(0., 1.);
+        let mut way = (at - from).normalize_or_zero();
         way.y = way.y.max(0.);
         way -= pin.out * way.dot(pin.out).max(0.);
         let force = way * ease * on * if leg { how.leg } else { how.arm };
         all.push(Press {
             limb,
             deck,
+            goal,
             at,
             force,
         });
@@ -401,7 +439,7 @@ pub(super) fn pose(
         q[ClavicleL as usize + i] = q[2];
         let shoulder = tree.link[UpperArmL as usize + i].joint;
         if let Some(press) = limb(i) {
-            let to = press.at - shoulder;
+            let to = press.goal - shoulder;
             // Palm on it, fingers up the arm. The wrist stays short of it by a hand.
             let away = to.normalize_or(front);
             field.arm(q, i, to - away * (PALM * scale), s * across - up, up, away);
@@ -414,7 +452,7 @@ pub(super) fn pose(
         let thigh = ThighL as usize + i;
         if let Some(press) = limb(2 + i) {
             let hip = tree.link[thigh].joint;
-            let to = press.at - hip;
+            let to = press.goal - hip;
             let boot = Rot::from_rotation_arc(-V::Y, to.normalize_or(-V::Y));
             field.leg(q, i, to * 1.1, pelvis * V::Z, boot);
         } else if i == draws {
