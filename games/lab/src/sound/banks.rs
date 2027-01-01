@@ -3,10 +3,71 @@
 use super::{Domain, Listener, Location, Report, Weather, air::blocked};
 use glam::DVec3;
 use oxel_audio::occlusion::obstruction;
-use oxel_ground::systems::CELL;
+use oxel_ground::{TerrainSample, systems::CELL};
+
+/// Patches along a side of the survey. A patch is 32 terrain cells (4.5 metres). Keep an
+/// outer row to distinguish a shoreline from the edge of the search.
+const SIDE: usize = 9;
+/// Seconds in which every patch has its turn to be read again. A brook rises and grass is
+/// pressed down over many seconds, and a patch that comes into the survey is read at once.
+const ROUND: f64 = 0.25;
+
+/// What lay at each patch when somebody last looked. Most stay in the survey from one look
+/// to the next, and to read them all each time cost more than all the rest of the sound.
+#[derive(Default)]
+struct Beds {
+    chart: u32,
+    origin: [i128; 2],
+    read: Option<f64>,
+    beds: Vec<TerrainSample>,
+    /// The patch whose turn it is, counted from a corner of the survey.
+    turn: usize,
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl Beds {
+    /// The patches around a place, each read in the last [`ROUND`] seconds or so.
+    fn look(&mut self, world: &Domain, origin: [i128; 2], at: Location) -> &[TerrainSample] {
+        let now = world.graph().now().seconds();
+        let position = |i: usize| patch(origin, i).on(at.chart);
+        let elapsed = self.read.replace(now).map_or(f64::INFINITY, |t| now - t);
+        let whole = !(0. ..ROUND).contains(&elapsed) || self.chart != at.chart;
+        let count = SIDE * SIDE;
+        let due = (elapsed / ROUND * count as f64).ceil().min(count as f64) as usize;
+        let turn = self.turn;
+        self.turn = (turn + due) % count;
+        let by = [0, 1].map(|k| (origin[k] - self.origin[k]) / 32);
+        let old = std::mem::take(&mut self.beds);
+        self.beds = (0..count)
+            .map(|i| {
+                let from = [(i % SIDE) as i128 + by[0], (i / SIDE) as i128 + by[1]];
+                let stays = from.iter().all(|v| (0..SIDE as i128).contains(v));
+                if !whole && stays && (i + count - turn) % count >= due {
+                    return old[from[0] as usize + SIDE * from[1] as usize];
+                }
+                #[cfg(test)]
+                {
+                    self.reads += 1;
+                }
+                world.sample(position(i))
+            })
+            .collect();
+        (self.chart, self.origin) = (at.chart, origin);
+        &self.beds
+    }
+}
+
+fn patch(origin: [i128; 2], i: usize) -> Location {
+    Location::at_cell(
+        origin[0] + (i % SIDE) as i128 * 32 - 128,
+        origin[1] + (i / SIDE) as i128 * 32 - 128,
+    )
+}
 
 #[derive(Default)]
 pub(super) struct Banks {
+    beds: Beds,
     wet: Vec<Patch>,
     pub surveyed: Option<(f64, [i128; 2])>,
     pub grass: Vec<Location>,
@@ -49,18 +110,9 @@ impl Banks {
         self.screens[sector(offset)]
     }
     pub fn survey(&mut self, world: &Domain, report: &Report, listener: &Listener, at: Location) {
-        // A patch is 32 terrain cells (4.5 metres). Keep an outer row
-        // to distinguish a shoreline from the edge of the search.
-        const SIDE: usize = 9;
         let origin = at.cell.map(|c| c.div_euclid(32) * 32 + 16);
-        let position = |i: usize| {
-            Location::at_cell(
-                origin[0] + (i % SIDE) as i128 * 32 - 128,
-                origin[1] + (i / SIDE) as i128 * 32 - 128,
-            )
-            .on(at.chart)
-        };
-        let samples = std::array::from_fn::<_, { SIDE * SIDE }, _>(|i| world.sample(position(i)));
+        let position = |i: usize| patch(origin, i).on(at.chart);
+        let samples = self.beds.look(world, origin, at);
         self.surveyed = Some((world.graph().now().seconds(), origin));
         self.grass.clear();
         self.shore.clear();
@@ -171,6 +223,53 @@ impl Banks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who drives past at 12 m/s reads each patch as it comes into reach and four times a
+    /// second after that, not ten times. What the survey tells is what lies there.
+    #[test]
+    fn a_survey_reads_new_patches_at_once_and_the_others_in_turn() {
+        use oxel_ground::Column;
+        let count = SIDE * SIDE;
+        for hz in [30., 60., 144.] {
+            let mut world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+                height: 0.3 * (0.2 * x).sin() + 0.2 * (0.3 * z).cos(),
+                ..Default::default()
+            });
+            let mut beds = Beds::default();
+            let (mut last, mut surveys) = (f64::NEG_INFINITY, 0);
+            let start = world.graph().now().seconds();
+            for i in 0..(4. * hz) as usize {
+                let at = Location::new(12. * i as f64 / hz, 2., 5. * i as f64 / hz);
+                world.step_with(1. / hz, at, |_, _, _| {});
+                let now = world.graph().now().seconds();
+                if now - last < 0.1 {
+                    continue;
+                }
+                last = now;
+                surveys += 1;
+                let origin = at.cell.map(|c| c.div_euclid(32) * 32 + 16);
+                let seen = beds.look(&world, origin, at);
+                for (n, bed) in seen.iter().enumerate() {
+                    assert_eq!(bed.height, world.sample(patch(origin, n)).height);
+                }
+            }
+            // The first look, sixteen rounds of a quarter of a second, and a row for each 4.5 m.
+            let seconds = world.graph().now().seconds() - start;
+            let rows = (17. * seconds / (32. * CELL)).ceil() as usize + 2;
+            let most = count + (seconds / ROUND * count as f64) as usize + surveys + rows * SIDE;
+            assert!(beds.reads > count * 8, "{} reads", beds.reads);
+            assert!(
+                beds.reads <= most,
+                "{} of {most} reads at {hz} Hz",
+                beds.reads
+            );
+            assert!(3 * beds.reads < 2 * surveys * count, "{surveys} surveys");
+            // Another chart, or a clock that was set back, starts anew.
+            let (before, at) = (beds.reads, Location::ZERO.on(7));
+            beds.look(&world, [16; 2], at);
+            assert_eq!(beds.reads - before, count);
+        }
+    }
 
     #[test]
     fn depth_and_speed_choose_the_water_at_each_patch() {
