@@ -2,6 +2,7 @@
 //! and brings the shoe to the soil. The reaction is a third contact in the
 //! wheel solver. Only the over-centre position can take the weight.
 use super::*;
+use crate::rigid::contact::{SHOE_LENGTH, SHOE_WIDTH};
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(in crate::rigid) struct Stand {
@@ -15,6 +16,26 @@ const HINGE: Vec3 = [0.14, 0.275, -0.04];
 const SHOE: Vec3 = [0.047, -0.106, -0.331];
 /// Lean from level ground at which the shoe is sure to bear, rad.
 pub(super) const TOUCHES: f64 = 0.25;
+/// Thickness of the plate that is bolted under the shoe, m.
+const PLATE: f64 = 0.005;
+/// Nobody leaves a bike whose weight is closer than this to going over the stand, m.
+const SPARE: f64 = 0.04;
+
+/// How the stand turns about its hinge, `out` of the way down.
+fn swings(out: f64) -> Quat {
+    turn(unit_or([-1., -0.8, 0.4], X), 0.94 * out)
+}
+
+impl Build {
+    /// The plate under the stand while that is up: its middle from the hinge, how it lies and
+    /// half its size, m. Under a parked bike it lies flat on the ground.
+    pub fn stand_plate(&self) -> Option<(Vec3, Quat, Vec3)> {
+        let leans = self.rider?.ways.feet.parks;
+        let lies = compose(swings(-1.), turn(Z, leans));
+        let half = [0.5 * SHOE_WIDTH, 0.5 * PLATE, 0.5 * SHOE_LENGTH];
+        Some((add(SHOE, rotate(lies, [0., half[1], 0.])), lies, half))
+    }
+}
 
 impl Vehicle {
     /// A rider must be beside the machine to pick it up first.
@@ -37,6 +58,47 @@ impl Vehicle {
             || (!self.is_level() && (self.chassis_grounded || self.speed() < how.still))
     }
 
+    /// How far its weight is inside the triangle of both tyres and the foot of the stand, m.
+    /// Beyond that it goes over the stand, or over its tyres to the other side.
+    pub fn stand_spare(&self) -> Option<f64> {
+        let flat = |[x, _, z]: Vec3| [x, 0., z];
+        let front = self.wheels[0].point;
+        let from = |p: Vec3| flat(sub(p, front));
+        let weight = from(self.center_of_mass());
+        let inside = |edge: Vec3| dot(cross(unit_or(edge, Z), weight), Y);
+        let rear = self.wheels[self.wheels.len() - 1].point;
+        // The stand is on the left. Seen from the front tyre the weight is between the two.
+        Some(inside(from(self.stand_shoe()?)).min(-inside(from(rear))))
+    }
+
+    /// Whether it stands there without anybody: the shoe bears its share, the weight is well
+    /// inside of it, and it moves no more.
+    pub fn rests_on_stand(&self) -> bool {
+        let (Some(s), Some(r)) = (self.stance.as_deref(), &self.build.rider) else {
+            return false;
+        };
+        let how = &r.ways.feet;
+        s.stand.down
+            && s.stand.load > 0.03 * self.mass() * self.gravity
+            && self.stand_spare().is_some_and(|m| m > SPARE)
+            && self.creeps() < how.still
+            && self.lean()[1].abs() < how.quiet
+            && !self.chassis_grounded
+    }
+
+    /// Which way to put it down at a place so that it stays on its stand: as it is, or up the
+    /// slope where that is steep. The stand is on the left and holds nothing that leans over
+    /// it downhill.
+    pub fn faces(&self, [x, z]: [f64; 2], yaw: f64, ground: &impl Road) -> f64 {
+        const LEVEL: f64 = 0.05;
+        let [a, _, b] = ground.sample(x, z).normal;
+        if self.stance.is_none() || a.hypot(b) < LEVEL {
+            yaw
+        } else {
+            (-a).atan2(-b)
+        }
+    }
+
     /// How fast the tyres go over the ground, along it or across, m/s. The frame above them
     /// may still tip over to the stand.
     fn creeps(&self) -> f64 {
@@ -52,11 +114,6 @@ impl Vehicle {
     fn is_level(&self) -> bool {
         let steep = self.build.rider.map_or(0., |r| r.ways.feet.steep);
         self.up()[1] > steep.cos()
-    }
-
-    /// Lean at which the shoe of the stand is sure to bear on the ground that it is over, rad.
-    pub fn leans_on_stand(&self) -> f64 {
-        TOUCHES + self.stance.as_deref().map_or(0., |s| s.slope)
     }
 
     /// Put the stand down before getting out of the saddle. This cannot
@@ -112,7 +169,7 @@ impl Vehicle {
 
     /// The angle of the moving stand about its own hinge.
     pub fn stand_turn(&self) -> Quat {
-        turn(unit_or([-1., -0.8, 0.4], X), 0.94 * self.stand_travel())
+        swings(self.stand_travel())
     }
 
     /// Position in world coordinates, only when the stand is locked down.

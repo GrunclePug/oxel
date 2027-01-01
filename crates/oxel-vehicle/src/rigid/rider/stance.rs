@@ -488,7 +488,7 @@ impl Vehicle {
     /// Returned from the frame origin in world axes, left hand first.
     pub fn handholds(&self, side: f64) -> [Vec3; 2] {
         let hand = self.grip(side);
-        let rail = [0.22 * side, 0.05, -0.53];
+        let rail = [0.12 * side, 0.137, -0.571];
         let order = if side > 0. {
             [hand, rail]
         } else {

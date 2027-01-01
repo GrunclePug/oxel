@@ -325,6 +325,25 @@ pub struct Fire {
     pub heat: f64,
     pub smoke: f64,
 }
+/// Put a craft down in any attitude, to start a take with a dropped motorcycle or with
+/// somebody on the ground. It falls from there by itself.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct LayInput {
+    pub craft: String,
+    pub at: [f64; 2],
+    #[serde(default)]
+    pub heading: f64,
+    /// Over to the left, and nose down, rad.
+    #[serde(default)]
+    pub tilt: [f64; 2],
+    /// Metres over where it would stand.
+    #[serde(default)]
+    pub above: f64,
+    /// How far the handlebar is turned to the left, rad.
+    #[serde(default)]
+    pub bars: f64,
+}
 /// Fly the detached camera to another target without changing the viewing angle.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -365,6 +384,7 @@ pub struct Event {
     pub four_wheel_drive: Option<bool>,
     pub tyre: Option<String>,
     pub craft: Option<String>,
+    pub lay: Option<Vec<LayInput>>,
     pub keys: Option<Vec<String>>,
     pub press: Option<Vec<String>>,
     pub place: Option<PlaceInput>,
@@ -522,6 +542,12 @@ impl Event {
         }
         if let Some(name) = &self.craft {
             craft(name)?;
+        }
+        for lay in self.lay.iter().flatten() {
+            craft(&lay.craft)?;
+            coordinates([lay.at[0], lay.above, lay.at[1]])?;
+            let turns = [lay.heading, lay.tilt[0], lay.tilt[1], lay.bars];
+            ensure!(turns.iter().all(|a| a.abs() <= 7.), "lay it within a turn");
         }
         for name in self.keys.iter().chain(&self.press).flatten() {
             key(name)?;

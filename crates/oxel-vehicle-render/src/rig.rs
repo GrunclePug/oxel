@@ -250,6 +250,9 @@ impl Rig {
             } else if let Some(had) = meshes.iter().find(|m| Some(m.0) == node.mesh) {
                 link.shape = Some(had.1);
             } else if !shape.indices.is_empty() {
+                let plate = build.stand_plate().filter(|_| link.stand);
+                let with = plate.map(|p| plated(shape, p));
+                let shape = with.as_ref().unwrap_or(shape);
                 let copy = |glow: f32| Shape {
                     corners: shape
                         .corners
@@ -603,6 +606,34 @@ fn wire_piece(thick: f64, long: f64, colour: [f32; 3], [rough, metal]: [f32; 2])
     shape
 }
 
+/// The side stand with the wide plate that somebody bolted under it.
+fn plated(stand: &Shape, (at, lies, half): ([f64; 3], [f64; 4], [f64; 3])) -> Shape {
+    const STEEL: ([f32; 3], f32, f32) = ([0.32, 0.32, 0.31], 0.45, 0.9);
+    let mut plate = Shape::default();
+    plate.block(DVec3::ZERO, vec(half), STEEL.0, STEEL.1);
+    let turn = DQuat::from_array(lies);
+    for c in &mut plate.corners {
+        c.position = (vec(at) + turn * DVec3::from(c.position.map(f64::from)))
+            .as_vec3()
+            .to_array();
+        c.normal = (turn * DVec3::from(c.normal.map(f64::from)))
+            .as_vec3()
+            .to_array();
+        c.metal = STEEL.2;
+    }
+    let first = stand.corners.len() as u32;
+    Shape {
+        corners: [&stand.corners[..], &plate.corners].concat(),
+        indices: stand
+            .indices
+            .iter()
+            .copied()
+            .chain(plate.indices.iter().map(|i| first + i))
+            .collect(),
+        ..*stand
+    }
+}
+
 /// A vehicle without a model, from its numbers alone: its shell and its wheels.
 fn plain(build: &Build, hubs: &[DVec3], middle: DVec3) -> Model {
     let mut body = Shape::default();
@@ -907,6 +938,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What bears on the ground is what one sees there.
+    #[test]
+    fn the_plate_under_the_stand_is_drawn_where_it_bears() {
+        let kind = &crate::MOTORCYCLE;
+        let rig = kind.rig();
+        let mut v = Vehicle::new(kind.build());
+        v.rest_on_stand();
+        let i = rig.links.iter().position(|l| l.stand).expect("a stand");
+        let shape = rig.links[i].shape.expect("a drawn stand")[0];
+        let (turn, body) = (
+            DQuat::from_array(v.stand_turn()),
+            DQuat::from_array(v.orientation),
+        );
+        let world = |c: &SolidVertex| {
+            let at = DVec3::from(c.position.map(f64::from));
+            vec(v.position) + body * (rig.links[i].joint + turn * at)
+        };
+        let shoe = v.stand_shoe().expect("the stand is down");
+        let low: Vec<DVec3> = rig.shapes[shape]
+            .corners
+            .iter()
+            .map(world)
+            .filter(|p| p.y < shoe[1] + 0.002)
+            .collect();
+        let wide = |k: usize| {
+            let along = low.iter().map(|p| p[k]);
+            along.clone().fold(f64::MIN, f64::max) - along.fold(f64::MAX, f64::min)
+        };
+        assert!((wide(0) - 0.08).abs() < 0.01, "{} m wide", wide(0));
+        assert!((wide(2) - 0.1).abs() < 0.01, "{} m long", wide(2));
     }
 
     #[test]

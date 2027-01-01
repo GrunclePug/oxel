@@ -172,11 +172,31 @@ pub trait Craft: Send {
     fn dismount(&self) -> Option<&'static Card> {
         None
     }
+    /// The side on which they get off, 1 for its left, if it matters.
+    fn off(&self) -> Option<f64> {
+        None
+    }
+    /// They got off on that side and have their hands on it.
+    fn steps_off(&mut self, _side: f64) {}
     fn can_mount(&self) -> bool {
         true
     }
+    /// Nobody can get to it or into it where it is, so that [`Self::recover`] has to.
+    fn lost(&self, _world: &Domain) -> bool {
+        false
+    }
     /// A walker can put both hands on a stopped motorcycle.
     fn guide(&mut self, _who: Option<&mut oxel_walker::Person>, _helm: &Helm, _dt: f64) {}
+    /// What they want to take hold of is this and no thing that is nearer.
+    fn claims(&self, _who: &oxel_walker::Person) -> bool {
+        false
+    }
+    /// Their hands leave the things around them alone.
+    fn spare_things(&mut self, _spares: bool) {}
+    /// Why that did not work, for the player.
+    fn says(&self) -> Option<&'static str> {
+        None
+    }
     fn spill(&mut self) -> Option<oxel_walker::motorcycle::Spill> {
         None
     }
@@ -189,6 +209,9 @@ pub trait Craft: Send {
     /// Put it at rest above, on or in whatever is there. `heading` runs from +Z
     /// towards +X, in radians.
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64);
+    /// Tilt one that has just been placed: over to its left, then nose down, rad. It hangs
+    /// so many metres higher and falls from there. `bars` is how far a handlebar is turned.
+    fn lay(&mut self, _tilt: [f64; 2], _above: f64, _bars: f64) {}
     /// Set it upright where it is.
     fn recover(&mut self, world: &mut Domain, at: Location, heading: f64) {
         self.place(world, at, heading);
@@ -422,6 +445,8 @@ pub struct Shown {
     pub engine: Option<Engine>,
     /// Why the engine is off, in compact and full dashboard sizes.
     pub engine_note: Option<(&'static str, &'static str)>,
+    /// It lies on its side, and has to be picked up before anybody gets on.
+    pub down: bool,
     pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
@@ -483,6 +508,7 @@ impl Shown {
             gauges: vec![],
             engine: None,
             engine_note: None,
+            down: false,
             dots: vec![],
             exhibit: None,
             exhibit_from: None,

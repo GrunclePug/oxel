@@ -63,6 +63,8 @@ pub struct Desk {
     /// What the player is in, and what they can get into from there.
     pub craft: &'static Card,
     pub near: Option<&'static Card>,
+    /// That one lies on its side. They pick it up first.
+    pub down: bool,
     /// They cannot get out now.
     pub sealed: bool,
     /// Where the player wants to go next.
@@ -402,6 +404,7 @@ impl Desk {
             site,
             craft: craft.card,
             near: None,
+            down: false,
             sealed: false,
             enter: None,
             tree: false,

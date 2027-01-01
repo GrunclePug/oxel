@@ -522,17 +522,21 @@ impl Vehicle {
         self.relocate(x, z, self.yaw(), ground);
     }
     /// The nearest place where it can stand without its hubs in the water, within
-    /// [`FAR`]. The one where it is if there is none.
+    /// [`FAR`]. The one where it is if there is none. One that lies on its side on a bank too
+    /// steep for its stand would only fall again there.
     pub fn dry(&self, ground: &impl Road) -> [f64; 2] {
         const FAR: f64 = 150.;
         const WAYS: usize = 16;
         let here = [self.position[0], self.position[2]];
         let turn = turn(Y, self.yaw());
+        let steep = self.build.rider.filter(|_| self.needs_lift());
+        let level = steep.map_or(0., |r| r.ways.feet.steep.cos());
         let fits = |[x, z]: [f64; 2]| {
-            self.build.mounts.iter().all(|m| {
-                let at = rotate(turn, m.at);
-                ground.sample(x + at[0], z + at[2]).water_depth < m.tyre.radius
-            })
+            ground.sample(x, z).normal[1] >= level
+                && self.build.mounts.iter().all(|m| {
+                    let at = rotate(turn, m.at);
+                    ground.sample(x + at[0], z + at[2]).water_depth < m.tyre.radius
+                })
         };
         if fits(here) {
             return here;

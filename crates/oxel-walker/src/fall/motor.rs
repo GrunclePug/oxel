@@ -420,6 +420,7 @@ mod tests {
                     relative: [Rot::IDENTITY; N],
                     torques: [V::splat(sign * 5000.); N],
                     strength,
+                    presses: vec![],
                     guide: Default::default(),
                 };
                 let mut motor = Motor::new(&solve, body, i, &goal, h);

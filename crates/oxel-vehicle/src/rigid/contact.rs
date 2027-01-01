@@ -165,9 +165,10 @@ struct Patch<const W: usize> {
     halved: bool,
 }
 
-// Footprint of the steel shoe on the side stand, metres.
-const SHOE_LENGTH: f64 = 0.065;
-const SHOE_WIDTH: f64 = 0.045;
+// Footprint of the plate under the side stand, metres. Whoever leaves the road bolts a wide
+// one on. The bare shoe of 65 by 45 mm goes 10 cm into dirt, and the bike falls over it.
+pub(super) const SHOE_LENGTH: f64 = 0.1;
+pub(super) const SHOE_WIDTH: f64 = 0.08;
 
 impl<const W: usize> Patch<W> {
     fn new(
