@@ -997,3 +997,5 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | oxel-lab | `nobody_looks_for_a_craft_that_makes_no_sound` | A parked car beside the pickup of the player at 30, 60 and 144 Hz. Only the craft of the player and those that turn, roll or slip get a sight line to the ears. |
 | oxel-ground | `a_look_at_an_old_track_splits_only_the_cells_around_it` | A look at one place beside tracks whose finer cells were put away splits one to four cells of 0.14 m, not the 64 of a leaf, with the same bits as the whole leaf. |
 | oxel-lab | `a_survey_reads_new_patches_at_once_and_the_others_in_turn` | Ears that travel at 12 m/s at 30, 60 and 144 Hz. A patch of water or grass is read when it comes into reach and four times a second after that, under two thirds of all reads before. |
+| oxel-ground | `two_readers_of_a_finished_step_run_at_the_same_time` | Each of two readers waits for the other, a hundred times. |
+| oxel-lab | `the_ears_hear_the_same_beside_the_picture_of_the_ground` | A worker takes the picture of the ground while the ears listen. The pickup drives off for two seconds, and every sample is the same as when the ears listen alone. |

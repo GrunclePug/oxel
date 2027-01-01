@@ -608,6 +608,14 @@ impl Domain {
         }
         crate::workers::inside(|| self.advance(detail, dt, controls.into(), guests));
     }
+    /// Do two things between two steps at the same time: `aside` on a worker that solves
+    /// the ground in a step, and `here` on this thread.
+    pub fn meanwhile<A: Send, B>(
+        aside: impl FnOnce() -> A + Send,
+        here: impl FnOnce() -> B,
+    ) -> (A, B) {
+        crate::workers::meanwhile(aside, here)
+    }
     /// Step independent regions on the same workers that solve their ground.
     /// Each region owns its domain and guests. This lets the workers move on
     /// to wheels or tiles in another region as soon as theirs finish, without

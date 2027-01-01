@@ -1876,15 +1876,29 @@ impl Simulation for Field {
     }
 
     fn state(&mut self) -> Report {
+        self.read(|_| ()).0
+    }
+
+    /// Both only read the finished step: the ears listen while a worker notes what changed on
+    /// the ground.
+    fn read<R: Send>(&mut self, take: impl FnOnce(View<'_>) -> R + Send) -> (Report, R) {
         self.check_store();
         self.look();
-        self.sound.publish(
-            &self.world,
-            &self.crafts,
-            &self.report,
-            self.bodies.as_ref(),
+        let mut sound = std::mem::take(&mut self.sound);
+        let view = self.view();
+        let (taken, ()) = Domain::meanwhile(
+            || take(view),
+            || {
+                sound.publish(
+                    &self.world,
+                    &self.crafts,
+                    &self.report,
+                    self.bodies.as_ref(),
+                );
+            },
         );
-        self.report.clone()
+        self.sound = sound;
+        (self.report.clone(), taken)
     }
 
     fn view(&self) -> View<'_> {
