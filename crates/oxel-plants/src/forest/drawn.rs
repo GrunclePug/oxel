@@ -42,6 +42,8 @@ pub struct Drawn {
     pub fronds: Vec<crate::moving::Frond>,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
+    /// What a saw has taken out of it so far.
+    pub cuts: super::Cuts,
     /// Radius and depth of the plate and the share of its soil that it has kept,
     /// once some of it has come out of the ground.
     pub plate: Option<[f64; 3]>,
@@ -248,6 +250,7 @@ impl Piece {
             links: links.collect(),
             fronds,
             ends: self.ends,
+            cuts: Default::default(),
             plate,
             home: self.body.plate.as_ref().map(|p| p.home),
             clod: self.clod,

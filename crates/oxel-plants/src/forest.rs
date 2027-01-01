@@ -64,10 +64,12 @@
 //!     let _from = tree.origin.relative_to(eye);
 //! }
 //! ```
+mod cuts;
 mod drawn;
 mod piece;
 mod site;
 mod woods;
+pub use cuts::{Cut, Cuts};
 pub use drawn::{Bow, Break, Drawn, Edge, Held, Hinge, Root};
 pub use piece::Canopy;
 pub use woods::{BlastWave, Exhaust, Hold, Meet};
