@@ -125,20 +125,28 @@ impl Class {
             (tree.height / own.height) as f32,
         ]
     }
+    fn sheds(&self) -> bool {
+        matches!(self.kind.shape, "birch" | "oak" | "hazel")
+    }
+    pub(crate) fn model(&self, tree: &Tree) -> TreeModel {
+        let winter = self.key.6;
+        // As much snow as it can hold. Less of it shows less.
+        let dress = Dress {
+            leaves: if winter && self.sheds() { 0. } else { 1. },
+            snow: if winter { 0.12 } else { 0. },
+        };
+        TreeModel::new(tree, self.looks(), dress)
+    }
+
     /// Some of its levels of detail, on any thread.
     pub fn draw(&self, wanted: Levels) -> Drawing {
         let (tree, looks, winter) = (self.tree(), self.key.5, self.key.6);
-        let sheds = matches!(tree.kind.shape, "birch" | "oak" | "hazel");
+        let sheds = self.sheds();
         let bow = Bow::new(&tree, looks);
         let mut coats = vec![];
         let mut shoots = vec![];
         let pine_live = tree.kind.shape == "pine" && tree.dead == 0.;
-        // As much snow as it can hold. Less of it shows less.
-        let dress = Dress {
-            leaves: if winter && sheds { 0. } else { 1. },
-            snow: if winter { 0.12 } else { 0. },
-        };
-        let model = TreeModel::new(&tree, looks, dress);
+        let model = self.model(&tree);
         let mut level = |detail, until, whole, least| {
             let (parts, baked) = if pine_live {
                 let (parts, tufts) = model.with_tufts(detail);
@@ -519,17 +527,19 @@ fn corners_with_baked(
         out.extend(part.vertices.iter().zip(piece).map(|(v, &k)| corner(v, k)));
         indices.extend(part.indices.iter().map(|i| i + first));
         if tree.is_some() && number == 0 {
-            skirt(&mut out, &mut indices, first as usize);
+            skirt(&mut out, &mut indices, first as usize, part);
         }
     }
     (out, indices)
 }
 /// The foot goes on into the ground, which may slope.
-fn skirt(out: &mut Vec<Corner>, indices: &mut Vec<u32>, first: usize) {
+pub(crate) fn skirt(out: &mut Vec<Corner>, indices: &mut Vec<u32>, first: usize, part: &Part) {
     const DEEP: f32 = 0.6;
-    let foot = out[first..]
+    // At a low cut the first ring can be followed immediately by a root.
+    let foot = part
+        .vertices
         .iter()
-        .take_while(|c| c.position[1] < 1e-3 && c.core)
+        .take_while(|v| v.limb == 0 && v.position[1] == 0.)
         .count() as u32;
     let (from, below) = (first as u32, out.len() as u32);
     for k in 0..foot {
@@ -660,7 +670,7 @@ mod tests {
         }
     }
     /// A second top was a limb once: it waved in the wind as a twig does, and went as soon as
-    /// limbs broke. Where a stem is cut, all beyond it goes to the middle of that place.
+    /// limbs broke. Both leaders must be replaced together when cut.
     #[test]
     fn a_second_top_is_as_firm_as_the_stem() {
         for kind in [&SPRUCE, &PINE, &BIRCH, &OAK] {

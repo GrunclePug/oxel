@@ -29,6 +29,8 @@ use std::{
     time::Instant,
 };
 
+mod cuts;
+
 /// From how near on trees need their finest shapes, m, unless somebody wants them finer. Those
 /// begin to show at half of that, on the finest screen.
 const FINE: f64 = 100.;
@@ -622,6 +624,8 @@ pub struct Grown {
     plates: HashMap<torn::Kind, Option<usize>>,
     roots: Option<[usize; torn::LOOKS]>,
     ends: HashMap<torn::End, usize>,
+    cuts: cuts::Sections,
+    stood: HashMap<Name, Location>,
     bits: Bits,
     pines: crate::shoots::Pines,
     cable: Option<usize>,
@@ -697,6 +701,7 @@ impl Grown {
         self.far_seen.clear();
         self.far_pending.clear();
         self.loose.clear();
+        self.stood.clear();
         (self.around, self.last) = (None, None);
         (self.hands, self.now) = (None, None);
     }
@@ -731,6 +736,7 @@ impl Grown {
         let all = self.patches.values_mut().flat_map(|p| &mut p.ones);
         all.for_each(|one| one.swing = None);
         self.loose.clear();
+        self.stood.clear();
         (self.around, self.last) = (None, None);
     }
     /// What the next frame shows.
@@ -780,6 +786,7 @@ impl Grown {
             }
             hands
         });
+        self.stood.clear();
         self.crowd.set_far_tile_side((SIDE as f64 * CELL) as f32);
         self.ask_tiles(
             &hands,
@@ -980,15 +987,21 @@ impl Grown {
         }
         self.far_seen.remove(&tile);
         let old = self.patches.remove(&tile).into_iter().flat_map(|p| p.ones);
-        let mut swings: BTreeMap<Name, Option<Swing>> =
-            old.map(|one| (one.name, one.swing)).collect();
+        let mut swings: BTreeMap<Name, _> = old
+            .map(|one| (one.name, (one.swing, one.copy.at)))
+            .collect();
         for one in &mut patch.ones {
             one.swing = swings
                 .remove(&one.name)
+                .map(|(s, _)| s)
                 .or_else(|| self.loose.remove(&one.name))
                 .flatten();
         }
-        self.loose.append(&mut swings);
+        for (name, (swing, at)) in swings {
+            self.stood
+                .insert(name, corner(tile).translated(at.map(f64::from)));
+            self.loose.insert(name, swing);
+        }
         self.patches.insert(tile, patch);
     }
     /// Upload any pending distant tiles whose shape classes have finished building.
@@ -1301,10 +1314,6 @@ impl Grown {
         laid.lay(&shape.bow, [across, up]);
         let piece = &laid;
         let (first, last) = (piece.links.first()?, piece.links.last()?);
-        let middle = |second: bool, z: f64| {
-            let at = across * shape.bow.at(second, z / up);
-            [at.x as f32, at.z as f32]
-        };
         let foot = piece.origin.translated(first.at.to_array());
         let joint = |h: &Held| Joint {
             span: h.span.map(|v| v as f32),
@@ -1313,7 +1322,7 @@ impl Grown {
             keeps: (h.reach.iter().sum::<f64>() / (h.reach.len() as f64 * h.widest.max(1e-3)))
                 .min(1.) as f32,
             bow: h.bow.map(|b| [b.x as f32, b.z as f32]),
-            middles: [false, true].map(|second| h.span.map(|z| middle(second, z))),
+            branches_only: false,
             reach: h.widest as f32,
             press: h.press.map(|p| p.as_vec3().to_array()),
             // The sides are those of the world as it grew, the shape has a yaw.
@@ -1369,7 +1378,38 @@ impl Grown {
             copy.bend = flat(swing.top(&shape.sway) * piece.sways);
             copy.bows = shape.sway.power as f32;
         }
-        parts.0.push(copy);
+        if let Some(cut) = self
+            .cuts
+            .get(gpu, &mut self.crowd, class, piece, shape.number, stretch)
+        {
+            // A rigid stump needs only its rotation. In particular, it
+            // needn't take a place among the 96 bodies bent for rays.
+            if !cut.branches
+                && piece.links.len() == 1
+                && first.span[0] == 0.
+                && first.lies == 0.
+                && copy.bend == [0.; 2]
+            {
+                copy.turn = first.turn.as_quat().to_array();
+                copy.joints = 0..0;
+                parts.1.clear();
+            }
+            parts.0.push(Copy {
+                shape: cut.shape,
+                ..copy.clone()
+            });
+            if cut.branches {
+                let offset = parts.1.len();
+                parts.1.extend_from_within(..);
+                for j in &mut parts.1[offset..] {
+                    j.branches_only = true;
+                }
+                copy.joints = (offset as u32)..(offset as u32 + copy.joints.end);
+                parts.0.push(copy);
+            }
+        } else {
+            parts.0.push(copy);
+        }
 
         if let Some(kind) = plate_of(seen, piece, moment)
             && let Some(Some(shape)) = self.plates.get(&kind)
@@ -1391,15 +1431,24 @@ impl Grown {
             torn::strands(piece, roots, first.at, moment.eye, woods, &mut parts);
         }
         let (crowd, known) = (&mut self.crowd, &mut self.ends);
-        let shape = |end: torn::End| {
+        let broken = |end: torn::End| {
             *known.entry(end).or_insert_with(|| {
                 let (levels, coats) = end.draw(piece.tree.kind);
                 crowd.add(gpu, Model::new(&levels, gpu.rays), &coats)
             })
         };
-        torn::ends(piece, &class, first.at, sky, woods, shape, &mut parts);
+        torn::ends(piece, &class, first.at, sky, woods, broken, &mut parts);
         let (copies, joints) = parts;
-        Some(Arc::new(Plot::new(foot, copies, joints)))
+        use std::hash::{Hash, Hasher};
+        let mut id = std::hash::DefaultHasher::new();
+        piece.name.hash(&mut id);
+        let plot = Plot::new(foot, copies, joints).on_tree(
+            id.finish(),
+            shape.number,
+            piece.span().map(|z| z as f32),
+            self.stood.get(&piece.name).copied(),
+        );
+        Some(Arc::new(plot))
     }
 }
 /// What the plate of a piece looks like, if some of it is out of the ground.
@@ -1552,6 +1601,7 @@ fn rope(crowd: &mut Crowd, gpu: &Gpu) -> usize {
 
 #[cfg(test)]
 mod tests {
+    mod sections;
     use super::*;
     use oxel_ground::{Column, Domain};
     use oxel_plants::{

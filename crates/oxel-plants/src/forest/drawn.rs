@@ -7,7 +7,7 @@ use crate::{
     math::*,
     roots::Path,
     shape::{
-        Detail, Dress, Part, Plate, ROOT, SECOND, Stand, Surface, Vertex, hash, mesh, plate, sawn,
+        Detail, Dress, Part, Plate, Stand, Surface, Timber, Vertex, hash, mesh, plate, structural,
         wound,
     },
     species::Tree,
@@ -313,10 +313,12 @@ impl Drawn {
     /// off.
     pub fn form(&self) -> u64 {
         let mut sum = u64::from(self.looks);
+        for z in self.span() {
+            sum = hash(sum as u32 ^ (sum >> 32) as u32, (z as f32).to_bits());
+        }
         let mut add = |v: f64, step: f64| {
             sum = hash(sum as u32 ^ (sum >> 32) as u32, (v / step) as i32 as u32)
         };
-        self.span().into_iter().for_each(|z| add(z, 0.01));
         self.ends.into_iter().for_each(|e| add(e as u8 as f64, 1.));
         let limbs = self.links.iter().flat_map(|l| l.reach);
         limbs.for_each(|r| add(r, 0.2));
@@ -332,36 +334,14 @@ impl Drawn {
         let from = if grew[0] { f64::NEG_INFINITY } else { low };
         let to = if grew[1] { f64::INFINITY } else { high };
         let mut parts = mesh(&self.tree, self.looks, detail, dress);
-        let stand = Stand::new(&self.tree, self.looks);
-        let of = |second: bool, y: f64| {
-            let (middle, radius) = stand.leader_at(second, y);
-            (DVec3::from_array(middle), radius)
-        };
+        let wood = (grew != [true; 2])
+            .then(|| Timber::of(&parts).between([low as f32, high as f32], self.ends));
         let yaw = DQuat::from_rotation_y(self.yaw);
         for part in &mut parts {
-            let bark = part.material.surface == Surface::Bark;
-            let stem = |v: &Vertex| v.limb == SECOND || bark && v.limb == 0;
-            for v in part.vertices.iter_mut().filter(|v| stem(v)) {
-                // All of the stem beyond a cut shrinks to its edge.
-                let y = f64::from(v.hangs);
-                let edge = y.clamp(from, to);
-                if edge != y {
-                    let [was, is] = [y, edge].map(|y| of(v.limb == SECOND, y));
-                    let out = DVec3::from_array(v.position.map(f64::from)) - was.0;
-                    let p = is.0 + is.1 / was.1 * out;
-                    (v.position, v.hangs) = (p.as_vec3().to_array(), edge as f32);
-                }
-            }
-            let vertices = &part.vertices;
-            let left = |f: &&[u32]| {
-                let v = [0, 1, 2].map(|k| &vertices[f[k] as usize]);
-                if v[0].limb == ROOT {
-                    return from <= 0.;
-                }
-                if stem(v[0]) {
-                    return [from, to]
-                        .into_iter()
-                        .all(|e| v.iter().any(|v| v.hangs != e as f32));
+            let left = |f: &&[u32; 3]| {
+                let v = f.map(|i| part.vertices[i as usize]);
+                if structural(part.material.surface, v[0].limb) {
+                    return wood.is_none();
                 }
                 let hangs = f64::from(v[0].hangs);
                 let sum = v.iter().fold(DVec3::ZERO, |s, v| {
@@ -371,11 +351,21 @@ impl Drawn {
             };
             part.indices = part
                 .indices
-                .chunks(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .filter(left)
                 .flatten()
                 .copied()
                 .collect();
+            if wood.is_some() && !part.indices.is_empty() {
+                // No unused copy of the uncut stem in a surviving branch.
+                part.compact();
+            }
+        }
+        if let Some(mut wood) = wood {
+            wood.append(&mut parts);
+            parts = wood;
         }
         if let Some([wide, deep, kept]) = self.plate {
             let mut under = plate(&Plate::new(&self.tree, self.looks, wide, deep), detail);
@@ -386,19 +376,20 @@ impl Drawn {
             parts.extend(under);
         }
         for (end, z, up) in [(self.ends[0], low, false), (self.ends[1], high, true)] {
+            if end != Edge::Torn {
+                continue;
+            }
+            let stand = Stand::new(&self.tree, self.looks);
             for second in [false, true] {
                 if second && !stand.is_forked_at(z) {
                     continue;
                 }
-                let (middle, radius) = of(second, z);
-                let mut face = match end {
-                    Edge::Grown => continue,
-                    Edge::Torn => wound(2. * radius, self.looks ^ u32::from(up)),
-                    Edge::Sawn => sawn(2. * radius),
-                };
+                let (middle, radius) = stand.leader_at(second, z);
+                let mut face = wound(2. * radius, self.looks ^ u32::from(up));
                 for v in &mut face.vertices {
                     let turn = |[x, y, z]: [f32; 3]| if up { [x, y, z] } else { [x, -y, -z] };
-                    let p = middle.as_vec3() + glam::Vec3::from_array(turn(v.position));
+                    let p = DVec3::from_array(middle).as_vec3()
+                        + glam::Vec3::from_array(turn(v.position));
                     (v.position, v.normal, v.hangs) = (p.to_array(), turn(v.normal), z as f32);
                 }
                 parts.push(face);

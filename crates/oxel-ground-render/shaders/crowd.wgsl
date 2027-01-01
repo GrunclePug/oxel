@@ -14,8 +14,7 @@ struct Joint {
     more: vec4f,   // height at its upper end, share of the pieces on it that are left, how far they
                    // reach, and how far the sides of `press` are turned
     bow: vec4f,    // along x and z, what it is set back there, and with each metre
-    middles: array<vec4f,2>, // where the core is at its lower and at its upper end, and the second leader
-    press: array<vec4f,8>, // by how much the tips on eight sides are pushed aside; [0].w is leaf share kept
+    press: array<vec4f,8>, // by how much the tips on eight sides are pushed aside; [0].w is leaf share kept, [1].w selects the crown alone
 }
 struct PrevCrowdInstance {
     turn: vec4f,
@@ -129,14 +128,13 @@ fn crowd_place_at(a:CrowdIn, local_tan:vec3f, time:f32, prev:bool)->CrowdPlace {
         let ends=vec2f(crowd_joint(first,prev).at.w,crowd_joint(last,prev).more.x);
         let h=clamp(high,ends.x,ends.y);
         let own=crowd_joint(k,prev);
-        if core {
-            // All of it beyond a cut lies in the end that is shown there.
-            if h!=high {
-                let ends=own.middles[(a.kind>>11u)&1u];
-                let middle=select(ends.xy,ends.zw,high>h);
-                p=vec3f(middle.x+a.arm.x*scale.x,p.y+h-high,middle.y+a.arm.z*scale.z);
-            }
-        } else if h!=high || a.dice.y>own.more.y || (((a.kind&1024u)!=0u || a.foot.w>0.) && own.press[0].w<1. && a.arm.w>=own.press[0].w) {
+        // A section and its end grain are one mesh. Of the shared tree
+        // keep just the branches. All old stem and root triangles must
+        // vanish at one point even when carried by different joints.
+        if own.press[1].w>0.5 && (a.kind&(256u|8192u))!=0u {
+            return CrowdPlace(a.offset.xyz,n,vec3f(0.));
+        }
+        if !core && (h!=high || a.dice.y>own.more.y || (((a.kind&1024u)!=0u || a.foot.w>0.) && own.press[0].w<1. && a.arm.w>=own.press[0].w)) {
             // Gone, with all of its corners in one point.
             return CrowdPlace(a.offset.xyz+own.at.xyz,n,vec3f(0.));
         }

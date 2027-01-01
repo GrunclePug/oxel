@@ -1523,18 +1523,36 @@ fn a_cut_stem_leaves_nothing_aside() {
                 stem.indices.extend([k, k + 1, k + 3, k, k + 3, k + 2]);
             }
         }
-        let shape = stage.crowd.shape(&stage.gpu, &[stem]);
-        let joint = Joint {
-            span: [0., 1.],
-            middles: [[[0.; 2], [0.5, 0.]]; 2],
-            ..Joint::default()
+        // The cut mesh has only the surviving belt. On the original
+        // shape only the crown may survive, including where it bends.
+        let mut kept = vec![];
+        for face in stem.indices.as_chunks::<3>().0 {
+            if face.iter().all(|&i| stem.corners[i as usize].hangs <= 1.) {
+                kept.extend(*face);
+            }
+        }
+        let mut copies = vec![];
+        let mut joints = vec![];
+        let mut put = |stem: &Level, branches_only| {
+            let shape = stage.crowd.shape(&stage.gpu, std::slice::from_ref(stem));
+            let i = joints.len() as u32;
+            joints.push(Joint {
+                span: [0., 1.],
+                branches_only,
+                ..Joint::default()
+            });
+            copies.push(Copy {
+                shape,
+                joints: i..i + 1,
+                ..Copy::default()
+            });
         };
-        let copy = Copy {
-            shape,
-            joints: 0..1,
-            ..Copy::default()
-        };
-        stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![joint]))];
+        if rows > 2 {
+            put(&stem, true);
+        }
+        stem.indices = kept;
+        put(&stem, false);
+        stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, copies, joints))];
         stage.seen(from_above(5.)).0
     };
     let (short, cut) = (seen(2), seen(4));
