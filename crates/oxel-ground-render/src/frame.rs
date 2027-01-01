@@ -222,7 +222,7 @@ fn cascade_radii(range: f32) -> [f32; CASCADES] {
 }
 
 impl Frame {
-    pub(super) fn sources(&self) -> oxel_path::Sources {
+    pub(super) fn sources(&self, through: f32) -> oxel_path::Sources {
         // The same photometric conversion as local_light_at in lights.wgsl.
         let unit = Vec4::new(0.0259, 0.0266, 0.0234, 1.);
         oxel_path::Sources {
@@ -240,6 +240,7 @@ impl Frame {
             sky_along: self.dipole[1].to_array(),
             sky_up: self.dipole[2].to_array(),
             sky_across: [0.; 4],
+            leaf_light: crate::crowd::leaf_light(through),
         }
     }
 

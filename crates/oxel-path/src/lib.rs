@@ -588,6 +588,7 @@ impl Bounce {
                 concat!(include_str!("hits.wgsl"), include_str!("edges.wgsl"))
             } else {
                 "fn accept(h:RayIntersection)->bool {return true;}
+                 fn leaf_ratio(h:RayIntersection)->f32 {return 0.;}
                  fn edge(p:vec2i,z:f32,t:f32)->vec4f{return vec4f(0.);}"
             },
             if indirect {

@@ -24,6 +24,20 @@ use oxel_ground::{Location, systems::params};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{util::DeviceExt, *};
 
+/// Light passing through a leaf is yellower. The last channel is the
+/// fraction of the sun scattered towards the shaded side.
+pub(super) fn leaf_light(gain: f32) -> [f32; 4] {
+    [1.15 * gain, 1.1 * gain, 0.5 * gain, 0.6]
+}
+
+pub(super) fn constants() -> String {
+    let [r, g, b, sun] = leaf_light(1.);
+    format!(
+        "const OCCLUDERS={}u; const LEAF_LIGHT=vec4f({r:?},{g:?},{b:?},{sun:?});",
+        crate::OCCLUDERS
+    )
+}
+
 /// What a piece looks like. Colours are linear, and with a [`Skin`] they dye its pictures.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Coat {
@@ -2132,7 +2146,7 @@ fn write_layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready, old: Option<&Laye
 impl Actors for Crowd {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
-        let numbers = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let numbers = constants();
         let code = [kit.prelude, &numbers, include_str!("../shaders/crowd.wgsl")].join("\n");
         let module = checked(kit.gpu, "Crowd", || Gpu::shader(device, "Crowd", &[&code]))?;
         let table = |binding| BindGroupLayoutEntry {

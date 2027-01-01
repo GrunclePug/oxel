@@ -821,8 +821,8 @@ fn floor_material(s:FloorOut)->Material {
         let behind=near*(1.-smoothstep(-0.25,0.1,shows/size));
         m.sun=1.-0.7*behind;
         let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
-        m.through=m.albedo*vec3f(1.15,1.1,0.5)*through;
-        m.through_sun=past*0.6*open;
+        m.through=m.albedo*LEAF_LIGHT.rgb*through;
+        m.through_sun=past*LEAF_LIGHT.w*open;
     }
     return m;
 }

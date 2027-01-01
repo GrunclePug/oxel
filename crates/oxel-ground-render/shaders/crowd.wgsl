@@ -781,8 +781,10 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
             if through>=0.001 {
                 // What shines through is yellower, and shows on the far side of the sun.
                 let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
-                m.through=m.albedo*vec3f(1.15,1.1,0.5)*through*frame.picture.woods_light_through_leaves;
-                m.through_sun=past*0.6;
+                m.albedo=saturate(m.albedo);
+                let passed=m.albedo*LEAF_LIGHT.rgb*through*frame.picture.woods_light_through_leaves;
+                m.through=min(passed,vec3f(1.)-m.albedo);
+                m.through_sun=past*LEAF_LIGHT.w;
             }
         }
     }

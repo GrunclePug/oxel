@@ -39,11 +39,15 @@ pub struct Sources {
     /// Horizontal dipole perpendicular to the sun. W is reserved for
     /// measured sky history (0 = analytic, 1 = measured, 2 = changed).
     pub sky_across: [f32; 4],
+    /// RGB tint times the gain of light passing through a leaf. W is the
+    /// fraction of direct sunlight scattered through the sheet.
+    pub leaf_light: [f32; 4],
 }
 
 impl Sources {
     pub(crate) fn discontinuous(&self, next: &Self) -> bool {
         if self.count != next.count
+            || self.leaf_light != next.leaf_light
             || (self.clear - next.clear).abs() > 0.1
             || self.sky_across[3] != next.sky_across[3]
         {

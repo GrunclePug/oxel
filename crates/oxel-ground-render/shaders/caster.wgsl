@@ -62,6 +62,9 @@ fn write_record(face:u32, ids:vec3u) {
                 var scale=vec2f(1.);
                 if (kind&1024u)!=0u {
                     page=1u+u32(skin.x);
+                    // Positive values identify bark. A negative value on a
+                    // cutout stores transmission relative to reflectance.
+                    tiled=-coats[coat+2].y;
                 } else if (pick.material&1u)!=0u {
                     // Metres around and along, and what crowd_bark needs beside them.
                     page=u32(skin.x);

@@ -1054,7 +1054,7 @@ fn sides(lens: &Lens) -> [Vec4; 4] {
 impl Actors for Floor {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
-        let numbers = format!("const OCCLUDERS={}u; {}", crate::OCCLUDERS, blocks());
+        let numbers = format!("{} {}", super::crowd::constants(), blocks());
         let module = checked(kit.gpu, "Forest floor", || {
             shader(
                 device,

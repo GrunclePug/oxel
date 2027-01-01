@@ -7,6 +7,7 @@ struct Sources {
     sky_along: vec4f,
     sky_up: vec4f,
     sky_across: vec4f,
+    leaf_light: vec4f,
 }
 fn sky_light(way:vec3f)->vec3f {
     let base=view.diffuse*INV_PI;

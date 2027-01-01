@@ -813,7 +813,7 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
     let mut paint = oxel_path::Surfaces::new(&device);
     let span = paint.reserve(2, true, false).expect("cutout span");
     // 64x64 fine leaf cutout: 10% transparent gaps, 90% opaque leaves (gaps smaller than sun disc).
-    let mut texels = vec![[0u8, 128, 0, 255]; 64 * 64 * 2];
+    let mut texels = vec![[128u8, 128, 128, 255]; 64 * 64 * 2];
     for y in 0..64usize {
         for x in 0..64usize {
             if (x * 7 + y * 13) % 10 == 0 {
@@ -1202,6 +1202,84 @@ fn crown_shadows_settle_without_blurring_solids_or_smearing_motion() {
         recovered > 0.90,
         "moving canopy must not smear: min recovered sun after 2 frames = {recovered:.4}"
     );
+
+    // Put only the perforated sheet over a white receiver. With the receiver's
+    // sun disabled, the only path from the sun is through the back of a leaf.
+    tlas[0].as_mut().unwrap().transform = identity;
+    tlas[1].as_mut().unwrap().transform[3] = 10.;
+    let mut cmd = device.create_command_encoder(&Default::default());
+    cmd.build_acceleration_structures([], [&tlas]);
+    clear_tex(
+        &mut cmd,
+        &normals,
+        Color {
+            r: 0.,
+            g: 1.,
+            b: 0.,
+            a: half::f16::from_bits(1024 + 63).to_f64(),
+        },
+    );
+    queue.submit([cmd.finish()]);
+    let mut sheet = Bounce::combined(
+        &device,
+        Scene {
+            instances: &tlas,
+            materials: &materials,
+            depth: &depth,
+            normals: &normals,
+            albedo: &albedo,
+        },
+        "
+        @group(0) @binding(5) var<storage,read> colours: array<vec4f>;
+        fn surface(hit:RayIntersection,p:vec3f,way:vec3f)->Surface {
+            if hit.instance_custom_data==0u {return Surface(-way,colours[0].rgb);}
+            return actor(hit,p,way);
+        }
+        fn mask(dice:f32)->u32 {return 255u;}
+        ",
+        oxel_path::Guides {
+            motion: None,
+            paint: &paint,
+            colour: &cov_c,
+            depth: &cov_z,
+        },
+        None,
+        None,
+    );
+    let mut sample = |tag: i8, gain: f32, sun: bool| {
+        for face in records.as_chunks_mut::<5>().0 {
+            face[0] = u32::from_le_bytes([0, 129, 0, tag as u8]); // normal -Y
+            face[1] = page1 | 0xffffff;
+        }
+        queue.write_buffer(&paint.faces, offset_bytes, bytemuck::cast_slice(&records));
+        sheet.illuminate(oxel_path::Sources {
+            clear: 1.,
+            leaf_light: [gain, gain, gain, 1.],
+            ..Default::default()
+        });
+        let unit = [std::f32::consts::PI; 3];
+        let view = View {
+            direct: if sun { unit } else { [0.; 3] },
+            diffuse: if sun { [0.; 3] } else { unit },
+            samples: 512,
+            ..base_view
+        };
+        let row = draw(&device, &queue, &sheet, &output, &view);
+        row.iter().map(|rgb| rgb[0]).sum::<f32>() / row.len() as f32
+    };
+    // The same cosine samples measure the solid angle the leaves occupy.
+    let holes = sample(0, 0., false);
+    let cover = 1. - holes;
+    assert!(cover > 0.1);
+    assert_eq!(sample(-64, 0., false), holes, "a leaf must keep its holes");
+    assert_eq!(sample(0, 1., true), 0., "opaque sheet passed sunlight");
+    let passed = sample(-64, 1., true) / cover;
+    assert!((0.22..0.28).contains(&passed), "leaf transmission {passed}");
+    let sky = (sample(-64, 1., false) - holes) / cover;
+    assert!((0.22..0.28).contains(&sky), "sky through the leaf {sky}");
+    // Half the incident energy is already reflected by this grey leaf.
+    let limited = sample(-127, 3., true) / cover;
+    assert!((0.47..0.53).contains(&limited), "leaf energy {limited}");
 }
 
 /// A solid railing under a dappled tree crown: pixels where one sun ray hits the solid railing

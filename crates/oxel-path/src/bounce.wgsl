@@ -184,7 +184,25 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     }
     let point = p + way*hit.t;
     let material = surface(hit,point,way);
-    let n = faceForward(material.n,way,material.n);
+    var n = faceForward(material.n,way,material.n);
+    var colour = material.colour;
+    var sunlight_gain = 1.;
+    let through = leaf_ratio(hit);
+    if through > 0. {
+        // A thin leaf scatters light from either side. Sample one cosine
+        // lobe with probability proportional to its energy. Keep the sum
+        // of reflection and transmission below one in every channel.
+        let reflected = saturate(colour);
+        let passed = min(vec3f(1.)-reflected, reflected * (view.sources.leaf_light.rgb * through));
+        let y = vec3f(0.2126,0.7152,0.0722);
+        let chance = dot(y,passed) / max(dot(y,reflected+passed),1e-8);
+        let back = dice(key ^ 0x3395ab49u) < chance;
+        colour = select(reflected,passed,back) / max(select(1.-chance,chance,back),1e-8);
+        if back {
+            n = -n;
+            sunlight_gain = view.sources.leaf_light.w;
+        }
+    }
     let dist_eye = distance(point,view.eye);
     let start = point + n*(view.bias + 2e-4*dist_eye);
     let far_second = (FILTERED || HALF) && dist_eye > 18.;
@@ -199,7 +217,7 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
             sun_ok = open(start,view.sun,sun_mask);
         }
         if sun_ok {
-            light = view.direct * (sun_cos * INV_PI * select(1.,view.sources.clear,FULL));
+            light = view.direct * (sun_cos * INV_PI * select(1.,view.sources.clear,FULL) * sunlight_gain);
         }
     }
     let up = hemisphere(n,sky);
@@ -213,10 +231,10 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
         }
         if sky_ok { light += sky_light(up); }
     }
-    observation=mix(material.colour*light,lake.rgb,lake.w);
+    observation=mix(colour*light,lake.rgb,lake.w);
     light=cached(point,n,light);
     if FULL { light+=local_sum(start,n,what); }
-    return mix(material.colour*light,lake.rgb,lake.w);
+    return mix(colour*light,lake.rgb,lake.w);
 }
 
 fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32,aperture:f32)->vec3f {

@@ -3,12 +3,17 @@ fn uv_at(hit:RayIntersection,at:u32)->vec2f {
     return unpack2x16float(records[at+2])*(1.-b.x-b.y)
         +unpack2x16float(records[at+3])*b.x+unpack2x16float(records[at+4])*b.y;
 }
+// The fourth signed byte of the normal is positive for tiled bark,
+// zero for an opaque cutout and negative for a transmitting cutout.
+fn tile_kind(at:u32)->i32 {
+    return bitcast<i32>(records[at])>>24u;
+}
 // Colour of a face, with what its picture has there.
 fn painted(hit:RayIntersection,at:u32)->vec3f {
-    let solid=records[at]>>24u;
-    if solid==127u { return bark_at(hit,at); }
+    let solid=tile_kind(at);
+    if solid==127 { return bark_at(hit,at); }
     // A twig among cutouts is short. It has one bark.
-    if solid!=0u { return tile_at(records[at+1],uv_at(hit,at)); }
+    if solid>0 { return tile_at(records[at+1],uv_at(hit,at)); }
     let root=unpack4x8unorm(records[at+1]).rgb;
     return root*root*page_at(hit,at).rgb;
 }
@@ -53,7 +58,7 @@ fn tile_at(paint:u32,uv:vec2f)->vec3f {
 }
 fn page_at(hit:RayIntersection,at:u32)->vec4f {
     let page=records[at+1]>>24u;
-    if page==0u || (records[at]>>24u)!=0u { return vec4f(1.); }
+    if page==0u || tile_kind(at)>0 { return vec4f(1.); }
     let uv=uv_at(hit,at);
     let size=textureDimensions(leaves);
     let pixel=clamp(vec2i(uv*vec2f(size)),vec2i(0),vec2i(size)-vec2i(1));
