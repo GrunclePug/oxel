@@ -15,12 +15,16 @@ fn edge(pixel:vec2i, z:f32, tag:f32)->vec4f {
         sum+=d;
         count+=select(0.,1.,d>0.);
     }
-    // A change in colour or shadow alone is not a seam. Depth is reversed.
-    if count==0. || abs(sum/count-z)<=2.e-5*z { return vec4f(0.); }
+    // Across a fold the mean can miss the centre by more than rounding
+    // error. When the actor fills the pixel, use the same depth tolerance
+    // as the front panel below. Keep the tighter test on silhouettes.
+    const PANEL = 0.002;
+    let tolerance=select(2.e-5,PANEL,count==4.);
+    if count==0. || abs(sum/count-z)<=tolerance*z { return vec4f(0.); }
     var front=vec4f(0.);
     for(var i=0;i<4;i++) {
         let d=textureLoad(covered_z,pixel,i);
-        if d>=nearest*0.998 {
+        if d>=nearest*(1.-PANEL) {
             front+=vec4f(textureLoad(covered,pixel,i).rgb,1.);
         }
     }

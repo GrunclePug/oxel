@@ -1732,7 +1732,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
     let run_frames = |bounce: &mut Bounce,
                       direct: f32,
                       diffuse: f32,
-                      seam: bool,
+                      actor_depth: Option<f32>,
                       skies: Option<[&Buffer; 2]>|
      -> Vec<f32> {
         let mut last = Vec::new();
@@ -1741,7 +1741,11 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
             let colour = output.create_view(&Default::default());
             let guide = bounce.filter().unwrap().geometry();
             let tag_raw = half::f16::from_bits(1024 + 2047).to_f64();
-            let tag = if seam { -tag_raw } else { tag_raw };
+            let tag = if actor_depth.is_some() {
+                -tag_raw
+            } else {
+                tag_raw
+            };
             clear_tex(&mut cmd, &colour, Color::BLACK);
             clear_tex(
                 &mut cmd,
@@ -1753,9 +1757,9 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
                     a: tag,
                 },
             );
-            if seam {
-                // Cover all 4 MSAA samples with depth 0.8 (> 0.5 floor) and red 0.5: seam.a = 1.0
-                // so direct_light replaces background with seam.rgb and finish/sun_finish skip it.
+            if let Some(z) = actor_depth {
+                // The four coverage samples carry a distinct raster colour. A depth
+                // discontinuity can bring it in front of the ray-lit centre.
                 clear_tex(
                     &mut cmd,
                     &cov_c,
@@ -1770,7 +1774,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
                     depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                         view: &cov_z,
                         depth_ops: Some(Operations {
-                            load: LoadOp::Clear(0.8),
+                            load: LoadOp::Clear(z),
                             store: StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -1851,7 +1855,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
 
     // 1. Pure sky ambient (no direct sun): contact shade directly under the shelf stays dark,
     // while open floor stays bright on both even (y=8, hp.y=4) and odd (y=10, hp.y=5) half-res rows.
-    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, false, None);
+    let sky = run_frames(&mut half_bounce, 0., std::f32::consts::PI, None, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1865,7 +1869,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
     // 2. Direct sun only: hard solid edge at x = 0.0 (pixel 15 lit vs 17 dark; pixel 16 straddles 0)
     // stays sharp across both even and odd rows.
     half_bounce.forget();
-    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., false, None);
+    let sun = run_frames(&mut half_bounce, std::f32::consts::PI, 0., None, None);
     for row in [8usize, 10usize] {
         let off = row * W as usize;
         assert!(
@@ -1883,7 +1887,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         &mut half_bounce,
         std::f32::consts::PI,
         std::f32::consts::PI,
-        true,
+        Some(0.8),
         None,
     );
     let mid = 8 * W as usize;
@@ -1891,6 +1895,23 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         (seam[mid + 8] - 0.5).abs() < 0.02,
         "full MSAA seam must keep exact seam colour (0.5) without double-lighting, got {:.4}",
         seam[mid + 8]
+    );
+
+    // A fold in cloth can put all the samples a millimetre or two ahead
+    // of the centre at three metres. The same cloth still fills the pixel.
+    half_bounce.forget();
+    let fold = run_frames(
+        &mut half_bounce,
+        std::f32::consts::PI,
+        0.,
+        Some(0.5002),
+        None,
+    );
+    assert!(
+        fold[mid + 15] > 0.98 && fold[mid + 17] < 0.02,
+        "a cloth fold replaced traced sun and shade with coverage colour: {} {}",
+        fold[mid + 15],
+        fold[mid + 17]
     );
 
     // The CPU estimate stays fixed. A change in the measured sky alone
@@ -1912,7 +1933,7 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
         &mut half_bounce,
         0.,
         std::f32::consts::PI,
-        false,
+        None,
         Some([&bright, &dark]),
     );
     let open = cut[mid + 8];

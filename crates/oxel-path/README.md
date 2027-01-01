@@ -67,7 +67,11 @@ On stationary, unjittered surfaces one observation per 4×4 group repeats
 the previous path to detect changing illumination, following
 [Schied et al. (2018)](https://momentsingraphics.de/HPG2018.html).
 At narrow actor seams it resolves mixed coverage from four raster samples
-within one pixel. Elsewhere rays start on the shaded side of a local plane.
+within one pixel. If the actor fills the pixel and the mean depth is within
+the front panel's 0.2% tolerance of the centre, the centre keeps its traced
+lighting. This includes shallow folds between triangles. Partly covered
+silhouettes retain the tighter planar test. Elsewhere rays start on the
+shaded side of a local plane.
 
 ## In another renderer
 
