@@ -152,11 +152,14 @@ fn sunlight(p: vec3f, n: vec3f, what: u32) -> vec3f {
 // The gradient test compares only repeatable observations. Reservoir
 // selection and cache averaging both vary even in an unchanged scene.
 var<private> observation:vec3f;
+// Distance to the first obstruction, used to keep contact shade local.
+var<private> travel:f32;
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
     let limit=select(MOST_CANDIDATES,128u,FILTERED || HALF);
     let hit=trace_to_budget(p,way,what,0u,view.reach,limit);
     let miss=hit.kind==RAY_QUERY_INTERSECTION_NONE;
+    travel=select(hit.t,select(0.,view.reach,way.y>0.),miss);
     let lake=across_water(p,way,select(hit.t,view.reach,miss),what);
     if miss {
         // Only upward sky misses also have a direct sky sample.
