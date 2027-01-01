@@ -52,6 +52,8 @@ params! {
         /// Whoever is still bent over it after this long, with the boots on it and the hands
         /// on the ground, does not get up there. They crawl off it first.
         pub bends: f64 = 1.5, "bends over it for" [0.3..=6., "s", 0.1];
+        /// And whoever leans on it for this long, half upright, never stands by themselves.
+        pub leans: f64 = 3., "leans on it for" [0.5..=10., "s", 0.1];
         /// Whoever is down for longer than this is told of the other way out.
         pub asks: f64 = 7., "is told of the way out after" [1.0..=60., "s", 1.];
         /// Until arms and legs push with all that they have.
