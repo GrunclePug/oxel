@@ -245,19 +245,8 @@ impl Vehicle {
         // Below a walk, point into the turn. An unloaded front wheel
         // aligns with the way its patch will be moving on landing.
         let way = (ride.across - ride.height() * ride.rate + ride.a * ride.turns).atan2(ride.v);
-        // As the fork extends the current load is already less than
-        // the one the hands have felt. Do not bank on the old support.
-        let now = self.wheels[0].normal_load;
-        let lift = (ride.drive * ride.height() / (ride.mass * ride.g * ride.b)).clamp(0., 1.);
-        // The filtered load lags a ramp by one feel of the load.
-        // Extrapolate that fall to the end of the next bar movement.
-        let load = ride.front.load.min(now + lift * (now - ride.front.load));
-        let steers =
-            ease(load * (ride.a + ride.b) / (r.ways.bars.needs * ride.mass * ride.g * ride.b));
-        // As drive consumes the front normal load, a final steer
-        // also leaves yaw momentum which the rear wheel alone cannot
-        // take out. Give up the same share of steering impulse early.
-        let steers = steers * ease((1. - lift) / r.ways.bars.needs);
+        let landing = self.stance.as_deref().expect("a rider").ahead.landing();
+        let steers = ride.purchase(self, r, landing);
         let land = point(way);
         let ahead = land + (rate - land) * steers;
         let course = ride.fork.course + dt * (direct + rolling * (ahead - direct));
