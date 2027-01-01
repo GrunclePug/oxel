@@ -656,34 +656,64 @@ fn on_a_host_a_rider_gets_off_where_there_is_room() -> Result<()> {
 /// Whatever holds them down, the key that puts a vehicle down gets them out.
 #[test]
 fn on_a_host_whoever_lies_under_a_motorcycle_gets_out_by_key() -> Result<()> {
-    let (mut world, mut guests, bike) = dropped(|_| oxel_ground::Column::default(), 0.)?;
-    let person = guests.person(0).context("nobody")?;
-    let under = guests.location(bike, &world).at;
-    let Actor::Feet(who) = &mut guests.entries[person].actor else {
-        unreachable!()
-    };
-    let lies = glam::DQuat::from_rotation_x(-1.5).to_array();
-    who.release(under.translated([0.2, 0.1, 0.]), 0., [0.; 3], lies, [0.; 3]);
-    for tick in 0..(3. / DT) as u32 {
-        // The client of a rider who was thrown off asks for the saddle a little longer.
-        let asks = tick < 30;
-        let mut input = wants(if asks { Kind::Motorcycle } else { Kind::Person });
-        // And still does when they press the key.
-        if tick == 30 {
-            input = wants(Kind::Motorcycle);
-            input.action = Some(crate::Action::Rescue);
+    // Nobody is told to lift one that stands, so the client goes on asking for its saddle.
+    for stands in [false, true] {
+        let (mut world, mut guests, bike) = dropped(|_| oxel_ground::Column::default(), 0.)?;
+        let person = guests.person(0).context("nobody")?;
+        let under = guests.location(bike, &world).at;
+        if stands {
+            let Actor::Rig(rig) = &mut guests.entries[bike].actor else {
+                unreachable!()
+            };
+            rig.body.orientation = [0., 0., 0., 1.];
+            rig.body.position[1] += 0.86 - rig.at().local[1];
+            (rig.body.velocity, rig.body.angular_velocity) = ([0.; 3], [0.; 3]);
+            rig.body.fallen = false;
+            rig.body.side_stand(true);
+            rig.body.sync_wheels();
         }
-        guests.apply(&mut world, 0, input)?;
-        guests.step(&mut world);
+        let Actor::Feet(who) = &mut guests.entries[person].actor else {
+            unreachable!()
+        };
+        let lies = glam::DQuat::from_rotation_x(-1.5).to_array();
+        let aside = if stands { 1.6 } else { 0.2 };
+        who.release(
+            under.translated([aside, 0.1, 0.]),
+            0.,
+            [0.; 3],
+            lies,
+            [0.; 3],
+        );
+        for tick in 0..(3. / DT) as u32 {
+            // The client of a rider who was thrown off asks for the saddle a little longer, and
+            // still does when they press the key.
+            let asks = tick <= 30;
+            let mut input = wants(if asks { Kind::Motorcycle } else { Kind::Person });
+            input.action = (tick == 30).then_some(crate::Action::Rescue);
+            guests.apply(&mut world, 0, input)?;
+            guests.step(&mut world);
+            assert_eq!(
+                guests.lies_down(0, Kind::Motorcycle),
+                !stands,
+                "stands {stands}, tick {tick}: the bike"
+            );
+            let Actor::Feet(who) = &guests.entries[person].actor else {
+                unreachable!()
+            };
+            assert!(
+                tick >= 30 || who.lies(),
+                "stands {stands}: the saddle put them on their feet"
+            );
+            assert!(
+                tick != 30 || !who.lies(),
+                "stands {stands}: the key did nothing"
+            );
+        }
         let Actor::Feet(who) = &guests.entries[person].actor else {
             unreachable!()
         };
-        assert!(!asks || who.lies(), "the saddle put them on their feet");
+        assert!(!who.lies(), "stands {stands}: they still lie there");
     }
-    let Actor::Feet(who) = &guests.entries[person].actor else {
-        unreachable!()
-    };
-    assert!(!who.lies(), "they still lie there");
     Ok(())
 }
 

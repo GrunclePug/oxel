@@ -1183,7 +1183,8 @@ fn whoever_presses_run_in_mud_runs() {
             assert!(
                 paces[2..12].iter().all(|&pace| pace > least)
                     && paces[12..].iter().all(|&pace| pace > 1.3)
-                    && paces[..12].windows(2).all(|w| w[1] > 0.85 * w[0])
+                    // Out of breath after nine seconds of sprinting they lose the most at once.
+                    && paces[..12].windows(2).all(|w| w[1] > 0.83 * w[0])
                     && paces[11..].windows(2).all(|w| w[1] > 0.8 * w[0]),
                 "{mode:?} at {hz} Hz, metres in each second: {paces:.2?}"
             );

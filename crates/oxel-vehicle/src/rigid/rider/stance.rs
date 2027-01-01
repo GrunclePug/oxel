@@ -111,7 +111,6 @@ const BEHIND: f64 = boot::BEHIND;
 pub(super) struct Support {
     pub speed: f64,
     pub steer: f64,
-    pub leaves: bool,
     pub lean: f64,
     pub falling: f64,
     pub slope: f64,
@@ -332,9 +331,9 @@ impl Stance {
             let until = if self.side == 0. { 1. } else { how.until };
             let out = s.speed < until * r.dabs || self.skids(r, s.speed);
             self.side = if out && turns { s.steer.signum() } else { 0. };
-        } else if turns || (s.leaves && s.steer.abs() * r.leans >= r.tips) {
-            // While taking up drive a small bend can already ask
-            // for more bank than the foot would have to catch.
+        } else if turns || s.steer.abs() * r.leans >= r.tips {
+            // A small bend can already ask for more bank than the foot would have to catch. They
+            // stand on that side before they set off.
             self.side = s.steer.signum();
         } else if self.side == 0. {
             let nearer = far(self, -1.) - far(self, 1.);

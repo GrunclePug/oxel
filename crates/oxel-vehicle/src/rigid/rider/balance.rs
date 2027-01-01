@@ -173,7 +173,6 @@ impl Vehicle {
             stance::Support {
                 speed,
                 steer,
-                leaves: self.feels.gas > 0. && !input.brake,
                 lean: ride.lean,
                 falling: ride.rate,
                 slope: ride.road.slope,
