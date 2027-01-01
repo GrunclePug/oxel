@@ -342,3 +342,35 @@ fn a_turn_under_full_drive_begins_on_the_requested_side() {
         }
     }
 }
+
+/// Apply both brakes as soon as the rider has established the bank.
+/// The old full squeeze unloaded the back and put the frame down.
+#[test]
+fn braking_from_a_ten_degree_bend_keeps_the_frame_off_the_road() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        for side in [-1., 1.] {
+            let mut road = Plain::default();
+            let mut v = stands(&fleet::motorcycle(), &road);
+            v.roll_at(10.);
+            let bank = 10_f64.to_radians();
+            for _ in 0..2 * hz {
+                v.step(dt, go(0.15, side * 0.75), &mut road);
+                if side * v.lean()[0] >= bank {
+                    break;
+                }
+            }
+            assert!(side * v.lean()[0] >= bank && !v.fallen);
+            for _ in 0..5 * hz {
+                v.step(dt, brake(), &mut road);
+                assert!(
+                    !v.chassis_grounded && !v.fallen,
+                    "{hz} Hz, side {side}, bank {}°, speed {} m/s",
+                    v.lean()[0].to_degrees(),
+                    v.speed()
+                );
+            }
+            assert!(v.speed() < 0.15);
+        }
+    }
+}
