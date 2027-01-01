@@ -468,7 +468,10 @@ impl Vehicle {
             idle_release: build.aids.idle_release,
             unhurried: controls.help.shifts(controls.keys, &build.aids),
             rider_roll: build.rider.as_ref().map(|r| self.rolls(r)),
-            keeps: build.rider.as_ref().is_some_and(|r| self.shaken(r)),
+            keeps: build
+                .rider
+                .as_ref()
+                .is_some_and(|r| self.shaken(r, hands.controls.steer)),
         };
         self.power.step(hands.controls, around, h);
         if let Some(rider) = riding {

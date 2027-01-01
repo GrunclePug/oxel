@@ -109,7 +109,14 @@ h(F + G) plus wheel precession against gravity and trail to get the
 lean. Blend into this turn as the spin grows relative to road speed.
 
 With pull X each tyre under load N can supply at most
-√((μN)² − X²) to the side. Limit entry to a roll rate that can still
+√((μN)² − X²) to the side. Changing up with a faster crank puts
+extra angular impulse Jₑ Δω through the new ratio. Count its share
+of X over the gear change. Allow for the bend just requested at the
+grips even before the rear tyre takes a side load. Keep this gear
+if losing that force for the shift would take the yaw rate outside
+tolerance, provided there are still revs to spare.
+
+Limit entry to a roll rate that can still
 be arrested, p² ≤ 2α |Δφ| at available deceleration α. On exit it
 is the front tyre that has to act first. An extra force F there
 initially rolls the bike at hF/I rad/s² and changes transverse speed

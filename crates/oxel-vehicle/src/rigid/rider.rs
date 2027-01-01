@@ -329,9 +329,11 @@ impl Vehicle {
 
     /// Hold the gear through rough ground, in flight and where an
     /// upshift would break the rear tyre loose in a bend.
-    pub(super) fn shaken(&self, rider: &Rider) -> bool {
+    pub(super) fn shaken(&self, rider: &Rider, steer: f64) -> bool {
         let pitches = dot(self.angular_velocity, rotate(self.orientation, X)).abs();
-        pitches > rider.ways.hand.shakes || !self.wheels[1].grounded || self.keeps_gear(rider)
+        pitches > rider.ways.hand.shakes
+            || !self.wheels[1].grounded
+            || self.keeps_gear(rider, steer)
     }
 
     /// Torque the rear tyre can spare for spinning a slower crank.

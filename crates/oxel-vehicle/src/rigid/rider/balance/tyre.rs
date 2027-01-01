@@ -231,7 +231,7 @@ impl Vehicle {
     /// the gear change. If that much drive would cost more than one
     /// tolerable yaw error, carry this gear through the bend. Always
     /// let it change up before the engine runs out of revs.
-    pub(in crate::rigid::rider) fn keeps_gear(&self, r: &Rider) -> bool {
+    pub(in crate::rigid::rider) fn keeps_gear(&self, r: &Rider, steer: f64) -> bool {
         let gears = &self.build.gears;
         let motor = &self.power.drive;
         let gear = motor.gear;
@@ -261,7 +261,14 @@ impl Vehicle {
         let left = ((tyre.grip * tyre.load).powi(2) - drive.powi(2))
             .max(0.)
             .sqrt();
-        let lost = (rear.lateral_force.abs() - left).max(0.);
+        // The rider may already have started a bend that is not
+        // yet felt at the back. By the time the clutch rejoins
+        // the rear has to support its share of that bend too.
+        let trail = if tyre.camber == 0. { r.trail } else { 1. };
+        let moves = (steer.clamp(-1., 1.) - self.feels.aims).abs().min(1.);
+        let ask = moves * r.trusts * trail;
+        let bend = ask * tyre.load * tyre.grip;
+        let lost = (rear.lateral_force.abs().max(bend) - left).max(0.);
         let com = self.local_com();
         let [_, y, b] = sub(com, rear.local_position());
         let a = self.wheels[0].local_position()[2] - com[2];
@@ -299,4 +306,33 @@ fn a_spinning_tread_shears_one_patch_in_the_direction_of_slip() {
     }
     assert_eq!(soil.drift(0., v, 0.25), 0.);
     assert_eq!(soil.drift(held, v, 0.), 0.);
+}
+
+#[test]
+fn a_press_can_claim_the_rear_grip_before_the_tread_turns() {
+    let mut v = Vehicle::new(crate::fleet::motorcycle());
+    let r = v.build.rider.unwrap();
+    let gears = &v.build.gears;
+    let ratio = gears.ratio(2, false);
+    v.power.drive.gear = 2;
+    v.power.drive.crank = 48. * ratio;
+    v.feels.gas = 0.35;
+    v.stance.as_deref_mut().unwrap().knows[1] = Some([0.25, 0.5, 0.6]);
+    let rear = &mut v.wheels[1];
+    rear.omega = 48.;
+    rear.normal_load = 2000.;
+    rear.torque = 250.;
+    rear.tractive_force = 750.;
+    // No side force yet. In the next ratio the excess spin of
+    // the crank would take all the side force the bend will need.
+    assert!(!v.keeps_gear(&r, 0.));
+    for turn in [-1., 1.] {
+        assert!(v.keeps_gear(&r, turn));
+        v.feels.aims = turn;
+        assert!(!v.keeps_gear(&r, turn));
+        v.feels.aims = 0.;
+    }
+    // A turn may postpone an upshift, never run it past redline.
+    v.wheels[1].omega = gears.shifts[1] / ratio;
+    assert!(!v.keeps_gear(&r, 1.));
 }
