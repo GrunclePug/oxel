@@ -6,6 +6,35 @@ use super::{
     surface::{self, Material, Surface},
 };
 use crate::{forest::Edge, math::DVec3};
+use oxel_systems::{params, params::unit};
+
+params! {
+    /// The fresh cross section, from its heart to the light inner bark.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct EndGrain {
+        /// Red reflectance of the strip just inside the bark, in linear light.
+        pub red: f64 = 0.84, "inner bark red" [0.0..=1., unit::PERCENT, 0.01];
+        /// Green reflectance of the strip just inside the bark, in linear light.
+        pub green: f64 = 0.61, "inner bark green" [0.0..=1., unit::PERCENT, 0.01];
+        /// Blue reflectance of the strip just inside the bark, in linear light.
+        pub blue: f64 = 0.32, "inner bark blue" [0.0..=1., unit::PERCENT, 0.01];
+        /// The inner bark takes up this share of the radius on a thin stem.
+        pub share: f64 = 0.03, "share of inner bark" [0.0..=0.1, unit::PERCENT, 0.005];
+        /// On a thicker stem the light strip grows no wider than this, m.
+        pub width: f64 = 0.005, "widest inner bark" [0.0..=0.02, unit::MILLIMETRE, 0.0005];
+        /// How much of the picture of growth rings fits across the cut.
+        pub rings: f64 = 0.87, "width of grain" [0.5..=1., unit::PERCENT, 0.01];
+    }
+}
+
+impl EndGrain {
+    fn colour(self) -> [f32; 3] {
+        [self.red, self.green, self.blue].map(|c| c as f32)
+    }
+    fn width(self, radius: f64) -> f64 {
+        (self.share * radius).min(self.width)
+    }
+}
 
 /// The stem, any second leader and the roots of one mesh, without the crown.
 /// Many cuts in one class of tree can share these.
@@ -78,6 +107,11 @@ impl Timber {
 
     /// Heights in the axes of this mesh, before the renderer stretches it.
     pub fn between(&self, span: [f32; 2], ends: [Edge; 2]) -> Vec<Part> {
+        self.section(span, ends, EndGrain::default())
+    }
+
+    /// Like [Self::between], with this wood's inner bark and growth rings.
+    pub fn section(&self, span: [f32; 2], ends: [Edge; 2], grain: EndGrain) -> Vec<Part> {
         let planes = [0, 1].map(|i| {
             if ends[i] == Edge::Grown {
                 [f32::NEG_INFINITY, f32::INFINITY][i]
@@ -95,7 +129,7 @@ impl Timber {
         }
         for (i, rim) in rims.into_iter().enumerate() {
             if ends[i] != Edge::Grown {
-                rim.close(&mut out, i == 1, ends[i] == Edge::Sawn);
+                rim.close(&mut out, i == 1, ends[i] == Edge::Sawn, grain);
             }
         }
         out
@@ -209,14 +243,14 @@ impl Rim {
         }
     }
 
-    fn close(self, parts: &mut Vec<Part>, up: bool, sawn: bool) {
+    fn close(self, parts: &mut Vec<Part>, up: bool, sawn: bool, grain: EndGrain) {
         let material = if sawn {
             surface::bare(Surface::Rings, "sawn")
         } else {
             surface::bare(Surface::Wood, "torn")
         };
         let mut wood = Skin::new(material);
-        let pale = [0.84, 0.61, 0.32];
+        let pale = grain.colour();
         let mut bark = Skin::new(Material::plain(Surface::Rings, pale, pale));
         if !self.main.is_empty() {
             let centre = self.main.iter().map(|e| e[0]).sum::<DVec3>() / self.main.len() as f64;
@@ -227,20 +261,21 @@ impl Rim {
                 .sum::<f64>()
                 / self.main.len() as f64;
             // A few millimetres of inner bark, thinner on a sapling.
-            let width = if sawn { (0.03 * radius).min(0.005) } else { 0. };
+            let width = if sawn { grain.width(radius) } else { 0. };
             let inset = |p: DVec3| p + (centre - p).normalize_or_zero() * width;
             let end = End {
                 centre,
                 radius,
                 up,
                 limb: 0,
+                rings: grain.rings,
             };
             let heart = end.vertex(&mut wood, centre);
             for &[a, b] in &self.main {
                 let [p, q] = [a, b].map(inset);
                 let [c, d] = [p, q].map(|v| end.vertex(&mut wood, v));
                 wood.face(heart, d, c);
-                if sawn {
+                if width > 0. {
                     let [a, b, p, q] = [a, b, p, q].map(|v| end.vertex(&mut bark, v));
                     bark.face(a, p, b);
                     bark.face(b, p, q);
@@ -248,7 +283,7 @@ impl Rim {
             }
         }
         if !self.more.is_empty() {
-            self.cover(&mut wood, up);
+            self.cover(&mut wood, up, grain.rings);
         }
         for part in [wood.part, bark.part] {
             if !part.indices.is_empty() {
@@ -263,6 +298,7 @@ struct End {
     radius: f64,
     up: bool,
     limb: u16,
+    rings: f64,
 }
 
 impl End {
@@ -275,7 +311,7 @@ impl End {
         let dir = if self.up { 1. } else { -1. };
         let q = ((p - self.centre) / self.radius.max(1e-6)).clamp_length_max(1.);
         // The dark outer bark on the page is outside the cut surface.
-        let uv = [q.x, q.z].map(|s| extent * (0.5 + 0.435 * s));
+        let uv = [q.x, q.z].map(|s| 0.5 * extent * (1. + self.rings * s));
         let hangs = if self.limb == ROOT { 0. } else { p.y };
         skin.vertex(p.to_array(), [0., dir, 0.], uv, hangs, self.limb, 0.)
     }
@@ -370,7 +406,7 @@ fn bands(paths: &[(u16, Vec<DVec3>)], mut show: impl FnMut(usize, [DVec3; 4])) {
 // A root dives into the stem and two leaders may still touch at a fork.
 // Cover only the portion outside the first leader, already closed above.
 impl Rim {
-    fn cover(self, wood: &mut Skin, up: bool) {
+    fn cover(self, wood: &mut Skin, up: bool, rings: f64) {
         let mut paths = contours(self.main.into_iter().map(|e| (0, e)).collect());
         paths.extend(contours(self.more));
         let ends: Vec<_> = paths
@@ -383,6 +419,7 @@ impl Rim {
                     radius,
                     up,
                     limb,
+                    rings,
                 }
             })
             .collect();
@@ -395,5 +432,52 @@ impl Rim {
             wood.face(a, b, c);
             wood.face(a, c, d);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Tree,
+        shape::{Detail, Dress, mesh},
+        species::PINE,
+    };
+
+    #[test]
+    fn the_inner_bark_keeps_its_width_and_tint() {
+        let tree = Tree::new(&PINE, 0.48, 20.);
+        let parts = mesh(
+            &tree,
+            2,
+            Detail::Near,
+            Dress {
+                leaves: 1.,
+                snow: 0.,
+            },
+        );
+        let wood = Timber::of(&parts);
+        for width in [0.002, 0.007] {
+            let grain = EndGrain {
+                width,
+                share: 0.08,
+                red: 0.59,
+                green: 0.44,
+                blue: 0.24,
+                ..EndGrain::default()
+            };
+            let closed = wood.section([0., 1.4], [Edge::Grown, Edge::Sawn], grain);
+            let rim = closed
+                .iter()
+                .find(|p| p.material.surface == Surface::Rings && p.material.pages.is_none())
+                .unwrap();
+            assert_eq!(rim.material.low, grain.colour());
+            assert!(!rim.indices.is_empty());
+            for &[a, b, p, q] in rim.vertices.as_chunks::<4>().0 {
+                for (outer, inner) in [(a, p), (b, q)] {
+                    assert!((point(outer).distance(point(inner)) - width).abs() < 1e-6);
+                }
+            }
+        }
     }
 }

@@ -1378,10 +1378,14 @@ impl Grown {
             copy.bend = flat(swing.top(&shape.sway) * piece.sways);
             copy.bows = shape.sway.power as f32;
         }
-        if let Some(cut) = self
-            .cuts
-            .get(gpu, &mut self.crowd, class, piece, shape.number, stretch)
-        {
+        if let Some(cut) = self.cuts.get(
+            gpu,
+            &mut self.crowd,
+            class,
+            piece,
+            shape.number,
+            (stretch[1], seen.grain),
+        ) {
             // A rigid stump needs only its rotation. In particular, it
             // needn't take a place among the 96 bodies bent for rays.
             if !cut.branches
@@ -1655,6 +1659,7 @@ mod tests {
         Seen {
             plan: lake(),
             lush: Lush::default(),
+            grain: Default::default(),
             known: Arc::default(),
             pieces: Arc::default(),
             places: Arc::default(),

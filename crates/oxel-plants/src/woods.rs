@@ -10,6 +10,7 @@ use crate::{
     forest::{BlastWave, Drawn, Exhaust, Forest, Hold, Meet},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
+    shape::EndGrain,
 };
 use oxel_ground::{
     CELL, Column, Domain, Location,
@@ -180,6 +181,7 @@ pub struct Woods {
     /// Chips, leaves and crumbs, and what frames may still show of them.
     bits: Bits,
     flies: Tuned<Flies>,
+    grain: Tuned<EndGrain>,
     meet: Tuned<Meet>,
     applied_meet: Meet,
     exhaust: Tuned<Exhaust>,
@@ -194,6 +196,8 @@ pub struct Woods {
 pub struct Seen {
     pub plan: &'static Plan,
     pub lush: Lush,
+    /// How the wood exposed by a saw looks.
+    pub grain: EndGrain,
     /// Who stands on the tiles that somebody planted or changed.
     pub known: Known,
     /// Whatever moved, one by one.
@@ -267,6 +271,7 @@ impl Params for Woods {
         to.group("woods", |to| self.lush.params(to));
         to.group("winch", |to| self.tuning.params(to));
         to.group("broken trees", |to| self.flies.params(to));
+        to.group("sawn ends", |to| self.grain.params(to));
         to.group("falling trees", |to| self.meet.params(to));
         to.group("rocket exhaust", |to| self.exhaust.params(to));
         to.group("tree strength", |to| self.hold.params(to));
@@ -326,6 +331,7 @@ impl Woods {
             turned: Default::default(),
             bits: Bits::default(),
             flies: Tuned::default(),
+            grain: Tuned::default(),
             meet: Tuned::default(),
             applied_meet: Meet::default(),
             exhaust: Tuned::default(),
@@ -555,6 +561,7 @@ impl Woods {
         Seen {
             plan: self.plan,
             lush: self.grows,
+            grain: *self.grain,
             flown,
             ahead: 0.,
             known: self.known.clone(),

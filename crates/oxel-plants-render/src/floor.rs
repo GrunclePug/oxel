@@ -904,6 +904,7 @@ mod tests {
         let seen = Seen {
             plan: &MEADOW,
             lush: Lush::default(),
+            grain: Default::default(),
             known: Arc::default(),
             pieces: Arc::default(),
             places: Arc::default(),

@@ -4,7 +4,7 @@ use super::{Class, Crowd, Drawn, Gpu, HashMap, Model, torn};
 use crate::class::{corners, skirt};
 use oxel_plants::{
     forest::Edge,
-    shape::{Detail, Timber},
+    shape::{Detail, EndGrain, Timber},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,6 +12,7 @@ struct Key {
     class: Class,
     span: [f32; 2],
     ends: [Edge; 2],
+    grain: EndGrain,
 }
 
 #[derive(Clone, Copy)]
@@ -36,14 +37,19 @@ impl Sections {
         class: Class,
         piece: &Drawn,
         source: usize,
-        [_, up]: [f32; 2],
+        (up, grain): (f32, EndGrain),
     ) -> Option<Section> {
         let ends = piece.ends;
         if ends == [Edge::Grown; 2] {
             return None;
         }
         let span = piece.span().map(|z| z as f32 / up);
-        let key = Key { class, span, ends };
+        let key = Key {
+            class,
+            span,
+            ends,
+            grain,
+        };
         let slot = piece.slot.index();
         let old = self.slots.get(&slot);
         if let Some(&section) = old
@@ -61,10 +67,10 @@ impl Sections {
         let mut branches = false;
         let levels: Vec<_> = source_wood
             .iter()
-            .zip([0.032, 0.13, 0.5, f32::INFINITY])
-            .map(|(tree, until)| {
+            .zip([Detail::Near, Detail::Middle, Detail::Far, Detail::Distant])
+            .map(|(tree, detail)| {
                 branches |= tree.has_branches(span);
-                let parts = tree.between(span, ends);
+                let parts = tree.section(span, ends, grain);
                 let (mut verts, mut faces) = corners(&parts, &mut coats, None);
                 for v in &mut verts {
                     v.core = true;
@@ -75,7 +81,7 @@ impl Sections {
                     skirt(&mut verts, &mut faces, 0, base);
                 }
                 // One set of opaque triangles even during a change of level.
-                torn::whole(verts, faces, until)
+                torn::whole(verts, faces, class.until(detail))
             })
             .collect();
         let model = Model::new(&levels, gpu.rays).along(crowd, source);

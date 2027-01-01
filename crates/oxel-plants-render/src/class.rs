@@ -128,6 +128,30 @@ impl Class {
     fn sheds(&self) -> bool {
         matches!(self.kind.shape, "birch" | "oak" | "hazel")
     }
+    /// Metres across a pixel at the handover to the next coarser tree.
+    /// A cut stem and the crown it still carries change at the same distance.
+    pub(crate) fn until(&self, level: Detail) -> f32 {
+        let (winter, dead) = (self.key.6, DEAD[self.key.4] > 0.);
+        match level {
+            Detail::Near if winter && self.sheds() => 0.04,
+            Detail::Near => 0.032,
+            // A five-metre frond reduced to two arches differs from
+            // the full curve by up to 16 cm between the joints.
+            Detail::Middle if self.kind.palm > 0. => 0.17,
+            // Exposed tips of a snag or a bare winter branch stay visible longer.
+            Detail::Middle if dead => 0.24,
+            Detail::Middle if winter => 0.21,
+            Detail::Middle => 0.13,
+            Detail::Far if dead => 0.76,
+            Detail::Far if winter && self.sheds() => 0.78,
+            // A hazel stool is broad and nearly round, with little
+            // overlap between its several leaders from above.
+            Detail::Far if winter || self.kind.shape == "hazel" => 0.65,
+            Detail::Far if self.kind.shape == "spruce" => 0.55,
+            Detail::Far => 0.5,
+            Detail::Distant => f32::INFINITY,
+        }
+    }
     pub(crate) fn model(&self, tree: &Tree) -> TreeModel {
         let winter = self.key.6;
         // As much snow as it can hold. Less of it shows less.
@@ -141,7 +165,6 @@ impl Class {
     /// Some of its levels of detail, on any thread.
     pub fn draw(&self, wanted: Levels) -> Drawing {
         let (tree, looks, winter) = (self.tree(), self.key.5, self.key.6);
-        let sheds = self.sheds();
         let bow = Bow::new(&tree, looks);
         let mut coats = vec![];
         let mut shoots = vec![];
@@ -202,38 +225,16 @@ impl Class {
         let bare = (snag && wanted == Levels::Afar).then(|| level(Detail::Middle, 0., 0., 1.));
         let mut levels = vec![];
         if wanted == Levels::Finest {
-            let until = if winter && sheds { 0.04 } else { 0.032 };
-            levels.push(level(Detail::Near, until, 0.015, 0.3));
+            levels.push(level(Detail::Near, self.until(Detail::Near), 0.015, 0.3));
         }
         if matches!(wanted, Levels::Most | Levels::Middle) {
-            // A five-metre frond reduced to two arches differs from
-            // the full curve by up to 16 cm between the joints.
-            let until = if tree.kind.palm > 0. {
-                0.17
-            } else if tree.dead > 0. || winter {
-                // The few exposed tips of a snag or a bare winter
-                // branch stay visible to a greater distance.
-                if tree.dead > 0. { 0.24 } else { 0.21 }
-            } else {
-                0.13
-            };
-            levels.push(level(Detail::Middle, until, 0.07, 0.4));
+            levels.push(level(Detail::Middle, self.until(Detail::Middle), 0.07, 0.4));
         }
         if matches!(wanted, Levels::Most | Levels::Afar) {
-            // A hazel stool is broad and nearly round, with little
-            // overlap between its several leaders from above.
-            let until = match tree.kind.shape {
-                _ if tree.dead > 0. => 0.76,
-                _ if winter && sheds => 0.78,
-                _ if winter => 0.65,
-                "hazel" => 0.65,
-                "spruce" => 0.55,
-                _ => 0.5,
-            };
-            let far = level(Detail::Far, until, 0.4, 0.3);
+            let far = level(Detail::Far, self.until(Detail::Far), 0.4, 0.3);
             // These last sprays have already replaced most of the
             // crown. Dropping more of them spreads the rest past its edge.
-            let last = level(Detail::Distant, f32::INFINITY, 1., 1.);
+            let last = level(Detail::Distant, self.until(Detail::Distant), 1., 1.);
 
             levels.extend([far, last]);
         }
