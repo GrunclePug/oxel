@@ -149,6 +149,14 @@ must overcome the trail and spin of the front wheel. Both the fork and
 the trunk exchange momentum with the frame. All loads still go through the
 ordinary contact and joint solvers.
 
+In flight, turning the spinning front wheel trades roll and yaw
+momentum with the frame. Estimate the time to the ground from the
+lower tyre's clearance and the vertical speed of the mass centre.
+Try a constant steering rate in each half of that flight. The final
+bank, roll rate, yaw rate and both sideways patch speeds depend
+linearly on these two rates to first order. Minimize those five
+errors and the two efforts, then ask the hands for the first rate.
+
 On landing, both tyre loads can rise faster than the rider feels them.
 In steady pitch the front load would be (bN − hX)/(a + b), with drive X
 and total normal load N. Use at least the weight for N. When both tyres

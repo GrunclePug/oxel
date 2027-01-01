@@ -8,6 +8,7 @@ use std::array::from_fn;
 use tyre::Tyre;
 
 mod feedback;
+mod flight;
 mod fork;
 mod intent;
 mod model;
@@ -248,6 +249,11 @@ impl Vehicle {
         let landing = self.stance.as_deref().expect("a rider").ahead.landing();
         let steers = ride.purchase(self, r, landing);
         let land = point(way);
+        let land = if landing {
+            ride.flight(self, r, ground, land)
+        } else {
+            land
+        };
         let ahead = land + (rate - land) * steers;
         let course = ride.fork.course + dt * (direct + rolling * (ahead - direct));
         let angle = ride.fork.turn(self, r, course, dt);
