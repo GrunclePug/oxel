@@ -1174,6 +1174,9 @@ pub struct Atlas {
     /// Time of this tick in s, for what ages while it rests.
     pub now: f64,
     pub driver: Key,
+    /// The last tiles it was in, the present one first. They only tell which ground to work
+    /// out ahead, so no save needs them.
+    trail: [Option<Key>; 5],
     /// Time of the last crossing of a tile by the main simulation centre.
     travelling: Option<f64>,
     pub(crate) pickup: bool,
@@ -1271,6 +1274,7 @@ impl Atlas {
             refreshed: 0,
             now: 0.,
             driver: [0; 2],
+            trail: [None; 5],
             travelling: Some(0.),
             pickup: false,
             resolution: Coverage::default(),
@@ -1741,6 +1745,39 @@ impl Atlas {
         }
         self.activate_tiles(centre);
     }
+    /// Have the ground worked out that comes into reach if the driver goes on like this for as
+    /// many tiles as it remembers.
+    fn look_ahead(&mut self, a: Key, y: f64) {
+        self.trail.rotate_right(1);
+        self.trail[0] = Some(a);
+        // Whoever is put somewhere else comes from nowhere.
+        if self.trail[1].is_some_and(|last| distance(last, a) > 3) {
+            self.trail = [None; 5];
+            self.trail[0] = Some(a);
+        }
+        let Some(from) = self.trail[4] else { return };
+        if self.site.walls().is_some() {
+            return;
+        }
+        let there = [0, 1].map(|k| 2 * a[k] - from[k]);
+        let mut keys = Vec::new();
+        self.resolution.around(&self.site, there, y, &mut |key, _| {
+            if !self.ids.contains_key(&key) && self.site.is_new(key) {
+                keys.push(key);
+            }
+        });
+        if keys.is_empty() {
+            return;
+        }
+        keys.sort_unstable_by_key(|&key| (distance(key, a), key));
+        keys.dedup();
+        let site = self.site.clone();
+        crate::workers::ahead(move || {
+            for key in keys.into_iter().filter(|&key| site.is_new(key)) {
+                site.tile(key);
+            }
+        });
+    }
     fn activate_tiles(&mut self, centre: Location) {
         let a = tile(centre.cell);
         let moved = self.driver != a;
@@ -1759,6 +1796,9 @@ impl Atlas {
             return;
         }
         self.driver = a;
+        if moved {
+            self.look_ahead(a, y);
+        }
         self.replan = false;
         while let Some(k) = self.climate.due() {
             let i = self.ensure(k, 0);

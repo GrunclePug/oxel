@@ -4,7 +4,7 @@
 mod fleet;
 use crate::{
     CELL, Location,
-    atlas::{Atlas, Key, KeyMap, Patch, add, distance, tile},
+    atlas::{Atlas, Key, KeyMap, Patch, SIDE, add, distance, tile},
 };
 pub(crate) use fleet::{Fleet, check_contact};
 use oxel_systems::{ground::Reaction, math::cross};
@@ -361,8 +361,17 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
     // The tiles lie in the order they were loaded in, which an observer has
     // a part in. A sum in that order would let the truck feel the camera.
     fleet.tiles.sort_unstable_by_key(|&k| map.patches[k].key);
+    let alone = map.floats.cells.is_empty() && map.kept.is_empty();
+    let bodies = |cell: Key| {
+        #[cfg(test)]
+        tests::ASKED.with(|n| n.set(n.get() + 1));
+        map.floats.at(cell).map_or(0., |f| f.depth) + map.kept.at(cell)
+    };
     for &k in &fleet.tiles {
         let t = &map.patches[k];
+        // What bodies hold back in the cells of this tile. Up to five faces ask for each, and a
+        // quay fills whole tiles.
+        let mut known = [f64::NAN; SIDE * SIDE];
         let holders = fleet.holders(t.key, &map.holders);
         let shared = holders.iter().any(|h| h.first != first);
         for (i, c) in t.data.iter().enumerate() {
@@ -371,16 +380,17 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
             }
             debug_assert_eq!(t.level, 0);
             let p = t.point(i);
-            let here = map.floats.find(p.cell);
             let mut arm = None;
             for (dx, dz, axis) in [(-1, 0, 0), (1, 0, 0), (0, -1, 1), (0, 1, 1)] {
                 // Most faces are inside this tile. Only the outer ring
                 // needs the map, including a change of pitch at a seam.
                 let neighbour = add(p.cell, dx, dz);
-                let other = if crate::atlas::tile(neighbour) == t.key {
-                    &t.data[t.index(neighbour)].env
+                let within = tile(neighbour) == t.key;
+                let (spot, other) = if within {
+                    let j = t.index(neighbour);
+                    (j, &t.data[j].env)
                 } else if let Some((j, k)) = map.index(neighbour) {
-                    &map.patches[j].data[k].env
+                    (k, &map.patches[j].data[k].env)
                 } else {
                     continue;
                 };
@@ -390,12 +400,22 @@ fn footprint(map: &Atlas, fleet: &mut Fleet, centre: Location, first: usize) -> 
                 }
                 // Most faces of a floating hull have nothing to do
                 // with the vehicle. Ask who owns the rest only once.
-                let own = if map.floats.cells.is_empty() && map.kept.is_empty() {
+                let own = if alone {
                     1.
                 } else {
-                    let [a, b] = map.floats.depths([here, map.floats.find(neighbour)]);
-                    let theirs = [a + map.kept.at(p.cell), b + map.kept.at(neighbour)];
-                    1. - part(theirs, [c.env.displacement, other.displacement])
+                    let mut ask = |i: usize, cell: Key| {
+                        if known[i].is_nan() {
+                            known[i] = bodies(cell);
+                        }
+                        known[i]
+                    };
+                    let here = ask(i, p.cell);
+                    let there = if within {
+                        ask(spot, neighbour)
+                    } else {
+                        bodies(neighbour)
+                    };
+                    1. - part([here, there], [c.env.displacement, other.displacement])
                 };
                 if own == 0. {
                     continue;
@@ -468,6 +488,48 @@ impl Prediction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    std::thread_local! {
+        /// How often a footprint looked up what bodies hold back in a cell.
+        pub(super) static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Each face of a hull that fills a tile asked for both of its cells.
+    #[test]
+    fn a_footprint_asks_once_for_each_cell_that_a_hull_fills() {
+        let mut map = Atlas::new(crate::site::Site::new(std::sync::Arc::new(
+            crate::TestBed::default(),
+        )));
+        let mut cells = Vec::new();
+        for key in [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1]] {
+            let k = map.ensure(key, 0);
+            let t = &mut map.patches[k];
+            t.contacted = key == [0, 0];
+            for i in 0..t.data.len() {
+                t.data[i] = Default::default();
+                t.data[i].env.water.depth = 1.;
+                if !t.contacted {
+                    continue;
+                }
+                let body = Afloat {
+                    cell: t.point(i).cell,
+                    depth: 0.1,
+                    level: 1.,
+                };
+                t.data[i].env.displacement = body.depth;
+                t.data[i].env.displacement_level_m = Some(body.level);
+                cells.push(body);
+            }
+        }
+        cells.sort_unstable_by_key(|f| f.cell);
+        map.floats = Floats::new(cells, Floats::default()).0;
+        let mut fleet = Fleet::default();
+        fleet.select(&map, None);
+        ASKED.set(0);
+        let load = footprint(&map, &mut fleet, Location::ZERO, 0);
+        assert_eq!([load.force, load.torque], [[0.; 3]; 2]);
+        assert_eq!(ASKED.get(), SIDE * SIDE + 4 * SIDE);
+    }
 
     /// A wall from a saved world and a body that the world has put away share a cell. The
     /// wall comes back first. The other found water in its place then.

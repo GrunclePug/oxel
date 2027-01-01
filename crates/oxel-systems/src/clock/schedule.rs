@@ -10,6 +10,16 @@ const EVENS: f64 = 0.1;
 const CATCHES: f64 = 0.15;
 /// Real time in seconds in which the picture comes to the moment that it should show.
 const NEARER: f64 = 0.3;
+/// Share by which the world runs too slowly when the picture takes all of the care below.
+const SLOW: f64 = 0.1;
+/// Seconds that the poses in hand last beyond the next tick then,
+const SPARE: f64 = 0.05;
+/// in which the picture comes to the pace for that,
+const EASES: f64 = 0.03;
+/// and the longest time that a frame trails the newest tick.
+const SLOWEST: f64 = 0.4;
+/// With more poses in hand than that the picture may catch up as fast as ever.
+const CATCHES_UP: f64 = 1.1;
 /// Seconds between two frames before anybody has measured them.
 const FRAME: f64 = 1. / 60.;
 /// Beyond this much delay the past is dropped instead of caught up, in seconds.
@@ -185,6 +195,11 @@ pub(super) struct Playhead {
     /// Minimum interpolation reserve and headroom above the usual delay, in real seconds.
     reserve_floor: f64,
     reserve_margin: f64,
+    /// When the newest tick was ready, and the usual time between two of them.
+    ready: f64,
+    usual: f64,
+    /// Highest pace at which the poses in hand last until the next tick.
+    pace: f64,
 }
 
 impl Playhead {
@@ -204,6 +219,9 @@ impl Playhead {
             turns: false,
             reserve_floor: 0.,
             reserve_margin: 0.,
+            ready: now,
+            usual: tick,
+            pace: 1.,
         }
     }
     /// Reserve interpolation room in real seconds so a single late step does not
@@ -219,6 +237,10 @@ impl Playhead {
         self.reserve_floor = clean(floor_s);
         self.reserve_margin = clean(headroom_s);
     }
+    /// How much of the care for slow motion the picture needs, from 0 to 1.
+    fn slow(&self) -> f64 {
+        ((1. - self.motion_rate) / SLOW).clamp(0., 1.)
+    }
     fn target_delay(&self) -> f64 {
         let floor = self.reserve_floor * self.speed;
         let margin = self.reserve_margin * self.speed;
@@ -228,7 +250,13 @@ impl Playhead {
         if margin > 0. && self.motion_rate < 0.95 {
             delay = self.needs.iter().copied().fold(delay, f64::max);
         }
-        (delay + margin).max(floor).min(PATIENCE)
+        let delay = (delay + margin).max(floor).min(PATIENCE);
+        if self.reserve_floor > 0. {
+            // One tick may take twice as long as usual.
+            (delay + self.slow() * self.usual).min(SLOWEST)
+        } else {
+            delay
+        }
     }
     /// The clock goes at this speed from `now` on.
     pub fn set_speed(&mut self, speed: f64, now: f64) {
@@ -237,6 +265,7 @@ impl Playhead {
         }
         self.frame *= speed / self.speed;
         self.frame_gap *= speed / self.speed;
+        self.usual *= speed / self.speed;
         self.needs = [0.; SLOTS];
         self.motion_rate = 1.;
         (self.speed, self.since, self.turns) = (speed, now, true);
@@ -251,6 +280,10 @@ impl Playhead {
         if stamp - gap < self.since {
             return;
         }
+        // One hitch says little about the ticks after it.
+        let since = (ready - self.ready).clamp(0., 2.5 * self.usual);
+        self.usual += 0.5 * (since - self.usual);
+        self.ready = ready;
         let slot = self.slot_at(ready);
         let place = |slot: i64| slot.rem_euclid(SLOTS as i64) as usize;
         for empty in (self.slot + 1..=slot).take(SLOTS) {
@@ -272,7 +305,8 @@ impl Playhead {
     /// Sample the reconstructed clock in seconds of simulation. Published
     /// ticks can cover different fractions of their scheduled wall slots.
     pub fn sample(&mut self, now: f64, stamp: f64, latest: f64, rate: f64) -> f64 {
-        let elapsed = (now - self.now).max(0.);
+        let last_frame = self.now;
+        let elapsed = (now - last_frame).max(0.);
         let stalled = self.reserve_floor > 0.
             && elapsed > LATE * self.frame
             && elapsed > 1.5 * self.frame_gap;
@@ -325,6 +359,28 @@ impl Playhead {
             latest - tail * (remaining / tail - 1.).exp()
         } else {
             latest
+        };
+        // In slow motion a few long ticks in a row bring less than the pace of the last second
+        // takes, and the picture would stand still before each of them. The poses in hand
+        // have to last until the next tick is usually there. That slows the picture evenly,
+        // and not at the end of each tick.
+        let spare = self.slow() * SPARE * self.speed;
+        let limit = if self.reserve_floor > 0.
+            && !turning
+            && !stalled
+            && dt > 0.
+            && dt <= FORGET * self.speed
+            && spare > 1e-4 * self.speed
+        {
+            let left = (latest - self.motion).max(0.);
+            let wait = (self.ready + self.usual - last_frame).max(0.) + spare;
+            let eased = -(-dt / (EASES * self.speed)).exp_m1();
+            self.pace += ((left / wait).min(CATCHES_UP) - self.pace) * eased;
+            let last = -left * (-4. * dt / spare).exp_m1();
+            limit.min(self.motion + last.min(self.pace * dt))
+        } else {
+            self.pace = 1.;
+            limit
         };
         self.motion = next.min(limit).max(self.motion);
         self.motion
@@ -627,6 +683,94 @@ mod tests {
                 "{off} of {} frames uneven at {display} Hz (rate {mean})",
                 steady.len() - 1
             );
+        }
+    }
+
+    /// What each tick of two recorded drives took on the thread of the world, with the read of
+    /// the picture. The game ran at half and at three quarters of real time.
+    const RECORDED_MS: [[f64; 96]; 2] = [
+        [
+            65.4, 51.7, 60.6, 72.6, 74.2, 59.7, 69.2, 60.6, 93.7, 86.5, 51.5, 68.1, 73.4, 73.9,
+            75.3, 91.2, 53.8, 49.5, 75.7, 85.2, 64.9, 71.5, 68.5, 51.1, 73.2, 77.5, 87.1, 59.9,
+            78.1, 73.0, 80.0, 62.5, 61.2, 73.4, 71.8, 66.3, 79.9, 72.5, 61.8, 78.7, 126.9, 57.1,
+            138.5, 65.2, 68.8, 77.1, 72.2, 71.2, 72.2, 76.4, 58.6, 66.4, 65.8, 88.3, 63.2, 73.7,
+            66.8, 71.1, 70.6, 57.9, 73.5, 65.9, 63.1, 64.6, 73.9, 66.4, 77.6, 66.1, 111.9, 77.3,
+            65.7, 68.4, 64.1, 58.5, 59.1, 63.7, 51.9, 49.1, 58.1, 63.2, 53.8, 62.8, 55.8, 45.2,
+            67.1, 49.8, 53.8, 66.9, 63.6, 56.2, 54.8, 68.4, 64.1, 59.2, 66.3, 67.0,
+        ],
+        [
+            51.2, 46.1, 45.3, 65.4, 74.3, 57.5, 69.9, 58.2, 55.0, 64.6, 33.9, 58.2, 64.6, 50.1,
+            47.9, 56.2, 37.3, 40.4, 49.2, 42.5, 42.5, 43.2, 46.9, 33.5, 38.7, 30.5, 49.2, 35.6,
+            47.7, 44.6, 31.2, 32.9, 33.7, 29.3, 38.6, 41.9, 45.4, 31.9, 42.3, 39.4, 41.6, 46.7,
+            43.3, 42.3, 36.7, 32.4, 36.0, 42.7, 37.6, 32.9, 31.9, 30.7, 30.1, 28.8, 38.6, 34.0,
+            39.7, 38.8, 36.9, 34.0, 42.3, 35.2, 38.8, 58.9, 45.8, 43.8, 58.1, 44.2, 44.2, 33.9,
+            40.3, 48.1, 43.8, 41.5, 29.8, 41.0, 33.7, 28.5, 36.5, 56.1, 40.2, 40.3, 43.4, 35.5,
+            31.1, 42.7, 36.3, 60.6, 41.6, 31.4, 31.2, 30.1, 23.9, 29.1, 32.2, 35.5,
+        ],
+    ];
+
+    /// "Going fast shows you move in distinct steps": after a few long ticks in a row
+    /// the picture stood still before each one and then went on at full pace.
+    #[test]
+    fn a_recorded_slow_drive_never_stands_still_between_ticks() {
+        for costs in RECORDED_MS {
+            for display in [60., 144.] {
+                // At 7 m/s, at 10 m/s and at full speed.
+                for reserve in [(0.008, 0.004), (0.0335, 0.016), (0.062, 0.030)] {
+                    let (rows, _, _) = play_reserved(REAL, display, 24., reserve, |k, _| {
+                        costs[k % costs.len()] * 1e-3
+                    });
+                    let steady = &rows[(4. * display) as usize..];
+                    let (first, last) = (steady[0], steady[steady.len() - 1]);
+                    let mean = (last[2] - first[2]) / (last[0] - first[0]);
+                    let pace: Vec<_> = steady
+                        .windows(2)
+                        .map(|w| (w[1][2] - w[0][2]) * display / mean)
+                        .collect();
+                    let still = pace.iter().filter(|v| **v < 0.05).count();
+                    // From one picture of a 60 Hz display to the next.
+                    let turns = (pace.iter().zip(&pace[(display / 60.) as usize..]))
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0., f64::max);
+                    assert!(
+                        still == 0 && turns < 0.3,
+                        "{display} Hz, reserve {reserve:?}: {still} frames stand still, \
+                         and the pace changes by {turns:.2} at once"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The care for slow motion never holds back a picture that has poses enough.
+    #[test]
+    fn a_world_just_below_real_time_catches_up_after_a_stall_of_the_display() {
+        for display in [60., 144.] {
+            for rate in [0.98, 0.95] {
+                let mut head = Playhead::new(0., 0., TICK);
+                head.set_reserve(0.062, 0.030);
+                let (mut now, mut stamp, mut latest) = (0., 0., 0.);
+                let mut left = Vec::new();
+                for i in 0..(8. * display) as usize {
+                    now += if i == (4. * display) as usize {
+                        0.2
+                    } else {
+                        1. / display
+                    };
+                    while stamp + TICK + 0.004 <= now {
+                        stamp += TICK;
+                        latest += rate * TICK;
+                        head.arrived(stamp, TICK, stamp + 0.004, rate * TICK);
+                    }
+                    left.push(latest - head.sample(now, stamp, latest, rate));
+                }
+                let at = |seconds: f64| left[(seconds * display) as usize - 1];
+                let (before, after) = (at(4.), at(7.));
+                assert!(
+                    after < before + 0.03,
+                    "{display} Hz at rate {rate}: {before:.3} s in hand before, {after:.3} after"
+                );
+            }
         }
     }
 

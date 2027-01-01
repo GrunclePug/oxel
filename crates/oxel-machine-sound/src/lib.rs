@@ -264,6 +264,17 @@ impl Machine {
         road
     }
 
+    /// Whether nothing of it turns, rolls or slips, as in one that is parked. Tyres that
+    /// creep by less than a centimetre a second count as at rest.
+    pub fn is_silent(&self) -> bool {
+        const CREEP: f32 = 0.01;
+        self.drive.hz == 0.
+            && self.road.speed.max(self.road.slip) < CREEP
+            && self
+                .chain
+                .is_none_or(|c| c.omega.abs() < CREEP && c.slip == 0.)
+    }
+
     /// Offsets from the centre of mass in body axes, in the order of
     /// engine_paths. Estimate the head just inboard of the air box.
     pub fn engine_offsets(v: &Vehicle) -> [DVec3; 3] {

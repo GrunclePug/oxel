@@ -20,19 +20,46 @@ pub struct Parking {
     revision: u64,
     reach: f64,
     support: [Support; MOST_WHEELS],
+    /// It rests in water. A save leaves this out: whoever calls [`Self::wades`] keeps the
+    /// vehicle only as long as the program runs.
+    #[serde(skip)]
+    soaked: Option<Soaked>,
 }
+
+/// What the water does to a vehicle that stands still in it.
+#[derive(Clone, Copy, Default)]
+struct Soaked {
+    /// Push in N and N m. The first step still settles after the short ones before it, so
+    /// the second one counts.
+    push: [f64; 6],
+    steps: u32,
+    /// Height of the shoe of the side stand over the ground, m.
+    shoe: Option<f64>,
+}
+/// The ground takes a change of the push up to this without anything moving, in N and N m.
+/// The pickup has the same limit.
+const HIDDEN: f64 = 100.;
+
 impl Parking {
     pub fn asleep(&self) -> bool {
         self.asleep
     }
+    /// Whether it rests in water, so that it needs [`Self::wades`] in each step.
+    pub fn is_soaked(&self) -> bool {
+        self.soaked.is_some()
+    }
     pub fn wake(&mut self) {
         self.still = 0.;
         self.asleep = false;
+        self.soaked = None;
     }
-    /// Try before stepping. Even a slow change is measured from the bed at
-    /// the start of rest, so repeated small changes eventually wake it.
+    /// Try before stepping. One that rests in water has to call [`Self::wades`] instead.
+    /// Even a slow change is measured from the bed at the start of rest, so repeated small
+    /// changes eventually wake it.
     pub fn rests(&mut self, v: &Vehicle, road: &dyn Road) -> bool {
-        if !self.asleep || (v.build.rider.is_some() && !v.chassis_grounded && v.stand_load() <= 0.)
+        if !self.asleep
+            || self.soaked.is_some()
+            || (v.build.rider.is_some() && !v.chassis_grounded && v.stand_load() <= 0.)
         {
             return false;
         }
@@ -66,8 +93,61 @@ impl Parking {
         true
     }
 
-    /// Call after a step with the driver out and the brake on.
+    /// A step of a vehicle at rest in water. It takes up its room there and feels the push
+    /// once, and the ground bears both. False if it does not rest in water, or has to
+    /// move: then it needs a full step.
+    pub fn wades(&mut self, v: &mut Vehicle, road: &mut dyn Road, dt: f64) -> bool {
+        let Some(mut soaked) = self.soaked else {
+            return false;
+        };
+        let limits = v.build.aids;
+        let same = road.gravity() == v.gravity
+            && limits.sleep_after > 0.
+            && !v.chassis_grounded
+            && soaked.shoe.is_some() == (v.stand_load() > 0.)
+            && v.wheels.iter().zip(&self.support).all(|(w, was)| {
+                let [x, y, z] = w.position;
+                let here = road.sample(x, z);
+                (w.coating_kg - was.coating).abs() <= limits.wake_mass
+                    && (y - here.height - was.clearance).abs() < limits.wake_depth
+                    && here.material == was.material
+                    && (here.moisture - was.moisture).abs() < limits.wake_moisture
+            })
+            && soaked.shoe.is_none_or(|was| {
+                over_ground(v, road).is_some_and(|now| (now - was).abs() < limits.wake_depth)
+            });
+        if !same {
+            self.wake();
+            return false;
+        }
+        v.halt();
+        road.turns(v, dt);
+        v.wade(dt, &mut Lent(road));
+        let ([a, b, c], [d, e, f]) = v.momenta();
+        let push = [a, b, c, d, e, f].map(|j| j / dt);
+        v.halt();
+        soaked.steps = soaked.steps.saturating_add(1);
+        if soaked.steps <= 2 {
+            soaked.push = push;
+        }
+        self.soaked = Some(soaked);
+        let hidden = |(now, was): (f64, f64)| (now - was).abs() < HIDDEN;
+        if !push.into_iter().zip(soaked.push).all(hidden) {
+            self.wake();
+        }
+        true
+    }
+
+    /// Call after a step with the driver out and the brake on. It finds no rest in water.
     pub fn settle(&mut self, v: &mut Vehicle, road: &dyn Road, dt: f64) {
+        self.settle_in(v, road, dt, false);
+    }
+    /// The same for whoever calls [`Self::wades`] before each step, so that the vehicle can
+    /// rest in water too.
+    pub fn settle_wet(&mut self, v: &mut Vehicle, road: &dyn Road, dt: f64) {
+        self.settle_in(v, road, dt, true);
+    }
+    fn settle_in(&mut self, v: &mut Vehicle, road: &dyn Road, dt: f64, wades: bool) {
         let limits = v.build.aids;
         let moves = v.speed().max(norm(v.angular_velocity));
         let falls = !v.chassis_grounded
@@ -81,13 +161,11 @@ impl Parking {
         if self.still < limits.sleep_after {
             return;
         }
+        let mut wet = false;
         for (w, bed) in v.wheels.iter().zip(&mut self.support) {
             let [x, y, z] = w.position;
             let here = road.sample(x, z);
-            if here.water_depth >= limits.wake_depth {
-                self.wake();
-                return;
-            }
+            wet |= here.water_depth >= limits.wake_depth;
             *bed = Support {
                 clearance: y - here.height,
                 coating: w.coating_kg,
@@ -95,11 +173,25 @@ impl Parking {
                 moisture: here.moisture,
             };
         }
+        // A hull on the ground has no single place to watch from step to step.
+        if wet && (!wades || v.chassis_grounded) {
+            self.wake();
+            return;
+        }
+        self.soaked = wet.then(|| Soaked {
+            shoe: over_ground(v, road).filter(|_| v.stand_load() > 0.),
+            ..Soaked::default()
+        });
         self.reach = v.build.reach();
         self.revision = road.revision();
         self.asleep = true;
         v.halt();
     }
+}
+/// How far the shoe of the side stand is over the ground, m.
+fn over_ground(v: &Vehicle, road: &dyn Road) -> Option<f64> {
+    let [x, y, z] = v.stand_shoe()?;
+    Some(y - road.height(x, z))
 }
 impl Vehicle {
     /// Stop a parked vehicle without losing the forces that support it.

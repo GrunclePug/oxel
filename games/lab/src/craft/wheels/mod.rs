@@ -176,6 +176,9 @@ struct Rolls {
     dt: f64,
     parking: Parking,
     detail: Detail,
+    /// Steps that the solver of the vehicle has worked out.
+    #[cfg(test)]
+    solved: usize,
 }
 impl Rolls {
     fn new(kind: &'static Kind, first: usize) -> Self {
@@ -201,6 +204,8 @@ impl Rolls {
             dt: 1. / 60.,
             parking: Parking::default(),
             detail: Detail::Full,
+            #[cfg(test)]
+            solved: 0,
         }
     }
     fn load(&mut self, coats: &[Option<Arc<Coated>>], rider: oxel_coat::Load) {
@@ -419,7 +424,9 @@ impl Craft for Rolls {
         self.with.air = graph.look(&world.ports().air).at(at, above, graph.now());
     }
     fn traffic(&mut self) -> Option<Candidate<'_>> {
-        if self.manned {
+        // Whoever rests in water costs no solver, and has to hold fine ground for the water.
+        if self.manned || self.parking.is_soaked() {
+            self.detail = Detail::Full;
             return None;
         }
         Some(Candidate {
@@ -500,7 +507,7 @@ impl Guest for Rolls {
         self.stand(origin);
         let asleep = self.parking.asleep();
         let rests = self.parking.rests(&self.with, road);
-        if asleep && !rests {
+        if asleep && !self.parking.asleep() {
             self.detail = Detail::Full;
         }
         rests
@@ -510,9 +517,22 @@ impl Guest for Rolls {
     }
     fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
         self.stand(origin);
+        if self.detail == Detail::Full && self.parking.wades(&mut self.with, road, dt) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.solved += 1;
+        }
         self.with
             .step_at(self.detail, dt, self.controls.into(), &mut Lent(road));
-        if !self.manned {
+        if self.manned {
+            return;
+        }
+        // Far away it holds back no water.
+        if self.with.detail() == Detail::Full {
+            self.parking.settle_wet(&mut self.with, road, dt);
+        } else {
             self.parking.settle(&mut self.with, road, dt);
         }
     }
@@ -667,6 +687,61 @@ mod tests {
             world.step_among(DT, Controls::default(), Some(craft.at()), &mut [&mut craft]);
             assert!(!craft.parking.asleep(), "{name} sleeps under a mound");
             assert!(craft.with.speed() > 0., "{name} woke without stepping");
+        }
+    }
+
+    /// On the Lake two cars and a motorcycle stood in a puddle, and each took the solver as
+    /// long as one that drives.
+    #[test]
+    fn a_parked_one_rests_in_a_puddle_and_holds_its_water_back() {
+        for hz in [30, 60, 144] {
+            let dt = 1. / f64::from(hz);
+            for (kind, first) in kinds() {
+                let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+                    hardness: 1.,
+                    joints: 0.,
+                    water_level: Some(0.12),
+                    ..Column::default()
+                });
+                let mut craft = Rolls::new(kind, first);
+                craft.place(&mut world, Location::ZERO, 0.);
+                let policy = oxel_vehicle::traffic::Traffic::default();
+                let mut run = |craft: &mut Rolls, seconds: i32, away: f64| {
+                    for _ in 0..seconds * hz {
+                        let player = craft.at().translated([away, 0., 0.]);
+                        craft.steer(None, dt);
+                        policy.choose(&[(player, [0.; 3])], &mut [craft.traffic()]);
+                        craft.act(&mut world, dt);
+                        world.step_among(dt, Controls::default(), Some(player), &mut [craft]);
+                    }
+                    world.diagnostics().displaced_m3
+                };
+                let name = craft.with.build.name;
+                run(&mut craft, 10, 0.);
+                assert!(craft.parking.asleep(), "{hz} Hz: {name} finds no rest");
+                let at = craft.at();
+                let held = run(&mut craft, 3, 0.);
+                assert!(held > 0., "{hz} Hz: the water closes over the {name}");
+                assert!(craft.parking.asleep(), "{hz} Hz: {name} wakes by itself");
+                assert_eq!(craft.at(), at, "{hz} Hz: {name} moves in its sleep");
+                // The player drives away. Far off, the simpler solver takes no water, so
+                // it handed over to the full one in every step.
+                craft.solved = 0;
+                let held = run(&mut craft, 1, 100.);
+                assert!(held > 0., "{hz} Hz: the water closes over the far {name}");
+                assert_eq!(craft.solved, 0, "{hz} Hz: {name} is solved in its sleep");
+                assert_eq!(craft.at(), at, "{hz} Hz: {name} moves far away");
+                let push = 2. * craft.with.mass();
+                craft.shove(
+                    0,
+                    Push {
+                        six: [0., 0., push, 0., 0., 0.],
+                        ..Default::default()
+                    },
+                );
+                run(&mut craft, 1, 0.);
+                assert_ne!(craft.at(), at, "{hz} Hz: {name} sleeps through a push");
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 //! What every vehicle has to do that somebody can get into, and what only one on two
 //! wheels does.
-use oxel_systems::ground::{Contact, Ground, Surface};
+use oxel_systems::ground::{Contact, Ground, Reaction, Surface};
 use oxel_systems::math::*;
 use oxel_systems::params::{Board, Configuration, Kind, Order, Params, Tuned, Value};
 use oxel_vehicle::{
@@ -931,6 +931,88 @@ fn an_unchanged_parking_place_needs_no_samples_or_steps() {
     parking.settle(&mut v, &road, after);
     assert!(parking.asleep());
     assert!(!parking.rests(&v, &road));
+}
+
+#[test]
+fn a_vehicle_at_rest_in_water_meets_it_once_in_a_step() {
+    use oxel_vehicle::rigid::Parking;
+    /// Hard ground under water that lifts each vehicle with a force in N.
+    #[derive(Default)]
+    struct Ford {
+        lift: f64,
+        dug: f64,
+        turns: usize,
+        met: usize,
+        pressed: usize,
+    }
+    impl Ground for Ford {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                height: -self.dug,
+                water_depth: 0.1 + self.dug,
+                ..Surface::default()
+            }
+        }
+        fn apply(&mut self, _: Contact) {
+            self.pressed += 1;
+        }
+    }
+    impl Road for Ford {
+        fn turns(&mut self, _: &Vehicle, _: f64) {
+            self.turns += 1;
+        }
+        fn finish_immersion(&mut self, _: &Vehicle, dt: f64) -> Reaction {
+            self.met += 1;
+            Reaction {
+                impulse: [0., self.lift * dt, 0.],
+                moment: [0.; 3],
+            }
+        }
+    }
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        for build in fleet::all() {
+            let name = build.name;
+            let rest = |road: &mut Ford, v: &mut Vehicle, parking: &mut Parking, seconds: i32| {
+                let mut steps = 0;
+                for _ in 0..seconds * hz {
+                    if !parking.wades(v, road, dt) {
+                        v.step(dt, brake(), road);
+                        parking.settle_wet(v, road, dt);
+                        steps += 1;
+                    }
+                }
+                steps
+            };
+            let mut road = Ford {
+                lift: 500.,
+                ..Ford::default()
+            };
+            let mut v = stands(&build, &road);
+            v.rest_on_stand();
+            let mut parking = Parking::default();
+            rest(&mut road, &mut v, &mut parking, 12);
+            assert!(parking.asleep(), "{hz} Hz: {name} finds no rest");
+            assert!(!parking.rests(&v, &road), "the water would close over it");
+            assert!(parking.asleep());
+            let at = v.position;
+            (road.turns, road.met, road.pressed) = (0, 0, 0);
+            assert_eq!(rest(&mut road, &mut v, &mut parking, 1), 0);
+            let once = hz as usize;
+            assert_eq!((road.turns, road.met, road.pressed), (once, once, 0));
+            assert_eq!(v.position, at, "{hz} Hz: {name} moves in its sleep");
+            // A swell that the ground can hide, one that it cannot, and a hole.
+            road.lift += 60.;
+            assert_eq!(rest(&mut road, &mut v, &mut parking, 1), 0, "{name}");
+            road.lift += 60.;
+            assert!(rest(&mut road, &mut v, &mut parking, 1) > 0, "{name}");
+            rest(&mut road, &mut v, &mut parking, 8);
+            assert!(parking.asleep(), "{hz} Hz: {name} finds no rest again");
+            road.dug = 0.05;
+            assert!(!parking.wades(&mut v, &mut road, dt), "{name}");
+            assert!(!parking.asleep());
+        }
+    }
 }
 
 #[test]

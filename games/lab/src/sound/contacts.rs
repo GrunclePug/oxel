@@ -183,20 +183,23 @@ impl Contacts {
         Some(ship.at.translated((turn * self.nozzles[i]?).to_array()))
     }
 
-    pub fn wrench(&mut self, card: &Card, wrench: Wrench, path: Path) {
+    pub fn wrench(&mut self, card: &Card, wrench: Wrench, path: impl FnOnce() -> Path) {
         if let Some(i) = FLEET.iter().position(|c| c == card)
             && let Some(old) = self.ratchets[i].replace(wrench)
         {
-            self.events.push(path, wrench.click(old));
+            let click = wrench.click(old);
+            if !click.is_silent() {
+                self.events.push(path(), click);
+            }
         }
     }
 
     /// Return the force of entry and drag while water hits the pickup.
-    pub fn pickup(&mut self, world: &Domain, path: Path) -> f64 {
+    pub fn pickup(&mut self, world: &Domain, path: impl FnOnce() -> Path) -> f64 {
         self.record_pickup(world.diagnostics(), path)
     }
 
-    fn record_pickup(&mut self, d: Diagnostics, path: Path) -> f64 {
+    fn record_pickup(&mut self, d: Diagnostics, path: impl FnOnce() -> Path) -> f64 {
         let Some(old) = self.debris.replace(d) else {
             return 0.;
         };
@@ -206,7 +209,7 @@ impl Contacts {
             let impulse =
                 DVec3::from(d.body_solid_impulse_ns) - DVec3::from(old.body_solid_impulse_ns);
             self.events.record(
-                path,
+                path(),
                 Event::Debris {
                     water: false,
                     count,
@@ -395,8 +398,8 @@ mod tests {
     fn render_panel_knock(d: Diagnostics) -> (Option<(u64, f64)>, Vec<f32>) {
         let path = Path::new(&Listener::default(), DVec3::Z * 2., DVec3::ZERO, false);
         let mut contacts = Contacts::default();
-        contacts.record_pickup(Diagnostics::default(), path);
-        contacts.record_pickup(d, path);
+        contacts.record_pickup(Diagnostics::default(), || path);
+        contacts.record_pickup(d, || path);
 
         let mut cursor = Cursor::default();
         let (_, mut arrivals) = contacts.events.read(&mut cursor);
