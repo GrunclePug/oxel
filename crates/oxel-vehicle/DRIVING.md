@@ -91,7 +91,8 @@ have a way to go when the front wheel lands first. Knees and elbows are springs 
 to 3200 N in both legs, 500 N to pull themselves down, 1300 N along the
 machine. What they cannot hold goes into the motion of the body, until the
 legs are straight or the arms are stretched. A jerk there of more than
-1.3 m/s takes the bars out of their hands. Nothing else throws them, except
+1.3 m/s takes the bars out of their hands. Forwards the tank stops them, up to 3 m/s and less
+the more the machine stands on its nose. Nothing else throws them, except
 a slide on the side of the machine.
 To back up they first stop on both brakes. They stay in the saddle with a part of their weight on their
 boots. One boot stands and its leg pushes the machine back, while the other

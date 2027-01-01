@@ -772,7 +772,8 @@ impl Vehicle {
         // some of the machine.
         let own = self.carries(r) * g;
         let lifted = if heaves {
-            own + how.hauls * effort
+            // Not so hard that they lift it off the ground.
+            own + how.hauls.min(r.lift * (self.mass() * g - own)) * effort
         } else if walks {
             // Backwards they stay in the saddle, and stand on their boots with a part of it.
             how.bears * own

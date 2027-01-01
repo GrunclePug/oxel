@@ -651,7 +651,9 @@ fn the_other_pedal_brakes_before_it_backs_up() {
             }
             last = ahead(&v);
         }
-        assert!(last < -0.5, "{} does not back up: {last}", build.name);
+        // Somebody on foot goes slower than a reverse gear.
+        let least = if build.rider.is_some() { 0.4 } else { 0.5 };
+        assert!(last < -least, "{} does not back up: {last}", build.name);
         assert!(v.up()[1] > 0.95, "{} fell over", build.name);
     }
 }

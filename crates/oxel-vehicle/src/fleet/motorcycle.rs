@@ -275,7 +275,7 @@ fn build() -> Build {
             sits_down: 8.,
             falls: 1.1,
             tips: 0.03,
-            backs: 0.55,
+            backs: 0.46,
             ..Rider::default()
         }),
     }
