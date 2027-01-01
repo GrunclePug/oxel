@@ -128,7 +128,13 @@ impl Ride {
             ahead.min(trunk.drops * nose) + trunk.lands * races.max(0.)
         };
         let ahead = ahead.clamp(-trunk.behind, trunk.over);
-        let rise = sees.rise.max(r.over_tank(ahead));
+        // On the rear tyre alone, an extra push N can lift the nose
+        // by at most N (μh − b). Take the full stroke only with the
+        // same margin as on the light wheel. On loose ground keep
+        // the knees ready to absorb the landing.
+        let arm = (mu * self.high - self.b) / self.b.max(0.1);
+        let spring = ease(arm / trunk.keeps.max(f64::EPSILON));
+        let rise = (sees.rise + spring * sees.stroke).max(r.over_tank(ahead));
         // Exchange roll momentum with the moving trunk. Against a stop
         // lean uphill, while cornering keep the upper body over the pegs.
         let move_by = self.roll * (self.rate - s.rolling) / (own * trunk.high * trunk.quick);

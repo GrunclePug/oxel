@@ -368,3 +368,33 @@ fn nobody_goes_over_the_front_or_off_in_a_small_jump() {
         assert!(falls.is_empty(), "{}", falls.join("\n"));
     }
 }
+
+/// Watch the run out too. A rear wheel racing on touchdown can turn
+/// a nose-down landing into a fall sideways a second later.
+#[test]
+fn a_rider_lands_a_short_lip_and_keeps_both_hands_on() {
+    for hz in RATES {
+        let mut ramp = Ramp {
+            material: 0,
+            from: 12.,
+            long: 1.37,
+            high: 0.49,
+        };
+        let mut bike = rolling(&ramp, 42. / 3.6);
+        let mut flight = false;
+        for i in 0..5 * hz {
+            bike.step(1. / f64::from(hz), go(0.46, 0.), &mut ramp);
+            flight |= bike.wheels.iter().all(|w| !w.grounded);
+            let nose = bike.forward()[1].asin();
+            assert!(
+                nose > -0.9
+                    && !bike.fallen
+                    && !bike.chassis_grounded
+                    && !bike.stance.as_deref().unwrap().torn(),
+                "{hz} Hz, step {i}, nose {nose}, lean {:?}",
+                bike.lean()
+            );
+        }
+        assert!(flight && bike.wheels.iter().any(|w| w.grounded));
+    }
+}

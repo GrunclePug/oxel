@@ -177,8 +177,15 @@ friction work limits how much loose material it can push ahead.
 The rider sees rough ground about a second ahead and
 [rises on the pegs](https://itd.idaho.gov/wp-content/uploads/2025/03/motorcycle_manual.pdf#page=62)
 until both wheels are over it. At a walk they move ahead to help the rear wheel up. Faster
-than that it climbs by itself and throws the tail up, so they stay back until it is over, and
-keep the gear they are in. In the air they hang back as far as the nose drops. So their arms
+than that it climbs by itself and throws the tail up. A clutch impulse
+could lift the front early where the grip μ lets the rear take the
+whole weight and still pull hard enough, μh ≥ b. Keep the gear there.
+On a short lip they rise with the fork, on a longer one they bend their
+knees and let the machine come up. For an extra push N at the rear the
+most nose-up moment available is N(μh − b), so on slippery ground they
+save that stroke for the landing.
+
+In the air they hang back as far as the nose drops. So their arms
 have a way to go when the front wheel lands first. Knees and elbows are springs with limits: up
 to 3200 N in both legs, 500 N to pull themselves down, 1300 N along the
 machine. What they cannot hold goes into the motion of the body, until the
