@@ -23,7 +23,7 @@ const SLIPS: [[f64; 3]; 11] = [
     [1., f64::INFINITY, 0.816],
 ];
 /// The same for an axle with bevel gears (from memory, 0.95 to 0.97).
-const AXLE: f64 = 0.96;
+pub const AXLE: f64 = 0.96;
 
 /// What slips between a crank and its gears while the car moves off.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -510,7 +510,15 @@ mod tests {
             };
             let wheels = shaft / gears.ratio(1, false);
             let pull = drive.step(
-                &make, &gears, Lever::Drive, feel, true, false, air, wheels, 1. / 240.,
+                &make,
+                &gears,
+                Lever::Drive,
+                feel,
+                true,
+                false,
+                air,
+                wheels,
+                1. / 240.,
             );
             (pull, drive.crank)
         };

@@ -253,11 +253,8 @@ fn build() -> Build {
         // 184 to 190 km/h, as testers found.
         governed: 52.,
         rider: Some(Rider {
-            // From upright to 30 degrees in 0.5 to 1 s (Cossalter 2006).
-            quick: 6.5,
             stops: 0.48,
             trail: 0.72,
-            calm: 0.9,
             // Keep pushing until both feet have to come up at a brisk walk.
             pace: 2.,
             throws: 15.,

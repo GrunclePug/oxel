@@ -28,61 +28,25 @@ params! {
     pub struct Bars {
         /// Share of the steering lock with which they plan the tightest bend.
         pub locks: f64 = 0.8, "tightest bend" [0.2..=1., unit::PERCENT, 0.05];
-        /// How far ahead they look at the pull of the engine as they drive out of a bend.
-        pub foresees: f64 = 0.32, "foresees the pull" [0.0..=1., "s", 0.02];
-        /// They count on this much friction at the least.
+        /// The least friction they can distinguish from none.
         pub least: f64 = 0.05, "least friction" [0.01..=0.3, "", 0.01];
-        /// Share of their usual reserve on ground that gives way.
-        pub soft: f64 = 0.52, "reserve on loose ground" [0.1..=1., unit::PERCENT, 0.02];
-        /// How fast they let it roll at a stand.
-        pub rolls: f64 = 0.96, "rolls" [0.1..=4., "rad/s", 0.02];
-        /// How much faster with each m/s.
-        pub rolls_more: f64 = 0.14, "rolls faster with speed" [0.0..=0.5, "rad/m", 0.01];
-        /// The fastest roll.
-        pub rolls_most: f64 = 2.65, "fastest roll" [0.5..=6., "rad/s", 0.05];
-        /// How far the front wheel goes out to the other side to begin a lean.
-        pub press: f64 = 0.06, "counter-steers" [0.0..=0.3, unit::DEGREE, 0.005];
-        /// How much more of that near the speed below which they balance with their feet.
-        pub presses: f64 = 2.4, "counter-steers more when slow" [0.0..=6., "", 0.1];
-        /// Up to this many times that speed.
-        pub until: f64 = 2.25, "slow up to" [1.0..=5., "", 0.05];
-        /// Share of the fall by its own weight that they let happen.
-        pub drops: f64 = 0.85, "lets it fall in" [0.1..=1.5, unit::PERCENT, 0.05];
-        /// How eagerly they go to the lean that they want.
-        pub eager: f64 = 1.28, "eagerness" [0.2..=3., "", 0.02];
-        /// Slip angles that mobilise the three measured side forces of loose soil, one on
-        /// top of the other, rad.
-        pub shears: [f64; 3] = [0.07, 0.08, 0.15];
-        /// They point the wheel into a bend below the first of these speeds, and balance with
-        /// it from the second one on, m/s.
-        pub balances: [f64; 2] = [0.7, 1.5];
-        /// How far they lean against a nose that comes round faster than the bend while the
-        /// rear wheel spins, for each rad/s.
-        pub picks: f64 = 0.02, "leans against a spin" [0.0..=0.3, "s", 0.01];
-        /// And after a tail that hangs out, for each rad.
-        pub trails: f64 = 0.01, "leans after a slide" [0.0..=0.5, "", 0.01];
-        /// And at the most.
-        pub picks_most: f64 = 0.12, "leans for a slide up to" [0.0..=0.4, unit::DEGREE, 0.01];
-        /// How far across the way it goes they turn a front wheel that rolls, and one that
-        /// brakes with all its grip, rad.
-        pub bites: [f64; 2] = [0.45, 0.12];
-        /// How much farther at the most they turn a front wheel that brakes.
-        pub brakes: f64 = 0.12, "turns farther as it brakes" [0.0..=0.5, unit::DEGREE, 0.02];
-        /// A rear wheel that slides by more than this angle, along or aside, no longer leads the
-        /// machine, and they lean against the spin.
-        pub lets: f64 = 0.2, "rear wheel leads up to" [0.02..=1., unit::DEGREE, 0.02];
-        /// How far they let the tail hang out in a bend while the rear wheel spins.
+        /// What both hands together exert about the steering axis.
+        pub torque: f64 = 110., "bar torque" [0.0..=300., "N m", 5.];
+        /// How far off the intended roll rate they can be before it costs
+        /// them as much as the lean at which a foot has to come off a peg.
+        pub rolls: f64 = 0.3, "roll error" [0.05..=2., "rad/s", 0.05];
+        /// The corresponding error in lateral speed.
+        pub drifts: f64 = 0.8, "drift error" [0.1..=4., "m/s", 0.1];
+        /// And in the rate at which the nose comes round.
+        pub turns: f64 = 0.4, "yaw error" [0.05..=2., "rad/s", 0.05];
+        /// How fast the hands can turn the front wheel comfortably.
+        pub swings: f64 = 2., "easy turn" [0.1..=5., "rad/s", 0.1];
+        /// How far the tread may point across the way it goes in a slide.
         pub hangs: f64 = 0.25, "hangs the tail out by" [0.0..=0.8, unit::DEGREE, 0.02];
-        /// With all of its grip in the pull of the engine they still count on this share of it
-        /// to the side.
-        pub least_left: f64 = 0.3, "least hold as it pulls" [0.0..=1., unit::PERCENT, 0.05];
-        /// Share of its usual load that the front wheel needs for them to steer into a bend.
+        /// Share of its usual load that the front wheel needs to steer.
         pub needs: f64 = 0.3, "front wheel steers from" [0.01..=1., unit::PERCENT, 0.05];
-        /// How soon they feel a tread that spins or drags.
+        /// How soon they feel a change in the loads or the slip of a tread.
         pub feels: f64 = 0.08, "feels a slide in" [0.01..=0.5, "s", 0.01];
-        /// How far aside they let a wheel slide that spins or drags. The more, the more of its
-        /// grip holds to the side.
-        pub slides: f64 = 0.45, "slides up to" [0.05..=1.2, unit::DEGREE, 0.02];
     }
 }
 params! {
@@ -102,22 +66,8 @@ params! {
     /// Where the weight of the rider goes, and how strong their legs and arms are.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Trunk {
-        /// How far into the bend, seen from the frame.
-        pub into: f64 = 0.14, "into the bend" [-0.5..=0.5, "", 0.01];
-        /// How much less of that near a walk, where they lean the machine under them.
-        pub under: f64 = 0.22, "leans it under them" [0.0..=0.8, "", 0.01];
-        /// How far they stay upright as it leans.
-        pub stays: f64 = 0.15, "stays upright" [0.0..=1., "", 0.01];
-        /// How far they go against a roll that they did not want.
-        pub damps: f64 = 0.45, "against a roll" [0.0..=2., "s", 0.05];
         /// How far to one side at the most.
         pub most: f64 = 0.52, "farthest" [0.0..=1., "", 0.02];
-        /// How far they lean towards the balance at a stand.
-        pub balances: f64 = 1.4, "balances at a stand" [0.0..=5., "", 0.1];
-        /// How much the roll counts there.
-        pub settles: f64 = 0.35, "settles at a stand" [0.0..=2., "s", 0.05];
-        /// How far uphill they lean across a slope.
-        pub uphill: f64 = 1.5, "leans uphill" [0.0..=4., "", 0.1];
         /// How much of a hip that slides off the seat moves their middle.
         pub hips: f64 = 0.32, "goes with the hips" [0.0..=1., unit::PERCENT, 0.02];
         /// From the seat to the middle of the upper body.
@@ -155,10 +105,10 @@ params! {
         pub over: f64 = 0.38, "over the bars" [0.0..=0.5, unit::CENTIMETRE, 0.01];
         /// And how far back.
         pub behind: f64 = 0.26, "behind the saddle" [0.0..=0.5, unit::CENTIMETRE, 0.01];
-        /// The trunk alone brings their weight so far ahead. After that the hips have to go.
+        /// Usual travel of their weight ahead of the hips before they slide on the seat.
         pub folds: f64 = 0.1, "folds ahead by" [0.0..=0.25, unit::CENTIMETRE, 0.01];
-        /// With each rad of a trunk that folds.
-        pub bends: f64 = 0.19, "weight ahead as the trunk folds" [0.05..=0.4, "m/rad", 0.01];
+        /// The deepest tuck over the tank, from vertical.
+        pub tucks: f64 = 1.25, "tucks down to" [0.5..=1.55, unit::DEGREE, 0.01];
         /// How much they rise as their hips go ahead over the tank.
         pub clears: f64 = 0.6, "rises over the tank" [0.0..=2., "", 0.05];
         /// How far back they hang from a nose that drops in the air.
@@ -213,9 +163,6 @@ params! {
         pub props: f64 = 0.3, "foot far out at" [0.05..=1., unit::DEGREE, 0.01];
         /// What a leg bears whose boot slides along the ground.
         pub dabs: f64 = 1600., "strength of a leg on the move" [0.0..=5000., "N", 50.];
-        /// How stiff it is then, over the leg of a machine that stands. A hard kick takes the
-        /// load off the tyres, and they slide away.
-        pub eases: f64 = 0.5, "soft leg on the move" [0.1..=1., unit::PERCENT, 0.05];
         /// How far ahead of the peg the boot skims along in a slow bend.
         pub skims: f64 = 0.16, "skims ahead by" [0.0..=0.4, unit::CENTIMETRE, 0.01];
         /// They stand on the foot that is nearer to the ground if it is by this much lean.
@@ -273,6 +220,8 @@ params! {
         pub ankle: f64 = 0.22, "give of an ankle" [0.0..=1., "m/s", 0.01];
         /// They also get up to push once the rear wheel has spun so far for nothing.
         pub spun: f64 = 8., "heaves after a spin of" [1.0..=100., "m", 1.];
+        /// How far to either side of a rut to look for its rim, in wheel radii.
+        pub rim: f64 = 1.4, "look outside a hole by" [1.0..=3., "radii", 0.1];
         /// They get up to push once a wheel sits in a hole that is so deep.
         pub sunk: f64 = 0.06, "heaves from a hole of" [0.0..=0.3, unit::CENTIMETRE, 0.01];
         /// While it goes no faster than this.

@@ -665,5 +665,9 @@ impl Vehicle {
                 turn(X, w.spin),
             );
         }
+        if let Some([hub, _]) = self.fork_motion(0) {
+            let w = &mut self.wheels[0];
+            w.velocity = add(w.velocity, rotate(self.orientation, hub));
+        }
     }
 }

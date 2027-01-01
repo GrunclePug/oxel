@@ -62,6 +62,101 @@ remember what the soil held, so a stone or a hop does not change their mind.
 When the surface changes under a bend, a slide can still put the
 machine down.
 
+### How the rider catches a lean
+
+Take left as positive. Let φ be the lean of the combined mass, p its
+rate, M the mass, h its height and c the crown radius. At a stop the
+two tyres stay put. Gravity has moment Kφ with K = Mg(h − c) for
+small angles. With roll inertia I about the mass centre and a correcting
+moment B from a boot, the parallel-axis rule gives
+
+    (I + Mh²) p′ = Kφ − B
+    T = √((I + Mh²)/K),  d = φ + Tp,  T d′ = d − B/K.
+
+Without a boot, d grows by a factor of e in time T. A foot that takes
+τ to land can catch at most |d| = exp(−τ/T) Bmax/K. That is why the
+boot comes off its peg early. With B = 2Kd the same error decays at
+the rate it grew. Divide the moment by the distance out to the sole.
+Only the boot on that side can push, where it reaches, as hard as the
+leg and the ground allow.
+
+Once rolling, the contact line moves. Write v and y for forward and
+side speed, r for yaw rate, δ for front wheel course and a, b for the
+distances to the wheels. With trail t, turning the fork sweeps the
+front contact backwards across the turn. The speeds across the treads
+are y − hp + ar − vδ − tδ′ and y − hp − br to first order. A spinning
+wheel has little side force to spare. The force turns with slip, so its
+side stiffness per m/s is about the force divided by the slip speed.
+The rider measures that response and the load on each wheel. In soil
+a lug shears one patch along the whole slip vector. At slip speed d
+with sideways component w, only the fraction w/d of that shear acts
+across the bike. Solve for w on the measured shear curve.
+
+The two side forces F and G give M(y′ + vr) = F + G. They also give
+yaw moment aF − bG and roll moment −h(F + G). Include trail, drive,
+wheel spin and the drag of a sliding boot. Solve for the tyre forces
+in a steady turn. A change in rear force G changes the speed across
+the patch at (1/M + b²/J) G for yaw inertia J. With little stiffness
+most of the rear slide will persist. Aim the front along that drift.
+
+When the rear spins, ask what change of yaw rate the front alone
+can give. An impulse there changing r by Δr also changes rear drift
+by (J/(aM) − b) Δr. Holding that rate, rear drift then changes at
+((a + b)G − D)/(aM) − vr for drive moment D. Predict it one T ahead,
+allowing G to oppose the slide. Leave steering lock to follow that
+drift. Solve aF = bG + JΔr/T − D for the front thrust and balance
+h(F + G) plus wheel precession against gravity and trail to get the
+lean. Blend into this turn as the spin grows relative to road speed.
+
+With pull X each tyre under load N can supply at most
+√((μN)² − X²) to the side. Limit entry to a roll rate that can still
+be arrested, p² ≤ 2α |Δφ| at available deceleration α. On exit it
+is the front tyre that has to act first. An extra force F there
+initially rolls the bike at hF/I rad/s² and changes transverse speed
+at the patch by (1/M + h²/I + a²/J) F per second. The hands must
+be able to follow that change of course.
+
+The grip can disappear before a planned lean changes. With a leg in
+reach, move the plan with critical damping over one fall time. Ask
+the boot for the share of the lean the tyres cannot hold.
+The hands aim for the turn that the supported part allows. Correcting
+a yaw error Δr at the front in time T takes another JΔr/(aT) of side
+force, so allow the leg for its roll moment too.
+
+Under hard braking, a radian of steering changes front side force by
+roughly k v + X, with side stiffness k and signed pull X. As the wheel
+locks those terms can cancel. Bring in the trunk in proportion to that
+loss. A shift x follows x″ + 2ωx′ + ω²x = ω²u up to the limits of
+strength and travel. Include its reaction on roll and yaw. To use the
+same five equations, match the response at the free roll growth rate
+s = √(K/I), where x/u = ω²/(s + ω)².
+
+At each step the rider minimizes the squared errors in φ, p, y, r and
+δ, plus the cost of steering rate, boot moment and trunk shift. Each is
+in units of its working range. Integrate the linear equations at the
+midpoint of each half fall time and complete the square backwards over
+six fall times. Use just the first correction. If the bars reach a
+stop, minimize that same quadratic along the stop to find how much
+the leg can take over. Until the sole reaches the ground the hands
+make up as much of the missing effort as they can. Torque at the grips
+must overcome the trail and spin of the front wheel. Both the fork and
+the trunk exchange momentum with the frame. All loads still go through the
+ordinary contact and joint solvers.
+
+For a wheelie let z and u be the distances ahead of and above the rear
+hub to the mass centre and W the weight normal to the ground. With
+shaft torque t and rear pull X the rising moment is D = t + uX − Wz.
+Its slope per radian is S = Xz + Wu. With pitch inertia J including
+Mz² and pitch rate q, the same growing part is D + q√(JS).
+The rider folds low over the tank first. Only with the right boot
+on its peg, the rear tyre on the ground and the front rising in the
+air can they press the rear pedal. Allow for every centimetre the
+hips can still move forward and the change in drive as the clutch
+locks. Solve for just enough pedal torque to return to the boundary,
+up to what the brake can give. Release as soon as the nose drops.
+
+### Stops and falls
+
 A [bank-angle switch](https://www.veloxracing.com/downloads/manuals/Yamaha-YZF-R1-Service-2002.pdf#page=36)
 cuts ignition on a fallen machine. Here the frame must bear on the
 ground beyond the fall angle for half a second, an estimated delay.

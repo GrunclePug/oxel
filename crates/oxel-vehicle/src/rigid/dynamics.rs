@@ -176,6 +176,19 @@ impl<const W: usize> Motion<W> {
         }
         rhs.body[..3].copy_from_slice(&force);
         rhs.body[3..].copy_from_slice(&torque);
+        // Subtract the prescribed part of the hub's momentum in
+        // exactly the coordinates in which a wrench acts on it.
+        // Eccentric mud also projects onto the spin and guide rows.
+        if let Some([hub, turn]) = v.fork_motion(0) {
+            let w = &v.wheels[0];
+            let mut p = scale(hub, w.mass());
+            let mut l = scale(turn, 0.5 * w.mount.inertia);
+            if let Some(d) = v.distribution(0) {
+                p = add(p, cross(turn, d.first));
+                l = add(l, add(d.moment(turn), cross(d.first, hub)));
+            }
+            rhs.take(-1., &hub_row(0, w, p, l));
+        }
         self.q = self.response(&rhs);
         if self.coupled.is_none() {
             (self.q.guide, self.q.spin) = (guide, spin);
@@ -338,6 +351,8 @@ pub(super) struct Constraint<const W: usize> {
     pub delta: Row<W>,
     pub k: f64,
     pub impulse: f64,
+    /// Speed prescribed by the steering, independent of the impulse.
+    pub prescribed: f64,
 }
 impl<const W: usize> Constraint<W> {
     pub fn new(m: &Motion<W>, row: Row<W>) -> Self {
@@ -347,10 +362,14 @@ impl<const W: usize> Constraint<W> {
             delta,
             k: product(&row, &delta),
             impulse: 0.,
+            prescribed: 0.,
         }
     }
+    pub fn at(&self, q: &Row<W>) -> f64 {
+        product(&self.row, q) + self.prescribed
+    }
     pub fn speed(&self, m: &Motion<W>) -> f64 {
-        product(&self.row, &m.q)
+        self.at(&m.q)
     }
     pub fn set(&mut self, m: &mut Motion<W>, j: f64) {
         m.kick(&self.delta, j - self.impulse);
@@ -398,6 +417,11 @@ impl Vehicle {
         if let Some(s) = self.stance.as_deref() {
             p_body = add(p_body, s.body.linear);
             l_body = add(l_body, s.body.angular);
+            // The front hub velocity already includes steering. Only
+            // the ring's diametral angular momentum remains to add.
+            if let Some([_, turn]) = self.fork_motion(0) {
+                l_body = add(l_body, scale(turn, 0.5 * self.wheels[0].mount.inertia));
+            }
         }
         let mut p = rotate(self.orientation, p_body);
         let mut l = rotate(self.orientation, l_body);
@@ -407,7 +431,10 @@ impl Vehicle {
             let mut spin = scale(axle, w.inertia() * w.omega);
             if let Some(local_d) = self.wheel_distribution(i) {
                 let d = local_d.world(w);
-                let rate = rotor(axle, self.angular_velocity, w.omega);
+                let mut rate = rotor(axle, self.angular_velocity, w.omega);
+                if let Some([_, turn]) = self.fork_motion(i) {
+                    rate = add(rate, rotate(self.orientation, turn));
+                }
                 j = add(j, cross(rate, d.first));
                 spin = add(
                     scale(axle, w.mount.inertia * w.omega),
@@ -563,7 +590,7 @@ impl Vehicle {
             lm = lm_next;
             for (i, w) in self.wheels.iter().enumerate() {
                 let rate = product(&travel_row(i, w), q);
-                let r = mid.rates(i, w, omega);
+                let r = mid.rates(i, w, omega, self.fork_motion(i));
                 let force = if free_guides[i] {
                     pushes[i] - w.mount.spring.damps(rate) * rate
                 } else {

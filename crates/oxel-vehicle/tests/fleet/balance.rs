@@ -172,6 +172,122 @@ fn a_boot_on_the_ground_holds_only_a_stationary_machine() {
     }
 }
 
+/// A leg must carry weight on the loose inside of both bends. A pose
+/// over the ground without an impulse at the sole cannot stop a fall.
+#[test]
+fn an_inside_boot_carries_its_share_when_the_rear_steps_out() {
+    #[derive(Default)]
+    struct Bend {
+        loads: [f64; 2],
+    }
+    impl Ground for Bend {
+        fn sample(&self, _: f64, _: f64) -> Surface {
+            Surface {
+                material: 1,
+                ..Surface::default()
+            }
+        }
+        fn apply(&mut self, c: Contact) {
+            if let Some(i @ 2..=5) = c.wheel {
+                self.loads[i / 2 - 1] += c.normal_load * c.dt;
+            }
+        }
+    }
+    impl Road for Bend {}
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        let mut on = Bend::default();
+        let mut v = stands(&fleet::motorcycle(), &on);
+        let speed = 2.5;
+        v.velocity = scale(v.forward(), speed);
+        for w in &mut v.wheels {
+            w.omega = speed / (w.mount.tyre.radius - w.deflection);
+        }
+        v.sync_wheels();
+        for (foot, side) in [1., -1.].into_iter().enumerate() {
+            let mut spin = 0_f64;
+            let (mut held, mut out, mut seconds) = (0., 0., 0.);
+            for i in 0..3 * hz {
+                let t = f64::from(i) * dt;
+                let gas = if t < 0.35 {
+                    1.
+                } else {
+                    (0.1 + 0.4 * (speed - ahead(&v))).clamp(0., 1.)
+                };
+                on.loads = [0.; 2];
+                v.step(dt, go(gas, side * 0.85), &mut on);
+                assert!(
+                    !v.chassis_grounded && !v.fallen,
+                    "{hz} Hz going {side} after {t}s"
+                );
+                spin = spin.max(v.wheels[1].patch_speed.slip);
+                if t > 0.7 && v.lean()[0] * side > 0. && (0.6..4.1).contains(&ahead(&v)) {
+                    seconds += dt;
+                    out += if v.feet()[foot] > 0.9 { dt } else { 0. };
+                    held += on.loads[foot];
+                }
+            }
+            assert!(spin > 1., "{hz} Hz, rear slip {spin} m/s");
+            assert!(
+                seconds > 0.3 && out >= 0.9 * seconds,
+                "{hz} Hz, foot {foot} out for {out} of {seconds} s"
+            );
+            assert!(
+                held > 10. * seconds,
+                "{hz} Hz, foot {foot} supplied only {held} N s"
+            );
+        }
+    }
+}
+
+/// With all of the gas held from a standing start they have to catch
+/// the first slide, then get on, even on a slight cross-slope.
+#[test]
+fn straight_away_across_a_grade_with_the_throttle_wide_open() {
+    struct Run {
+        material: u32,
+        grade: f64,
+    }
+    impl Ground for Run {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            let grade = self.grade;
+            Surface {
+                height: grade * (x + z),
+                normal: unit_or([-grade, 1., -grade], Y),
+                material: self.material,
+                ..Surface::default()
+            }
+        }
+    }
+    impl Road for Run {}
+    for hz in [30, 60, 144] {
+        let dt = 1. / f64::from(hz);
+        for material in [0, 1, 2, 3] {
+            for grade in [-0.03, 0.03] {
+                let mut road = Run { material, grade };
+                let mut v = stands(&fleet::motorcycle(), &road);
+                drive(&mut v, &mut road, dt, 1., brake());
+                let mut peak = 0_f64;
+                for i in 0..5 * hz {
+                    v.step(dt, go(1., 0.), &mut road);
+                    assert!(
+                        !v.chassis_grounded && !v.fallen,
+                        "{hz} Hz, {material} on {grade} at {i}"
+                    );
+                    peak = peak.max(ahead(&v));
+                    if i == 0 {
+                        assert_eq!(v.telemetry().gas, 1., "{hz} Hz, {material} on {grade}");
+                    }
+                }
+                assert!(
+                    peak >= 30. / 3.6,
+                    "{hz} Hz, {material} on {grade} reached {peak} m/s"
+                );
+            }
+        }
+    }
+}
+
 /// Brief contact with a guard is not a trip of the tip-over switch.
 #[test]
 fn a_scrape_cannot_close_the_throttle_or_pull_the_lever() {
@@ -184,4 +300,50 @@ fn a_scrape_cannot_close_the_throttle_or_pull_the_lever() {
     assert!(!v.fallen && !v.pressed);
     assert_eq!(v.telemetry().gas, 0.65);
     assert_eq!(v.braking, 0.);
+}
+
+/// Hold the throttle open from rest, then add full left or right.
+/// A spinning rear tyre still leaves the rider the front to turn with.
+#[test]
+fn a_turn_under_full_drive_begins_on_the_requested_side() {
+    for hz in RATES {
+        let dt = 1. / f64::from(hz);
+        for material in [1, 3] {
+            let mut road = Plain {
+                material,
+                ..Plain::default()
+            };
+            let mut starts = stands(&fleet::motorcycle(), &road);
+            drive(&mut starts, &mut road, dt, 1., brake());
+            for i in 1..=3 * hz {
+                starts.step(dt, go(1., 0.), &mut road);
+                assert_eq!(starts.telemetry().gas, 1.);
+                if ![hz / 2, hz, 2 * hz].contains(&i) {
+                    continue;
+                }
+                for side in [-1., 1.] {
+                    let mut v = starts.clone();
+                    let mut turned = 0.;
+                    let mut away = 0_f64;
+                    for _ in 0..2 * hz {
+                        let before = v.yaw();
+                        v.step(dt, go(1., side), &mut road);
+                        assert!(
+                            !v.fallen && !v.chassis_grounded,
+                            "{hz} Hz on {material}, {i}, {side}"
+                        );
+                        assert_eq!(v.telemetry().gas, 1.);
+                        let delta = v.yaw() - before;
+                        turned += side * delta.sin().atan2(delta.cos()).to_degrees();
+                        away = away.max(-turned);
+                    }
+                    assert!(
+                        turned > 20. && away <= 10.,
+                        "{hz} Hz on {material}, {i}, {side}, turned {turned}°, away {away}°"
+                    );
+                }
+            }
+            assert!(ahead(&starts) > 20. / 3.6, "{hz} Hz on {material}");
+        }
+    }
 }
