@@ -6,8 +6,7 @@ use crate::terrain::globe::*;
 use crate::terrain::law::{exp2, log2};
 use crate::terrain::noise::{self, hash, ramp, unit};
 use crate::terrain::sphere::*;
-use crate::terrain::tile::{self, SIDE, World, step};
-use std::sync::Arc;
+use crate::terrain::tile::{self, Reader, SIDE, World, step};
 
 const YEAR: f32 = 3.156e7;
 /// Nodes over which the line of the widest river is smoothed, each way.
@@ -113,17 +112,25 @@ fn channel(f: &Flow, fall: f32) -> Size {
 pub(crate) fn bank(r: &Reach) -> f32 {
     3. + 0.8 * r.half[0].max(r.half[1])
 }
+/// Share of the way from `a` to `b` that lies closest to `q` under the metric `m` in m² per
+/// node², and the distance from there to `q` in metres.
+fn closest(q: [f32; 2], a: [f32; 2], b: [f32; 2], m: [f32; 3]) -> (f32, f32) {
+    let mul = |a: [f32; 2], b: [f32; 2]| {
+        m[0] * a[0] * b[0] + m[1] * (a[0] * b[1] + a[1] * b[0]) + m[2] * a[1] * b[1]
+    };
+    let v = [b[0] - a[0], b[1] - a[1]];
+    let p = [q[0] - a[0], q[1] - a[1]];
+    let t = (mul(p, v) / mul(v, v).max(1e-9)).clamp(0., 1.);
+    let e = [p[0] - t * v[0], p[1] - t * v[1]];
+    (t, mul(e, e).max(0.).sqrt())
+}
+
 impl Reach {
     pub fn from(&self, q: [f32; 2], m: [f32; 3]) -> Found {
-        let mul = |a: [f32; 2], b: [f32; 2]| {
-            m[0] * a[0] * b[0] + m[1] * (a[0] * b[1] + a[1] * b[0]) + m[2] * a[1] * b[1]
-        };
-        let v = [self.b[0] - self.a[0], self.b[1] - self.a[1]];
-        let p = [q[0] - self.a[0], q[1] - self.a[1]];
-        let t = (mul(p, v) / mul(v, v).max(1e-9)).clamp(0., 1.);
-        let e = [p[0] - t * v[0], p[1] - t * v[1]];
+        let (t, far) = closest(q, self.a, self.b, m);
+        let [x, y] = [0, 1].map(|a| self.b[a] - self.a[a]);
         Found {
-            off: mul(e, e).max(0.).sqrt().copysign(v[0] * p[1] - v[1] * p[0]),
+            off: far.copysign(x * (q[1] - self.a[1]) - y * (q[0] - self.a[0])),
             along: t,
             half: self.half[0] + t * (self.half[1] - self.half[0]),
         }
@@ -210,26 +217,13 @@ impl Mouth {
     /// The ground with its sand, and the share of that. `m` is the metric in m² per node².
     pub fn raise(&self, z: f32, q: [f32; 2], m: [f32; 3]) -> (f32, f32) {
         let mut high = f32::MIN;
-        for &Ridge {
-            from: a,
-            to: b,
-            half,
-            top,
-            sinks,
-        } in &self.ridges
-        {
-            let v = [b[0] - a[0], b[1] - a[1]];
-            let p = [q[0] - a[0], q[1] - a[1]];
-            let mul = |a: [f32; 2], b: [f32; 2]| {
-                m[0] * a[0] * b[0] + m[1] * (a[0] * b[1] + a[1] * b[0]) + m[2] * a[1] * b[1]
-            };
-            let t = (mul(p, v) / mul(v, v).max(1e-9)).clamp(0., 1.);
-            let e = [p[0] - t * v[0], p[1] - t * v[1]];
-            let half = (half[0] + t * (half[1] - half[0])).max(1.);
-            let d = mul(e, e).max(0.).sqrt() / half;
+        for r in &self.ridges {
+            let (t, far) = closest(q, r.from, r.to, m);
+            let half = (r.half[0] + t * (r.half[1] - r.half[0])).max(1.);
+            let d = far / half;
             // Sinks below the water towards its end, then the steep front of a delta.
-            let end = if sinks { smooth(0.7, 1., t) } else { 0. };
-            let top = top - (top + 0.5) * end;
+            let end = if r.sinks { smooth(0.7, 1., t) } else { 0. };
+            let top = r.top - (r.top + 0.5) * end;
             let side = (top + 0.9) * smooth(0.25, 1.2, d);
             // The front is steep, and so ends before `reach` in the deepest sea.
             let front = 0.09 * half * (d - 1.2).max(0.) + 80. * smooth(1.8, 2.4, d);
@@ -285,7 +279,37 @@ fn mid(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]
 }
 
-impl Net<'_> {
+impl<'a> Net<'a> {
+    /// A window of sea floor, to be filled.
+    pub fn new(world: &'a World, level: u8, edge: usize, alone: bool) -> Self {
+        let wide = SIDE + 2 * edge;
+        let n = wide * wide;
+        Self {
+            world,
+            level,
+            edge,
+            wide,
+            alone,
+            flow: vec![Flow::to(DEEP); n],
+            mean: vec![0.; n],
+            key: vec![None; n],
+            turns: vec![Turn(0); n],
+        }
+    }
+    /// Takes the node of a true cell, its outlet turned to the window.
+    pub fn put(&mut self, k: usize, (mut f, mean): (Flow, f32), id: Id, turn: Turn) {
+        f.to = turn_dir(f.to, turn.back());
+        (self.flow[k], self.mean[k]) = (f, mean);
+        (self.key[k], self.turns[k]) = (Some(id), turn);
+    }
+    /// The node that each one drains to, where that lies in the window.
+    fn downstream(&self) -> impl Fn(usize) -> Option<usize> + Copy + '_ {
+        let near = step(self.wide);
+        move |k| {
+            let to = self.flow[k].to;
+            (to < 8 && self.inside(k)).then(|| (k as isize + near[to as usize]) as usize)
+        }
+    }
     /// Nodes between this one and the border of the tile that it belongs to.
     fn border(&self, k: usize) -> usize {
         [k % self.wide, k / self.wide]
@@ -306,16 +330,12 @@ impl Net<'_> {
     pub fn web(&self, sand: &[f32], least: f32) -> Web {
         let (n, wide, edge) = (self.flow.len(), self.wide, self.edge);
         let (flow, mean) = (&self.flow, &self.mean);
-        let near = step(wide);
         let h = pitch(self.level) as f32;
         let runs = |k: usize| flow[k].area >= 2e4 && flow[k].to != DEEP;
         if !(0..n).any(runs) {
             return Web::default();
         }
-        let down = |k: usize| {
-            (flow[k].to < 8 && self.inside(k))
-                .then(|| (k as isize + near[flow[k].to as usize]) as usize)
-        };
+        let down = self.downstream();
         // The largest river that comes in.
         let mut stem = vec![usize::MAX; n];
         for k in (0..n).filter(|&k| runs(k)) {
@@ -563,7 +583,7 @@ impl Net<'_> {
         let k = c[1] as usize * self.wide + c[0] as usize;
         let Some(id) = self.key[k] else { return at };
         let g = &self.world.globe;
-        let off = self.turns[k].spin([at[0] - c[0], at[1] - c[1]]);
+        let off = self.turns[k].apply([at[0] - c[0], at[1] - c[1]]);
         let (p, e) = g.sphere.frame(
             self.level,
             id.face,
@@ -583,7 +603,7 @@ impl Net<'_> {
         let (a, b, c) = (dot(e[0], e[0]), dot(e[0], e[1]), dot(e[1], e[1]));
         let (x, y) = (dot(d, e[0]), dot(d, e[1]));
         let det = a * c - b * b;
-        let d = self.turns[k].back().spin([
+        let d = self.turns[k].back().apply([
             ((c * x - b * y) / det) as f32,
             ((a * y - b * x) / det) as f32,
         ]);
@@ -600,12 +620,8 @@ impl Net<'_> {
         h: f32,
     ) -> (Vec<Mouth>, Vec<bool>, Vec<Reach>) {
         let n = self.flow.len();
-        let near = step(self.wide);
         let (mut all, mut ends, mut arms) = (Vec::new(), vec![false; n], Vec::new());
-        let down = |k: usize| {
-            (self.flow[k].to < 8 && self.inside(k))
-                .then(|| (k as isize + near[self.flow[k].to as usize]) as usize)
-        };
+        let down = self.downstream();
         let dry = |k: usize| self.mean[k] > self.flow[k].pool;
         let dips = (DIPS >> (crate::terrain::fine::LAST - self.level)).max(2);
         let after = |k: usize| std::iter::successors(down(k), |&m| down(m)).take(dips);
@@ -835,74 +851,34 @@ impl Course {
         let s = &world.globe.sphere;
         let side = SIDE as i32;
         let edge = Self::edge(level);
-        let wide = SIDE + 2 * edge;
+        let mut net = Net::new(world, level, edge, true);
+        let wide = net.wide;
         let from = [x, y].map(|t| t * side - edge as i32);
         let n = wide * wide;
-        let mut net = Net {
-            world,
-            level,
-            edge,
-            wide,
-            alone: true,
-            flow: vec![
-                Flow {
-                    to: DEEP,
-                    ..Flow::default()
-                };
-                n
-            ],
-            mean: vec![0.; n],
-            key: vec![None; n],
-            turns: vec![Turn(0); n],
-        };
         let own = |v: usize| (edge..edge + SIDE).contains(&v);
-        let id = |k: usize| Id {
-            level,
-            face,
-            i: from[0] + (k % wide) as i32,
-            j: from[1] + (k / wide) as i32,
+        let id = |k: usize| {
+            let [i, j] = [k % wide, k / wide].map(|v| v as i32);
+            Id::new(level, face, from[0] + i, from[1] + j)
         };
         // The level above, which every tile was made from, knows what lies around this one.
-        let mut last: Option<(tile::Key, Arc<tile::Tile>)> = None;
+        let mut read = Reader::new(world);
         let mut above = |id: Id| -> (Id, Flow, f32) {
-            let up = Id {
-                level: level - 1,
-                i: id.i / 2,
-                j: id.j / 2,
-                ..id
-            };
-            if up.level == world.globe.level {
-                let k = index(up);
-                return (up, world.globe.flow(k), world.globe.mean(k));
-            }
-            let key = (up.level, up.face, up.i / side, up.j / side);
-            if last.as_ref().is_none_or(|a| a.0 != key) {
-                last = Some((key, world.tile(key.0, key.1, key.2, key.3)));
-            }
-            let t = &last.as_ref().expect("set just above").1;
-            let k = (up.j % side * side + up.i % side) as usize;
-            (up, t.flow[k], t.mean[k])
+            let (f, z) = read.node(id.parent());
+            (id.parent(), f, z)
+        };
+        // The nodes of one of the nine parts of the window.
+        let nodes = |part: [usize; 2]| {
+            let [x, y] = part.map(|p| [0..edge, edge..edge + SIDE, edge + SIDE..wide][p].clone());
+            y.flat_map(move |y| x.clone().map(move |x| y * wide + x))
         };
         let mut low = false;
         let mut take = |net: &mut Net, part: [usize; 2]| {
-            let span = part.map(|p| [0..edge, edge..edge + SIDE, edge + SIDE..wide][p].clone());
-            let mut last: Option<(tile::Key, Arc<tile::Tile>)> = None;
-            for k in span[1]
-                .clone()
-                .flat_map(|y| span[0].clone().map(move |x| y * wide + x))
-            {
+            let mut read = Reader::new(world);
+            for k in nodes(part) {
                 let Some((id, turn)) = s.resolve(id(k)) else {
                     continue;
                 };
-                let key = (level, id.face, id.i / side, id.j / side);
-                if last.as_ref().is_none_or(|l| l.0 != key) {
-                    last = Some((key, world.tile(key.0, key.1, key.2, key.3)));
-                }
-                let t = &last.as_ref().expect("set just above").1;
-                let m = (id.j % side * side + id.i % side) as usize;
-                (net.flow[k], net.mean[k]) = (t.flow[m], t.mean[m]);
-                net.flow[k].to = turn_dir(net.flow[k].to, turn.back());
-                (net.key[k], net.turns[k]) = (Some(id), turn);
+                net.put(k, read.node(id), id, turn);
                 low |= (0. ..LOW).contains(&(net.mean[k] - net.flow[k].pool));
             }
         };
@@ -915,15 +891,9 @@ impl Course {
         // its centre line, which is limited by distance from the edge.
         let span_of = |width: f32| 2. + 2. * width / pitch_m;
         for part in (0..9).filter(|&k| k != 4).map(|k| [k % 3, k / 3]) {
-            let span = part.map(|p| [0..edge, edge..edge + SIDE, edge + SIDE..wide][p].clone());
-            let nodes = || {
-                span[1]
-                    .clone()
-                    .flat_map(|y| span[0].clone().map(move |x| y * wide + x))
-            };
             // Only a mouth needs all of its surroundings, see `Net::mouths`.
             let whole = mouths
-                && nodes().step_by(2).any(|k| {
+                && nodes(part).step_by(2).any(|k| {
                     s.resolve(id(k)).is_some_and(|(c, _)| {
                         let (_, f, z) = above(c);
                         f.to < 8 && z < f.pool + LOW && channel(&f, 0.).wide >= MOUTHS.start
@@ -933,7 +903,7 @@ impl Course {
                 take(&mut net, part);
                 continue;
             }
-            for k in nodes() {
+            for k in nodes(part) {
                 if let Some((c, turn)) = s.resolve(id(k)) {
                     let (_, f, z) = above(c);
                     // A channel can graze an edge or a corner without
@@ -1022,7 +992,7 @@ impl Course {
     pub fn water(&self, level: u8, [x, y]: [f64; 2], wide: f32) -> Water {
         let (mut all, mut most) = (Water::NONE, 0.);
         let side = SIDE as i32;
-        let cell = [x, y].map(|v| (v as i32).clamp(0, (1 << level) - 1));
+        let cell = cell(level, [x, y]);
         let [i, j] = cell.map(|v| (v % side) as usize);
         let close = self.web.close(i, j);
         if close.is_empty() {
@@ -1056,8 +1026,7 @@ impl Course {
         if self.strand.is_empty() {
             return 0.;
         }
-        let cell = [x, y].map(|v| (v as i32).clamp(0, (1 << level) - 1));
-        let q = self.at(cell, [x, y]);
+        let q = self.at(cell(level, [x, y]), [x, y]);
         let (i, j) = (q[0] as usize, q[1] as usize);
         let (u, v) = (q[0] - i as f32, q[1] - j as f32);
         let wide = SIDE + 2 * self.edge;
@@ -1078,7 +1047,7 @@ impl Course {
         if self.web.mouths.is_empty() {
             return z;
         }
-        let cell = [x, y].map(|v| (v as i32).clamp(0, (1 << level) - 1));
+        let cell = cell(level, [x, y]);
         let (m, q) = (Self::metric(level, cell), self.at(cell, [x, y]));
         self.web
             .mouths
@@ -1086,6 +1055,11 @@ impl Course {
             .filter(|mouth| mouth.near(q))
             .fold(z, |z, mouth| mouth.raise(z, q, m).0)
     }
+}
+
+/// The cell of a level that a place in its cells lies in.
+fn cell(level: u8, at: [f64; 2]) -> [i32; 2] {
+    at.map(|v| (v as i32).clamp(0, (1 << level) - 1))
 }
 
 /// Height over the sea below which land may be a beach, m.
@@ -1167,28 +1141,22 @@ impl World {
         const LEVEL: u8 = 13;
         let s = &self.globe.sphere;
         let c = s.cell(p, LEVEL.max(self.globe.level + 1));
-        let side = SIDE as i32;
-        let (mut wet, mut all) = (0, 0);
-        for k in 0..81 {
-            let Some((id, _)) = s.resolve(Id {
-                i: c.i + k % 9 - 4,
-                j: c.j + k / 9 - 4,
-                ..c
-            }) else {
-                continue;
-            };
-            let t = self.tile(id.level, id.face, id.i / side, id.j / side);
-            let m = (id.j % side * side + id.i % side) as usize;
-            all += 1;
-            wet += i32::from(t.mean[m] < t.flow[m].pool);
-        }
-        wet as f32 > 0.3 * all as f32
+        let mut read = Reader::new(self);
+        let wet: Vec<bool> = (0..81)
+            .filter_map(|k| s.resolve(c.off(k % 9 - 4, k / 9 - 4)))
+            .map(|(id, _)| {
+                let (f, mean) = read.node(id);
+                mean < f.pool
+            })
+            .collect();
+        wet.iter().filter(|w| **w).count() as f32 > 0.3 * wet.len() as f32
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     /// A river with this much water in a mean year, m³/s, from land with 0.7 m of runoff.
     fn river(water: f32, fall: f32) -> Size {

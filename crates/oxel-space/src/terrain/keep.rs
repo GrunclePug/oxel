@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard};
 
 struct Slot<V> {
     value: OnceLock<Arc<V>>,
@@ -24,19 +24,14 @@ impl<K: Copy + Eq + Hash, V> Keep<K, V> {
             room,
         }
     }
-    pub fn len(&self) -> usize {
-        self.slots
-            .read()
-            .expect("no holder of the lock panicked")
-            .len()
+    fn read(&self) -> RwLockReadGuard<'_, HashMap<K, Arc<Slot<V>>>> {
+        self.slots.read().expect("no holder of the lock panicked")
     }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn len(&self) -> usize {
+        self.read().len()
     }
     pub fn has(&self, key: &K) -> bool {
-        self.slots
-            .read()
-            .expect("no holder of the lock panicked")
+        self.read()
             .get(key)
             .is_some_and(|s| s.value.get().is_some())
     }
@@ -45,12 +40,7 @@ impl<K: Copy + Eq + Hash, V> Keep<K, V> {
     /// to a pool of threads that steal.
     pub fn get(&self, key: K, make: impl FnOnce() -> V) -> Arc<V> {
         let now = self.clock.fetch_add(1, Relaxed);
-        let old = self
-            .slots
-            .read()
-            .expect("no holder of the lock panicked")
-            .get(&key)
-            .cloned();
+        let old = self.read().get(&key).cloned();
         let slot = old.unwrap_or_else(|| {
             let mut all = self.slots.write().expect("no holder of the lock panicked");
             if all.len() >= self.room && !all.contains_key(&key) {

@@ -8,7 +8,7 @@ use crate::terrain::keep::{Keep, spread};
 use crate::terrain::rivers::{Course, LOW, Water};
 use crate::terrain::sphere::*;
 use crate::terrain::store::{self, Globe, Progress};
-use crate::terrain::tile::{self, SIDE, World};
+use crate::terrain::tile::{self, Reader, SIDE, World};
 use crate::terrain::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Column;
@@ -54,19 +54,17 @@ impl Core {
             self.sheets.get((f, x, y), || self.world.sheet(f, x, y));
         });
     }
+    /// The sheet `x, y` of a face, which may lie past an edge of it.
+    fn sheet_at(&self, face: u8, x: i32, y: i32) -> Option<Key> {
+        let n = SIDE as i32;
+        let middle = Id::new(LAST, face, x * n + n / 2, y * n + n / 2);
+        let (c, _) = self.world.globe.sphere.resolve(middle)?;
+        Some((c.face, c.i / n, c.j / n))
+    }
     /// The sheets around one that lie on the globe and are missing.
     fn around(&self, (face, x, y): Key) -> Vec<Key> {
-        let n = SIDE as i32;
         DIRS.iter()
-            .filter_map(|[a, b]| {
-                self.world.globe.sphere.resolve(Id {
-                    level: LAST,
-                    face,
-                    i: (x + a) * n + n / 2,
-                    j: (y + b) * n + n / 2,
-                })
-            })
-            .map(|(c, _)| (c.face, c.i / n, c.j / n))
+            .filter_map(|[a, b]| self.sheet_at(face, x + a, y + b))
             .filter(|k| !self.sheets.has(k))
             .collect()
     }
@@ -180,18 +178,9 @@ impl Land {
                 ((v + far) / n).floor() as i32,
             ]
         });
-        let side = SIDE as i32;
         let mut keys: Vec<Key> = (b[0]..=b[1])
             .flat_map(|y| (a[0]..=a[1]).map(move |x| (x, y)))
-            .filter_map(|(x, y)| {
-                self.world().globe.sphere.resolve(Id {
-                    level: LAST,
-                    face,
-                    i: x * side + side / 2,
-                    j: y * side + side / 2,
-                })
-            })
-            .map(|(c, _)| (c.face, c.i / side, c.j / side))
+            .filter_map(|(x, y)| self.core.sheet_at(face, x, y))
             .collect();
         keys.sort_unstable();
         keys.dedup();
@@ -279,20 +268,9 @@ impl Land {
         let w = self.world();
         let globe = &*w.globe;
         let at = globe.sphere.locate(up.to_array(), level);
-        let last: RefCell<Option<(Key, Arc<crate::terrain::tile::Tile>)>> = RefCell::new(None);
+        let read = RefCell::new(Reader::new(w));
         let [z, dx, dy] = slant(&globe.sphere, level, at, |k| {
-            if level == globe.level {
-                return globe.mean(k);
-            }
-            let id = id_of(level, k);
-            let side = SIDE as i32;
-            let key = (id.face, id.i / side, id.j / side);
-            let mut last = last.borrow_mut();
-            if last.as_ref().is_none_or(|l| l.0 != key) {
-                *last = Some((key, w.tile(level, key.0, key.1, key.2)));
-            }
-            last.as_ref().expect("set just above").1.mean
-                [(id.j % side * side + id.i % side) as usize]
+            read.borrow_mut().mean(id_of(level, k))
         });
         let top = (1 << level) - 1;
         let [i, j] = [at.1, at.2].map(|v| (v as i32).clamp(0, top));
@@ -489,15 +467,7 @@ impl Land {
     }
     /// The colour of the ground at a place, as somebody sees it who stands there.
     pub fn near(&self, up: DVec3) -> [f32; 3] {
-        let spot = self.spot(up);
-        let c = &spot.column;
-        let depth = c.water_level.map_or(0., |l| l - c.height);
-        if depth > 0. {
-            let bed = Column { moisture: 1., ..*c };
-            cover::through(cover::colour(&bed, spot.slope), depth as f32)
-        } else {
-            cover::colour(c, spot.slope)
-        }
+        self.spot(up).colour()
     }
 }
 /// How much the slope of the ground differs from that of a square around it `detail`

@@ -50,20 +50,14 @@ pub fn globe(g: &Globe) -> Vec<(String, f64)> {
     let (sea, land) = (peak(0..95), peak(100..200));
     let mut rows = Vec::new();
     let mut row = |n: &str, v: f64| rows.push((n.to_string(), v));
-    let share = |lo: f32, hi: f32| {
-        z.iter()
-            .zip(&area)
-            .filter(|(z, _)| **z >= lo && **z < hi)
-            .map(|v| v.1)
-            .sum::<f64>()
-            / total
+    // Heights from `lo` to `hi`, each with its area.
+    let between = |lo: f32, hi: f32| {
+        let all = z.iter().copied().zip(area.iter().copied());
+        all.filter(move |&(z, _)| z >= lo && z < hi)
     };
-    let mean = |lo: f32, hi: f32| {
-        let (s, w) = z
-            .iter()
-            .zip(&area)
-            .filter(|(z, _)| **z >= lo && **z < hi)
-            .fold((0., 0.), |t, (z, a)| (t.0 + *z as f64 * a, t.1 + a));
+    let share = |lo, hi| between(lo, hi).map(|v| v.1).sum::<f64>() / total;
+    let mean = |lo, hi| {
+        let (s, w) = between(lo, hi).fold((0., 0.), |t, (z, a)| (t.0 + z as f64 * a, t.1 + a));
         s / w
     };
     let dry = share(0., 1e5);
@@ -74,17 +68,17 @@ pub fn globe(g: &Globe) -> Vec<(String, f64)> {
     row("land_peak_share", smooth[land]);
     row("mean_land_height", mean(0., 1e5));
     row("mean_ocean_depth", -mean(-1e5, 0.));
-    let mut v: Vec<(f32, f64)> = z
-        .iter()
-        .zip(&area)
-        .filter(|v| *v.0 >= 0.)
-        .map(|(z, a)| (*z, *a))
-        .collect();
-    for (n, q) in ["p5", "p25", "p50", "p75", "p95"]
-        .iter()
-        .zip(quantile(&mut v, &[0.05, 0.25, 0.5, 0.75, 0.95]))
-    {
-        row(&format!("land_height_{n}"), q);
+    // One row for each of some percents of what `v` holds.
+    let percents = |name: &str, v: &mut [(f32, f64)], at: &[u8]| {
+        let q: Vec<f64> = at.iter().map(|&p| f64::from(p) / 100.).collect();
+        let found = quantile(v, &q).into_iter().zip(at);
+        found
+            .map(|(v, p)| (format!("{name}_p{p}"), v))
+            .collect::<Vec<_>>()
+    };
+    let mut v: Vec<(f32, f64)> = between(0., f32::INFINITY).collect();
+    for (n, q) in percents("land_height", &mut v, &[5, 25, 50, 75, 95]) {
+        row(&n, q);
     }
     for km in 1..5 {
         row(
@@ -142,11 +136,8 @@ pub fn globe(g: &Globe) -> Vec<(String, f64)> {
         "shelf_width_mean",
         wide.iter().map(|w| w.0 as f64 * w.1).sum::<f64>() / wide.iter().map(|w| w.1).sum::<f64>(),
     );
-    for (n, q) in ["p25", "p50", "p75"]
-        .iter()
-        .zip(quantile(&mut wide, &[0.25, 0.5, 0.75]))
-    {
-        row(&format!("shelf_width_{n}"), q);
+    for (n, q) in percents("shelf_width", &mut wide, &[25, 50, 75]) {
+        row(&n, q);
     }
     let edge = nearest(
         s,
@@ -205,11 +196,8 @@ pub fn globe(g: &Globe) -> Vec<(String, f64)> {
             })
         })
         .collect();
-    for (n, q) in ["p50", "p84", "p95"]
-        .iter()
-        .zip(quantile(&mut slopes, &[0.5, 0.84, 0.95]))
-    {
-        row(&format!("slope_10km_{n}"), q);
+    for (n, q) in percents("slope_10km", &mut slopes, &[50, 84, 95]) {
+        row(&n, q);
     }
     rows
 }
