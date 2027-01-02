@@ -29,6 +29,10 @@ fn mix(p: &[(f64, [f64; 3])], x: f64) -> [f64; 3] {
         }
     }
 }
+/// Bytes of a picture for linear light.
+fn srgb(c: [f32; 3]) -> [f64; 3] {
+    c.map(|c| 255. * f64::from(c).powf(1. / 2.2))
+}
 /// Colour of ground under water, `d` metres deep.
 fn sea(d: f64) -> [f64; 3] {
     mix(
@@ -130,9 +134,7 @@ fn globe(planet: &Land) {
     });
     shade("climate", &z, WIDTH, by, 12., |k, _| {
         let p = g.sphere.centre(id_of(g.level, cells[k]));
-        planet
-            .colour(DVec3::from(p))
-            .map(|c| 255. * f64::from(c).powf(1. / 2.2))
+        srgb(planet.colour(DVec3::from(p)))
     });
 }
 
@@ -195,7 +197,7 @@ fn above(planet: &Land, name: &str, up: DVec3, by: f64, size: usize) {
                 .map_or(s.column.height, |l| l.max(s.column.height)) as f32
         })
         .collect();
-    shade(name, &top, size, by, 1., |k, _| fine::colour(&spots[k]));
+    shade(name, &top, size, by, 1., |k, _| srgb(spots[k].colour()));
 }
 
 /// What an eye sees, drawn from near to far along each column of the picture.
@@ -208,14 +210,14 @@ fn from(planet: &Land, name: &str, eye: DVec3, heading: f64, above: f64) {
         // Beyond a few kilometres the mean of the land is enough.
         if by > 4.8 {
             let z = planet.height(p, by);
-            let c = planet.colour(p).map(|c| 255. * f64::from(c).powf(1. / 2.2));
+            let c = srgb(planet.colour(p));
             return (z.max(0.), if z < 0. { sea(-z) } else { c });
         }
         let s = planet.spot(p);
         let z = s.column.height;
         (
             s.column.water_level.map_or(z, |l| l.max(z)),
-            fine::colour(&s),
+            srgb(s.colour()),
         )
     };
     let focus = SIZE[0] as f64 / 2. / (WIDE / 2.).tan();

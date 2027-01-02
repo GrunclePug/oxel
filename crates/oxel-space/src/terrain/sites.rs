@@ -1,6 +1,4 @@
-//! Windows on the model that are measured as real ones were: a mountain range,
-//! the mouth of a river, the edge of a shelf and the margin of a desert, found
-//! by what made them.
+//! Windows on the model that are measured as real ones were, found by what made them.
 use crate::terrain::fine;
 use crate::terrain::globe::*;
 use crate::terrain::measure::{self, Rows};
@@ -41,44 +39,37 @@ pub fn view(w: &World, at: V3, level: u8) -> View {
     let across = size.div_ceil(SIDE);
     let keys: Vec<tile::Key> = (0..across * across)
         .map(|k| {
-            (
-                level,
-                c.face,
-                from[0] / side + (k % across) as i32,
-                from[1] / side + (k / across) as i32,
-            )
+            let [a, b] = [k % across, k / across].map(|v| v as i32);
+            (level, c.face, from[0] / side + a, from[1] / side + b)
         })
         .collect();
-    w.ready(
-        keys.iter().copied(),
-        std::thread::available_parallelism().map_or(1, usize::from),
-    );
-    let tiles: Vec<_> = keys.iter().map(|k| w.tile(k.0, k.1, k.2, k.3)).collect();
-    let mut z = vec![0.; size * size];
-    let mut f = vec![Flow::default(); size * size];
-    for y in 0..size {
-        for x in 0..size {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    w.ready(keys.iter().copied(), threads);
+    let tiles: Vec<_> = keys.iter().map(|&k| w.tile(k)).collect();
+    let (mean, flow) = (0..size * size)
+        .map(|k| {
             // Rows from the top, so that +j is up.
-            let j = size - 1 - y;
+            let (x, j) = (k % size, size - 1 - k / size);
             let t = &tiles[j / SIDE * across + x / SIDE];
             let k = j % SIDE * SIDE + x % SIDE;
-            (z[y * size + x], f[y * size + x]) = (t.mean[k], t.flow[k]);
-        }
-    }
+            (t.mean[k], t.flow[k])
+        })
+        .unzip();
     View {
         level,
-        mean: z,
-        flow: f,
-        corner: Id {
-            i: from[0],
-            j: from[1],
-            ..c
-        },
+        mean,
+        flow,
+        corner: Id::new(level, c.face, from[0], from[1]),
     }
 }
 
 /// Places worth a look, found by their causes.
 fn starts(g: &Globe) -> [(&'static str, V3); 4] {
+    let centre = |k: usize| g.sphere.centre(id_of(g.level, k));
+    let next = |k: usize, d: u8| {
+        let m = g.sphere.neighbour(id_of(g.level, k), d.into())?;
+        Some(index(m))
+    };
     let best = |score: &(dyn Fn(usize) -> f64 + Sync)| {
         let k = (0..g.len())
             .into_par_iter()
@@ -86,7 +77,7 @@ fn starts(g: &Globe) -> [(&'static str, V3); 4] {
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .expect("a globe has cells")
             .1;
-        g.sphere.centre(id_of(g.level, k))
+        centre(k)
     };
     let mountain = best(&|k| {
         let c = g.cause(k);
@@ -97,20 +88,14 @@ fn starts(g: &Globe) -> [(&'static str, V3); 4] {
         }
     });
     // Moderate rivers on quiet, temperate coasts.
-    let quiet = |k: usize| {
-        g.cause(k).lift < 0.05
-            && g.cause(k).warm > 5.
-            && g.sphere.centre(id_of(g.level, k))[2].abs() < 0.8
-    };
+    let quiet =
+        |k: usize| g.cause(k).lift < 0.05 && g.cause(k).warm > 5. && centre(k)[2].abs() < 0.8;
     let mouth = best(&|k| {
         let f = g.flow(k);
-        let down = if f.to < 8 {
-            g.sphere
-                .neighbour(id_of(g.level, k), f.to as usize)
-                .map_or(0., |m| g.flow(index(m)).z)
-        } else {
-            0.
-        };
+        let down = (f.to < 8)
+            .then(|| next(k, f.to))
+            .flatten()
+            .map_or(0., |m| g.flow(m).z);
         if quiet(k) && f.z > 0. && down < 0. && f.area < 6e11 {
             f.area as f64
         } else {
@@ -120,12 +105,10 @@ fn starts(g: &Globe) -> [(&'static str, V3); 4] {
     // Broad: 40 of 120 cells within 150 km lie on the shelf.
     let broad = |k: usize| {
         let on = |d: u8| {
-            let line = std::iter::successors(Some(id_of(g.level, k)), move |&c| {
-                g.sphere.neighbour(c, d as usize)
-            });
+            let line = std::iter::successors(Some(k), move |&c| next(c, d));
             line.skip(1)
                 .take(15)
-                .filter(|&c| (-200. ..0.).contains(&g.flow(index(c)).z))
+                .filter(|&c| (-200. ..0.).contains(&g.flow(c).z))
                 .count()
         };
         (0..8).map(on).sum::<usize>() >= 40
@@ -155,7 +138,7 @@ fn starts(g: &Globe) -> [(&'static str, V3); 4] {
     ]
 }
 
-/// The windows of a site, coarse to fine, and the place in the middle of the last.
+/// The windows of a site, coarse to fine.
 pub struct Site {
     pub name: &'static str,
     pub at: V3,

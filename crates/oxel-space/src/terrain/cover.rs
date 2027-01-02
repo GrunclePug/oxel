@@ -423,6 +423,16 @@ const RESTS: [f32; 2] = [0.45, 0.65];
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
 }
+/// Sum of four colours, each weighed by its share.
+fn weighed(colours: [[f32; 3]; 4], shares: [f64; 4]) -> [f32; 3] {
+    let weighed = |k: usize| {
+        colours
+            .iter()
+            .zip(shares)
+            .map(move |(c, m)| c[k] * m as f32)
+    };
+    std::array::from_fn(|k| weighed(k).sum())
+}
 /// Share of the light that ground sends back which rises by `slope`, linear, without
 /// water on it.
 pub fn colour(c: &Column, slope: f32) -> [f32; 3] {
@@ -435,26 +445,14 @@ pub fn colour(c: &Column, slope: f32) -> [f32; 3] {
         ROCK[2],
         0.33 * c.joints as f32,
     );
-    let soil: [f32; 3] = std::array::from_fn(|k| {
-        SOIL.iter()
-            .zip(c.soil)
-            .map(|(s, m)| s[k] * m as f32)
-            .sum::<f32>()
-            / all.max(1e-6)
-            * (1. - 0.07 * c.compaction as f32)
-    });
+    let packed = 1. - 0.07 * c.compaction as f32;
+    let soil = weighed(SOIL, c.soil).map(|v| v / all.max(1e-6) * packed);
     // A centimetre of grains hides what is below.
     let lies = (1. - (-all / 0.01).exp()) * (1. - smooth(RESTS[0], RESTS[1], slope));
     let ground = mix(mix(rock, soil, lies), PAVED, paved);
     let ground: [f32; 3] = std::array::from_fn(|k| ground[k] * (1. + (WET[k] - 1.) * wet));
     let low = c.turf.iter().sum::<f64>() as f32;
-    let turf: [f32; 3] = std::array::from_fn(|k| {
-        TURF.iter()
-            .zip(c.turf)
-            .map(|(s, m)| s[k] * m as f32)
-            .sum::<f32>()
-            / low.max(1e-6)
-    });
+    let turf = weighed(TURF, c.turf).map(|v| v / low.max(1e-6));
     let snow = (c.snow_depth as f32 / 0.03).min(1.);
     let settled = ((c.snow_density as f32 - 150.) / 400.).clamp(0., 1.);
     let white = mix(SNOW[0], SNOW[1], settled);

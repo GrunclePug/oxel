@@ -1,6 +1,5 @@
-//! A cube blown up to a sphere, with equal angles between grid lines. Level
-//! `n` has 2^n cells along each edge of a face: 9.8 km at 10, 9.5 m at 20.
-//! A cell is known by its true address `Id`, never by the window that asks.
+//! A cube blown up to a sphere, with equal angles between grid lines. Level `n` has 2^n
+//! cells along each edge of a face. A cell is known by its true address `Id`.
 
 pub const RADIUS: f64 = 6_371_000.;
 pub type V3 = [f64; 3];
@@ -49,19 +48,25 @@ pub struct Id {
     pub j: i32,
 }
 
+impl Id {
+    pub fn new(level: u8, face: u8, i: i32, j: i32) -> Self {
+        Self { level, face, i, j }
+    }
+    /// The address so many cells further on, which may lie outside the face.
+    pub fn off(self, di: i32, dj: i32) -> Self {
+        Self::new(self.level, self.face, self.i + di, self.j + dj)
+    }
+    /// The cell of the level above that it is a quarter of.
+    pub fn parent(self) -> Self {
+        Self::new(self.level - 1, self.face, self.i / 2, self.j / 2)
+    }
+}
+
 /// Quarter turns that bring a direction of the window into the true face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Turn(pub u8);
 impl Turn {
-    pub fn apply(self, [x, y]: [i32; 2]) -> [i32; 2] {
-        match self.0 & 3 {
-            0 => [x, y],
-            1 => [-y, x],
-            2 => [-x, -y],
-            _ => [y, -x],
-        }
-    }
-    pub fn spin(self, [x, y]: [f32; 2]) -> [f32; 2] {
+    pub fn apply<T: std::ops::Neg<Output = T>>(self, [x, y]: [T; 2]) -> [T; 2] {
         match self.0 & 3 {
             0 => [x, y],
             1 => [-y, x],
@@ -179,30 +184,19 @@ impl Sphere {
     }
 
     pub fn neighbour(&self, id: Id, d: usize) -> Option<Id> {
-        self.resolve(Id {
-            i: id.i + DIRS[d][0],
-            j: id.j + DIRS[d][1],
-            ..id
-        })
-        .map(|r| r.0)
+        self.resolve(id.off(DIRS[d][0], DIRS[d][1])).map(|r| r.0)
     }
 
     /// Unit vector from the planet's centre at fractional cell coordinates.
     pub fn at(&self, level: u8, face: u8, x: f64, y: f64) -> V3 {
-        let k = std::f64::consts::FRAC_PI_4;
-        let n = (1u64 << level) as f64;
-        let p = unit(cube(
-            face as usize,
-            tan(k * (2. * x / n - 1.)),
-            tan(k * (2. * y / n - 1.)),
-        ));
-        self.turned(p)
+        let [u, v] = [x, y].map(|v| tangent(level, v));
+        self.turned(from_tangents(face, u, v))
     }
     /// The same place, and the steps of one cell along i and along j in m.
     pub fn frame(&self, level: u8, face: u8, x: f64, y: f64) -> (V3, [V3; 2]) {
         let k = std::f64::consts::FRAC_PI_4;
         let n = (1u64 << level) as f64;
-        let t = [x, y].map(|v| tan(k * (2. * v / n - 1.)));
+        let t = [x, y].map(|v| tangent(level, v));
         let c = cube(face as usize, t[0], t[1]);
         let l = 1. / dot(c, c).sqrt();
         let p = scale(c, l);
@@ -262,6 +256,12 @@ fn cube(face: usize, u: f64, v: f64) -> V3 {
     add(add(FACES[face][0], FACES[face][1], u), FACES[face][2], v)
 }
 
+/// Tangent of the angle of a fractional cell coordinate from the middle of its face.
+fn tangent(level: u8, x: f64) -> f64 {
+    let n = (1u64 << level) as f64;
+    tan(std::f64::consts::FRAC_PI_4 * (2. * x / n - 1.))
+}
+
 /// tan on [-pi/4 - e, pi/4 + e] from plain arithmetic, so that every machine
 /// gives the same bits. Continued fraction, error below 1e-15.
 fn tan(x: f64) -> f64 {
@@ -281,14 +281,9 @@ pub struct Metric {
 impl Metric {
     /// Tangents for the columns (or rows) `from..from + len` of a level.
     pub fn new(level: u8, from: i32, len: usize) -> Self {
-        let n = (1u64 << level) as f64;
+        let at = |k| tangent(level, f64::from(from) + k as f64 + 0.5);
         Self {
-            t: (0..len)
-                .map(|k| {
-                    tan(std::f64::consts::FRAC_PI_4
-                        * (2. * (from as f64 + k as f64 + 0.5) / n - 1.))
-                })
-                .collect(),
+            t: (0..len).map(at).collect(),
         }
     }
     pub fn at(x: &Self, i: usize, y: &Self, j: usize) -> [f64; 3] {
@@ -296,9 +291,8 @@ impl Metric {
     }
     /// The same for one cell alone.
     pub fn cell(level: u8, i: i32, j: i32) -> [f64; 3] {
-        let n = (1u64 << level) as f64;
-        let t = |k: i32| tan(std::f64::consts::FRAC_PI_4 * (2. * (f64::from(k) + 0.5) / n - 1.));
-        Self::of(t(i), t(j))
+        let [a, b] = [i, j].map(|k| tangent(level, f64::from(k) + 0.5));
+        Self::of(a, b)
     }
     fn of(a: f64, b: f64) -> [f64; 3] {
         let (p, q) = (1. + a * a, 1. + b * b);
@@ -306,13 +300,10 @@ impl Metric {
         let k = p * q / (d * d);
         [k * p, k * q, -2. * k * a * b]
     }
-}
-impl Metric {
     /// Share of a cell in the square of the pitch.
     pub fn area(level: u8, id: Id) -> f64 {
-        let n = (1u64 << level) as f64;
-        let t = |k: i32| tan(std::f64::consts::FRAC_PI_4 * (2. * (k as f64 + 0.5) / n - 1.));
-        square(t(id.i), t(id.j))
+        let [a, b] = [id.i, id.j].map(|k| tangent(level, f64::from(k) + 0.5));
+        square(a, b)
     }
     /// The same from the tangents of a whole face.
     pub fn share(&self, i: usize, j: usize) -> f64 {

@@ -31,15 +31,12 @@ pub fn of(seed: u64, id: Id) -> u64 {
     )
 }
 
-/// Gradient noise about -1..1 at a point of the sphere, `wave` metres long.
-pub fn at(seed: u64, p: V3, wave: f64) -> f64 {
-    raw(seed, p.map(|v| v * (RADIUS / wave)))
-}
-
 /// The usual size of `at`: the root of its mean square.
 pub const USUAL: f64 = 0.305;
 
-pub fn raw(seed: u64, p: V3) -> f64 {
+/// Gradient noise about -1..1 at a point of the sphere, `wave` metres long.
+pub fn at(seed: u64, p: V3, wave: f64) -> f64 {
+    let p = p.map(|v| v * (RADIUS / wave));
     let b = p.map(floor);
     let f = [p[0] - b[0], p[1] - b[1], p[2] - b[2]];
     let w = f.map(|t| t * t * t * (t * (6. * t - 15.) + 10.));
@@ -72,14 +69,7 @@ pub fn raw(seed: u64, p: V3) -> f64 {
 /// Octaves from `wave` down, each half as long and `gain` as strong. The sum
 /// is scaled to a spread near that of one octave.
 pub fn fbm(seed: u64, p: V3, wave: f64, octaves: u32, gain: f64) -> f64 {
-    let (mut sum, mut a, mut l, mut norm) = (0., 1., wave, 0.);
-    for k in 0..octaves {
-        sum += a * at(seed.wrapping_add(k as u64), p, l);
-        norm += a * a;
-        a *= gain;
-        l *= 0.5;
-    }
-    sum / f64::sqrt(norm)
+    part(seed, p, wave, octaves, gain, 0.0..f64::MAX)
 }
 
 /// The octaves of `fbm` whose waves lie in `from..to`, with the same weights,

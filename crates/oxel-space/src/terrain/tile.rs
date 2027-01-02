@@ -34,6 +34,58 @@ fn front(brim: f32) -> f32 {
     0.02 + 2.2e-5 * brim.min(0.).powi(2)
 }
 
+const S: i32 = SIDE as i32;
+
+impl Id {
+    /// The tile that holds it.
+    pub fn tile(self) -> Key {
+        (self.level, self.face, self.i / S, self.j / S)
+    }
+    /// Its place in that tile.
+    pub fn in_tile(self) -> usize {
+        (self.j % S * S + self.i % S) as usize
+    }
+}
+
+/// Reads nodes one after the other, and holds on to the tile of the last one.
+pub(crate) struct Reader<'a> {
+    world: &'a World,
+    last: Option<(Key, Arc<Tile>)>,
+}
+impl<'a> Reader<'a> {
+    pub fn new(world: &'a World) -> Self {
+        Self { world, last: None }
+    }
+    /// The tile of a true cell below the globe, and where the cell is in it.
+    pub fn at(&mut self, id: Id) -> (&Tile, usize) {
+        let key = id.tile();
+        if self.last.as_ref().is_none_or(|l| l.0 != key) {
+            self.last = Some((key, self.world.tile(key)));
+        }
+        let (_, tile) = self.last.as_ref().expect("set just above");
+        (tile, id.in_tile())
+    }
+    /// Mean height of a true cell of any level, the globe's included.
+    pub fn mean(&mut self, id: Id) -> f32 {
+        let g = &self.world.globe;
+        if id.level == g.level {
+            return g.mean(index(id));
+        }
+        let (t, k) = self.at(id);
+        t.mean[k]
+    }
+    /// The same, and its node.
+    #[inline]
+    pub fn node(&mut self, id: Id) -> (Flow, f32) {
+        let g = &self.world.globe;
+        if id.level == g.level {
+            return (g.flow(index(id)), g.mean(index(id)));
+        }
+        let (t, k) = self.at(id);
+        (t.flow[k], t.mean[k])
+    }
+}
+
 pub struct Tile {
     pub flow: Vec<Flow>,
     /// Mean height of the ground in each cell, finer land included.
@@ -41,8 +93,6 @@ pub struct Tile {
     /// Only at the last level, for the step to single cells.
     pub ground: Vec<Ground>,
 }
-/// Cells that no climb reached, margins included, to watch the method.
-pub static LOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Level, face, column and row of a tile.
 pub type Key = (u8, u8, i32, i32);
 /// Tiles in memory, each half a megabyte or one. A new place needs about 90.
@@ -55,7 +105,6 @@ pub struct World {
 
 /// A square of cells around a tile, with every cell's true address.
 struct Window {
-    level: u8,
     side: usize,
     /// None behind a corner of the cube.
     id: Vec<Option<(Id, Turn)>>,
@@ -64,15 +113,11 @@ impl Window {
     fn new(s: &Sphere, level: u8, face: u8, from: [i32; 2], side: usize) -> Self {
         let id = (0..side * side)
             .map(|k| {
-                s.resolve(Id {
-                    level,
-                    face,
-                    i: from[0] + (k % side) as i32,
-                    j: from[1] + (k / side) as i32,
-                })
+                let [i, j] = [k % side, k / side].map(|v| v as i32);
+                s.resolve(Id::new(level, face, from[0] + i, from[1] + j))
             })
             .collect();
-        Self { level, side, id }
+        Self { side, id }
     }
 }
 
@@ -91,9 +136,10 @@ impl World {
         self.tiles.len()
     }
 
-    pub fn tile(&self, level: u8, face: u8, x: i32, y: i32) -> Arc<Tile> {
-        self.tiles
-            .get((level, face, x, y), || self.make(level, face, x, y))
+    pub fn tile(&self, key @ (level, face, x, y): Key) -> Arc<Tile> {
+        self.tiles.get(key, || {
+            self.solve(level, face, [x, y].map(|t| t * SIDE as i32))
+        })
     }
 
     /// The tiles under a square window of cells no wider than a tile.
@@ -106,13 +152,9 @@ impl World {
     ) -> impl Iterator<Item = Key> {
         let ends = from.map(|v| [v, v + side as i32 - 1]);
         (0..4).filter_map(move |k| {
-            let (c, _) = self.globe.sphere.resolve(Id {
-                level,
-                face,
-                i: ends[0][k & 1],
-                j: ends[1][k >> 1],
-            })?;
-            Some((level, c.face, c.i / SIDE as i32, c.j / SIDE as i32))
+            let (i, j) = (ends[0][k & 1], ends[1][k >> 1]);
+            let (c, _) = self.globe.sphere.resolve(Id::new(level, face, i, j))?;
+            Some(c.tile())
         })
     }
 
@@ -144,43 +186,25 @@ impl World {
             );
         }
         for level in all.iter().rev() {
-            spread(level, threads, |&(l, f, x, y)| {
-                self.tile(l, f, x, y);
+            spread(level, threads, |&key| {
+                self.tile(key);
             });
         }
     }
 
     /// Nodes of a level at the cells of a window, directions turned to it.
     fn gather(&self, w: &Window) -> Vec<Flow> {
-        let g = &self.globe;
-        let mut last: Option<((u8, i32, i32), Arc<Tile>)> = None;
+        let mut read = Reader::new(self);
         w.id.iter()
             .map(|c| {
                 let Some((id, turn)) = *c else {
-                    return Flow {
-                        to: VOID,
-                        ..Flow::default()
-                    };
+                    return Flow::to(VOID);
                 };
-                let mut f = if w.level == g.level {
-                    g.flow(index(id))
-                } else {
-                    let s = SIDE as i32;
-                    let key = (id.face, id.i / s, id.j / s);
-                    if last.as_ref().is_none_or(|l| l.0 != key) {
-                        last = Some((key, self.tile(w.level, key.0, key.1, key.2)));
-                    }
-                    last.as_ref().expect("set just above").1.flow
-                        [((id.j % s) * s + id.i % s) as usize]
-                };
+                let mut f = read.node(id).0;
                 f.to = turn_dir(f.to, turn.back());
                 f
             })
             .collect()
-    }
-
-    pub fn make(&self, level: u8, face: u8, x: i32, y: i32) -> Tile {
-        self.solve(level, face, [x, y].map(|t| t * SIDE as i32))
     }
 
     /// A square whose first cell has two even numbers.
@@ -262,6 +286,14 @@ impl World {
             })
             .collect();
 
+        // The cell of the level above that a cell of this window is a quarter of.
+        let parent = |k: usize| (k / side / 2 + 1) * up.side + k % side / 2 + 1;
+        // The number that all tiles know a cell of the level above by.
+        let name = |k: usize| {
+            let (id, _) = up.id[k].expect("nothing flows at or from behind a corner");
+            noise::of(g.seed ^ 4, id)
+        };
+
         // Rivers that stay, cell by cell of the level above.
         let mut flow = vec![Flow::default(); n];
         let mut held = vec![false; n];
@@ -280,12 +312,7 @@ impl World {
                 if f.to == VOID || f.to == DEEP {
                     continue;
                 }
-                let me = noise::of(
-                    g.seed ^ 4,
-                    up.id[k]
-                        .expect("cells behind a corner are void and skipped above")
-                        .0,
-                );
+                let me = name(k);
                 // Where the river crosses to the next cell: left or right half
                 // of a shared side, or the shared corner. Bends are cut on
                 // their inner side, so that a river loses the angles of the
@@ -323,8 +350,7 @@ impl World {
                     held[into] = true;
                     flow[into] = Flow {
                         z,
-                        to: DEEP,
-                        ..Flow::default()
+                        ..Flow::to(DEEP)
                     };
                 }
                 for d in 0..8u8 {
@@ -333,10 +359,7 @@ impl World {
                     if e.to != (d + 4) & 7 || e.area < least {
                         continue;
                     }
-                    let them = noise::of(
-                        g.seed ^ 4,
-                        up.id[m].expect("nothing flows in from behind a corner").0,
-                    );
+                    let them = name(m);
                     // Same gate, seen from the cell below.
                     let v = gate(e.to, f.to, them);
                     let back = DIRS[e.to as usize];
@@ -357,11 +380,8 @@ impl World {
                         t.water += e.water;
                         t.load += e.load;
                     } else {
-                        let to = near
-                            .iter()
-                            .position(|&s| into as isize + s == out as isize)
-                            .expect("both cells lie in the same block of four")
-                            as u8;
+                        // Both cells lie in the same block of four.
+                        let to = toward(&near, into, out);
                         *t = Flow { z, to, brim, ..e };
                         held[into] = true;
                     }
@@ -381,15 +401,7 @@ impl World {
                 }
                 let v = DIRS[f.to as usize];
                 let out = (2 * q + (v[1] > 0) as usize) * side + 2 * p + (v[0] > 0) as usize;
-                let me = hash(
-                    noise::of(
-                        g.seed ^ 4,
-                        up.id[k]
-                            .expect("cells behind a corner are void and skipped above")
-                            .0,
-                    ),
-                    17,
-                );
+                let me = hash(name(k), 17);
                 let into = (out as isize + near[f.to as usize]) as usize;
                 if me & 3 == 0 || !held[into] || flow[out].to != f.to {
                     continue;
@@ -402,14 +414,10 @@ impl World {
                         continue;
                     }
                     held[m] = true;
-                    let on = near
-                        .iter()
-                        .position(|&s| m as isize + s == into as isize)
-                        .expect("a step aside stays next to the way ahead")
-                        as u8;
+                    // A step aside stays next to the way ahead.
                     flow[m] = Flow {
                         z: 0.5 * (flow[out].z + flow[into].z),
-                        to: on,
+                        to: toward(&near, m, into),
                         ..f
                     };
                     flow[out].to = d;
@@ -452,15 +460,12 @@ impl World {
                 z[k] = ground[k].top;
                 flow[k] = Flow {
                     z: z[k],
-                    to: DEEP,
-                    ..Flow::default()
+                    ..Flow::to(DEEP)
                 };
             } else {
-                let (p, q) = ((k % side) / 2, (k / side) / 2);
                 flow[k] = Flow {
-                    to: VOID,
-                    pool: above[(q + 1) * up.side + p + 1].pool,
-                    ..Flow::default()
+                    pool: above[parent(k)].pool,
+                    ..Flow::to(VOID)
                 };
                 load[k] = ground[k].lift.max(0.);
             }
@@ -504,7 +509,6 @@ impl World {
             .collect();
         let mut slope = vec![law::Slope::default(); n];
         let mut steep = vec![0f32; n];
-        let mut lost = 0;
         // What a river hands on to the land that drains to it: half the width
         // of flat valley floor still left, the height of its silt, and the
         // level of the sea or lake it ends in.
@@ -520,8 +524,7 @@ impl World {
         for k in (0..n).filter(|&k| flow[k].to == SINK) {
             hand[k][0] = 0.06 * flow[k].area.sqrt(); // a playa
         }
-        // Only cells beside one that changed in the last step can change in
-        // this one. All of a step sees the state before it.
+        // All of a step sees the state before it.
         let mut changed: Vec<u32> = Vec::with_capacity(n);
         let mut list: Vec<u32> = Vec::with_capacity(n);
         let mut mark = vec![0u32; n];
@@ -548,16 +551,8 @@ impl World {
             for step in 0..CLIMB {
                 let left = CLIMB - 1 - step + 1 + COUNT + later;
                 tick += 1;
-                list.clear();
-                for &c in &changed {
-                    for s in near {
-                        let m = (c as isize + s) as usize;
-                        if m < n && kind[m] != 0 && mark[m] != tick && matters(m, left) {
-                            mark[m] = tick;
-                            list.push(m as u32);
-                        }
-                    }
-                }
+                let takes = |m: usize| kind[m] != 0 && matters(m, left);
+                reached(&mut list, &changed, &near, &mut mark, tick, takes);
                 fresh.clear();
                 for &k in &list {
                     let k = k as usize;
@@ -673,11 +668,9 @@ impl World {
             // goes. There the height from the level above holds.
             for &k in free.iter().filter(|&&k| matters(k, COUNT + later)) {
                 if z[k] == f32::MAX {
-                    let (p, q) = ((k % side) / 2, (k / side) / 2);
-                    let f = &above[(q + 1) * up.side + p + 1];
+                    let f = &above[parent(k)];
                     z[k] = f.z + steep[k] * 0.5 * h as f32;
                     hand[k] = [0., f.brim, f.pool];
-                    lost += (round == ROUNDS - 1 && matters(k, 0)) as usize;
                     let low = (0..8).min_by(|&a, &b| {
                         let at = |d: usize| z[(k as isize + near[d]) as usize];
                         at(a).total_cmp(&at(b))
@@ -715,21 +708,9 @@ impl World {
                 changed.extend((0..n as u32).filter(|&k| brim[k as usize] > f32::MIN));
                 for step in 0..COUNT - 1 {
                     tick += 1;
-                    list.clear();
-                    for &c in &changed {
-                        for s in near {
-                            let m = (c as isize + s) as usize;
-                            if m < n
-                                && ring[m] > 0
-                                && w.id[m].is_some()
-                                && mark[m] != tick
-                                && matters(m, COUNT - 1 - step)
-                            {
-                                mark[m] = tick;
-                                list.push(m as u32);
-                            }
-                        }
-                    }
+                    let takes =
+                        |m: usize| ring[m] > 0 && w.id[m].is_some() && matters(m, COUNT - 1 - step);
+                    reached(&mut list, &changed, &near, &mut mark, tick, takes);
                     fresh.clear();
                     for &k in &list {
                         let at = k as usize;
@@ -810,7 +791,6 @@ impl World {
             }
         }
 
-        LOST.fetch_add(lost, std::sync::atomic::Ordering::Relaxed);
         let core = (0..SIDE * SIDE).map(|k| (k / SIDE + MARGIN) * side + k % SIDE + MARGIN);
         // Mean heights, of the cells around the tile as well.
         let mean: Vec<f32> = (0..n)
@@ -870,12 +850,8 @@ impl Lattice {
                 ]
                 .map(|v| (v * COARSE) as f64 + 0.5);
                 let c = g.sample((face, at[0] * down, at[1] * down));
-                law::slow(
-                    g.seed,
-                    g.sphere.at(level, face, at[0], at[1]),
-                    &c,
-                    COARSE as f64 * 4. * h,
-                )
+                let p = g.sphere.at(level, face, at[0], at[1]);
+                law::with(&c, &law::noises(g.seed, p, COARSE as f64 * 4. * h))
             })
             .collect();
         Self {
@@ -898,6 +874,34 @@ impl Lattice {
         std::array::from_fn(|n| {
             (p[n] * (1. - u) + q[n] * u) * (1. - v) + (r[n] * (1. - u) + s[n] * u) * v
         })
+    }
+}
+
+/// The direction from one cell to another beside it.
+fn toward(near: &[isize; 8], from: usize, to: usize) -> u8 {
+    let way = near.iter().position(|&s| from as isize + s == to as isize);
+    way.expect("the cells lie beside each other") as u8
+}
+
+/// Lists the cells beside those that changed which `takes` lets in, each once. Only they
+/// can change in the next step.
+fn reached(
+    list: &mut Vec<u32>,
+    changed: &[u32],
+    near: &[isize; 8],
+    mark: &mut [u32],
+    tick: u32,
+    takes: impl Fn(usize) -> bool,
+) {
+    list.clear();
+    for &c in changed {
+        for s in near {
+            let m = (c as isize + s) as usize;
+            if m < mark.len() && mark[m] != tick && takes(m) {
+                mark[m] = tick;
+                list.push(m as u32);
+            }
+        }
     }
 }
 

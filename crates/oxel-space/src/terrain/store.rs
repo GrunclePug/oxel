@@ -161,10 +161,6 @@ impl From<Draft> for Globe {
 }
 
 impl Globe {
-    /// Takes seconds. [`Self::open`] does it once.
-    pub fn new(seed: u64, level: u8) -> Self {
-        Draft::new(seed, level).into()
-    }
     #[expect(clippy::len_without_is_empty, reason = "a globe always has cells")]
     pub fn len(&self) -> usize {
         self.cells.len()
@@ -287,10 +283,7 @@ impl Globe {
     fn write(&self, file: &Path) -> io::Result<()> {
         let cells: &[u8] = bytemuck::cast_slice(&self.cells);
         let mut f = File::create(file)?;
-        f.write_all(&MAGIC)?;
-        f.write_all(&VERSION.to_le_bytes())?;
-        f.write_all(&(self.level as u32).to_le_bytes())?;
-        f.write_all(&self.seed.to_le_bytes())?;
+        f.write_all(&head(self.seed, self.level))?;
         let axes = self.sphere.axes();
         f.write_all(bytemuck::cast_slice(&axes))?;
         // The sum finds what a full disk or a loss of power left behind, so
@@ -303,16 +296,12 @@ impl Globe {
         let mut f = File::open(file)?;
         // A broken file asks for no memory.
         let (cells, axes) = (count(level) * size_of::<Cell>(), size_of::<[[f64; 3]; 3]>());
-        let mut head = [0u8; 24];
-        if f.metadata()?.len() != (head.len() + axes + 8 + cells) as u64 {
+        let mut start = [0u8; 24];
+        if f.metadata()?.len() != (start.len() + axes + 8 + cells) as u64 {
             return Err(wrong());
         }
-        f.read_exact(&mut head)?;
-        let mut want = MAGIC.to_vec();
-        want.extend(VERSION.to_le_bytes());
-        want.extend((level as u32).to_le_bytes());
-        want.extend(seed.to_le_bytes());
-        if head[..] != want {
+        f.read_exact(&mut start)?;
+        if start[..] != head(seed, level) {
             return Err(wrong());
         }
         let mut axes = [[0f64; 3]; 3];
@@ -332,6 +321,17 @@ impl Globe {
             cells,
         })
     }
+}
+/// What a file of this globe begins with.
+fn head(seed: u64, level: u8) -> Vec<u8> {
+    let level = u32::from(level).to_le_bytes();
+    [
+        &MAGIC[..],
+        &VERSION.to_le_bytes(),
+        &level,
+        &seed.to_le_bytes(),
+    ]
+    .concat()
 }
 /// Percent of the work that are done when only the file is missing. Measured.
 const SAVING: u32 = 97;
