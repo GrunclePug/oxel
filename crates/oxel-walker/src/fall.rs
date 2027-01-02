@@ -722,6 +722,53 @@ mod tests {
             assert!(norm(sub(a, b)) < 1e-9, "{a:?} became {b:?}");
         }
     }
+
+    /// Each of these got in when its check was lost. Writing refuses them too, so the rows are
+    /// made by hand.
+    #[test]
+    fn a_spoiled_fall_does_not_open() -> std::io::Result<()> {
+        let mut who = Person::new(Location::ZERO, 0.3);
+        who.topple();
+        let fall = who.fall.take().expect("they fall");
+        who.accept_weight(fall, V::ZERO, V::ZERO);
+        let sound = who
+            .fall
+            .clone()
+            .expect("the legs have only just taken over");
+        let open = |fall: &Fall| {
+            let pace = (who.stature.height, who.exertion);
+            let row = (&who, fall, who.body_entry, pace);
+            let bytes = oxel_systems::state::encode(*b"FALL", 4, &row)?;
+            crate::state::decode(&bytes)
+        };
+        assert_eq!(open(&sound)?.fall.as_ref(), Some(&sound));
+
+        fn support(f: &mut Fall) -> &mut transfer::Support {
+            f.support.as_mut().expect("the legs bear them")
+        }
+        type Spoils = (&'static str, fn(&mut Fall));
+        let spoiled: [Spoils; 11] = [
+            ("support nowhere", |f| support(f).offset[1] = f64::NAN),
+            ("support before it began", |f| support(f).since = -1.),
+            ("no heading", |f| f.control.yaw = f64::NAN),
+            ("effort before it began", |f| f.control.since = -1.),
+            ("effort for ever", |f| f.control.since = f64::INFINITY),
+            ("air before it began", |f| f.control.air = -1.),
+            ("more than all strength", |f| f.control.grasp = 1.5),
+            ("neither side", |f| f.control.side = 0.),
+            ("beyond a side", |f| f.control.side = -2.),
+            ("more than stunned", |f| f.control.shock = 1.5),
+            ("less than awake", |f| f.control.shock = -0.5),
+        ];
+        let opens = spoiled.into_iter().filter_map(|(what, spoil)| {
+            let mut fall = sound.clone();
+            spoil(&mut fall);
+            let refused = open(&fall).is_err_and(|e| e.to_string().contains("invalid person"));
+            (!refused).then_some(what)
+        });
+        assert_eq!(opens.collect::<Vec<_>>(), [""; 0]);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
