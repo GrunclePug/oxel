@@ -190,6 +190,9 @@ impl Woods {
                 .map(|(s, _)| s)
                 .collect();
             let cables = self.cables(slot, &ropes, &[], &[]);
+            let Some(answer) = body.response(dt, &around, &cables) else {
+                continue;
+            };
             let links = body
                 .links
                 .iter()
@@ -210,7 +213,7 @@ impl Woods {
                 slot,
                 asleep: p.asleep,
                 origin: p.origin,
-                answer: body.response(dt, &around, &cables),
+                answer,
                 foot: [at, body.at],
                 links,
                 pushes: vec![],

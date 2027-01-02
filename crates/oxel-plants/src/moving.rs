@@ -468,18 +468,17 @@ pub(crate) struct Response {
 }
 
 impl Moving {
-    pub(crate) fn response(&self, dt: f64, around: &Around, cables: &[Cable]) -> Response {
+    pub(crate) fn response(&self, dt: f64, around: &Around, cables: &[Cable]) -> Option<Response> {
         let u = self.unknowns();
         let p = self.pose(&u, 0.);
         let mut s = Box::new(System::new(self.links.len()));
         self.masses(&p, &u, &u, dt, &mut s);
         self.springs(&p, dt, &mut s);
         self.outside(&p, dt, around, &[], cables, &mut s);
-        assert!(s.factor(), "a free stem has positive inertia");
-        Response {
+        s.factor().then(|| Response {
             system: s,
             arms: p.reach[..self.links.len()].to_vec(),
-        }
+        })
     }
 }
 impl Response {
