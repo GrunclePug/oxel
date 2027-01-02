@@ -988,6 +988,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `oxel-ground` → `a_prewetted_receiver_keeps_draining_after_the_last_ice_pulse` checks two mobile film gauges after thaw. Moving the driver away preserves the transfer within 1% and keeps the fine receiving face.
 - `oxel-camera` → `following_a_moving_pickup_does_not_surge_on_uneven_frames` checks linear-aim integration on uneven frames at 60–100 km/h.
 - `oxel-ground-render` → `prepared_ray_style_matches_synchronous_switch`, `no_pipeline_is_made_on_the_draw_thread_after_load`, and `oxel-lab` → `every_look_builds_without_a_graphics_card`, `live_stage_builds_no_pipelines_on_draw_thread_after_load` check that background-compiled ray, shelter, actor and `oxel-path` diffuse-bounce pipelines match the synchronous switch and that zero render or compute pipelines are created on the drawing thread after loading finishes (across first draws, resizes, resets, temporal upscaling, undergrowth, distant wood streaming, feature toggles, look switches and all bounce modes).
+- `oxel-ground-render` → `a_look_prepared_with_rays_applies_after_they_are_off` prepares a look with rays on, switches them off and applies it: the ray shaders come with the look instead of being compiled on the drawing thread, and the next pictures draw with them.
 
 # Bodies guards
 

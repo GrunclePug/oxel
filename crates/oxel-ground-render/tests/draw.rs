@@ -2076,6 +2076,36 @@ fn switch_aside(stage: &mut Stage, solids: &mut Solids, rays: bool) {
     solids.follow_style(&donor, active);
 }
 
+/// A look prepared with rays on is whole when it comes after they were switched off.
+#[test]
+fn a_look_prepared_with_rays_applies_after_they_are_off() {
+    let mut stage = Stage::new();
+    let camera = Orbit::chase(stage.world.pose());
+    let (mut solids, _) = brick(&stage.gpu);
+    let on = Settings {
+        rays: true,
+        ..Settings::default()
+    };
+    draw_settings(&mut stage, &camera, SIZE, on, &mut solids);
+    let draft = stage.renderer.draft();
+    let prepared = draft.prepare(&stage.gpu, Style::natural(), true).unwrap();
+    let donor = donor(&stage.gpu, &prepared);
+    draw_settings(&mut stage, &camera, SIZE, Settings::default(), &mut solids);
+    assert!(!stage.renderer.follows_rays());
+    let rays = prepared.rays();
+    let watch = Gpu::watch_pipelines_on_thread();
+    stage.renderer.apply_prepared(&stage.gpu, prepared);
+    solids.follow_style(&donor, rays);
+    assert_eq!(stage.renderer.follows_rays(), stage.gpu.rays);
+    for bounce in [0, 1] {
+        let mut settings = on;
+        settings.picture.bounce = bounce;
+        draw_settings(&mut stage, &camera, SIZE, settings, &mut solids);
+    }
+    let built = watch.into_builds();
+    assert!(built.is_empty(), "built on the draw thread: {built:#?}");
+}
+
 /// After loading, nothing a player does may build a pipeline on the drawing thread.
 #[test]
 fn no_pipeline_is_made_on_the_draw_thread_after_load() {

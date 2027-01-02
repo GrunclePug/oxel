@@ -46,7 +46,7 @@ impl PipelineWatch {
 
 impl Drop for PipelineWatch {
     fn drop(&mut self) {
-        BUILDS.set(None);
+        let _ = BUILDS.try_with(|builds| builds.take());
     }
 }
 
@@ -147,7 +147,9 @@ impl Gpu {
     }
 
     fn record_pipeline<T>(kind: &'static str, label: Option<&str>, build: impl FnOnce() -> T) -> T {
-        if !*LOG && BUILDS.with_borrow(Option::is_none) {
+        // A thread that is ending has none any more.
+        let watched = BUILDS.try_with(|builds| builds.borrow().is_some());
+        if !*LOG && !watched.unwrap_or(false) {
             return build();
         }
         let started = Instant::now();
@@ -159,14 +161,10 @@ impl Gpu {
             let who = thread.name().unwrap_or("unnamed");
             eprintln!("pipeline[{who}] {kind} {label:?} {ms:.2} ms");
         }
-        BUILDS.with_borrow_mut(|builds| {
-            builds.iter_mut().for_each(|all| {
-                all.push(PipelineBuild {
-                    kind,
-                    label: label.clone(),
-                    ms,
-                })
-            });
+        let _ = BUILDS.try_with(|builds| {
+            if let Some(all) = &mut *builds.borrow_mut() {
+                all.push(PipelineBuild { kind, label, ms });
+            }
         });
         out
     }

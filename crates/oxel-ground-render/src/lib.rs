@@ -869,7 +869,7 @@ fn aside<T>(gpu: &Gpu, make: impl FnOnce() -> Result<T>) -> Result<T> {
     })
 }
 
-/// What a renderer needs from the first picture with rays on, whatever its look.
+/// What a renderer needs for rays, whatever its look.
 type Traced = (rays::Rays, shelter::Shelter, Bounces);
 /// So many of them compile side by side.
 const TRACED: u32 = 2 + BOUNCES.len() as u32;
@@ -891,7 +891,6 @@ pub struct Draft {
     layouts: Layouts,
     format: TextureFormat,
     support: TextureView,
-    had_rays: bool,
 }
 
 /// Pre-compiled style, shelter, ray scene and diffuse-bounce pipelines ready to
@@ -904,7 +903,7 @@ pub struct Prepared {
     packs: TextureView,
     prelude: String,
     support: TextureView,
-    /// Only for a renderer that had no rays.
+    /// Also for a renderer that has them: it may lose them before this is applied.
     traced: Option<Traced>,
     mirrors: Option<mirrors::Mirrors>,
 }
@@ -924,7 +923,7 @@ impl Draft {
                 let make = || mirrors::Mirrors::new(gpu, &style, &at.scene, &at.ground);
                 s.spawn(move || aside(gpu, make))
             });
-            let traced = (rays && !self.had_rays).then(|| s.spawn(|| traced(gpu, at)));
+            let traced = rays.then(|| s.spawn(|| traced(gpu, at)));
             #[cfg(feature = "dlss")]
             if let Some(runtime) = gpu.dlss.as_deref().filter(|_| rays) {
                 gpu.compiling.expect(1);
@@ -1368,15 +1367,17 @@ impl Renderer {
             layouts: self.layouts.clone(),
             format: self.format,
             support: self.track_view.clone(),
-            had_rays: self.follows_rays(),
         }
     }
     /// Swap in pipelines compiled off-thread by [`Draft::prepare`] without
     /// recompiling shaders on the render thread. Callers must also update actors
     /// (for example via `follow_style`) to match the prepared kit.
     pub fn apply_prepared(&mut self, gpu: &Gpu, prepared: Prepared) {
-        let rays = prepared.rays;
-        let change = rays != self.follows_rays();
+        let change = prepared.rays != self.follows_rays();
+        let (scene, shelter, bounces) = prepared
+            .traced
+            .map_or((None, None, None), |(a, b, c)| (Some(a), Some(b), Some(c)));
+        (self.shelter, self.bounces) = (shelter, bounces);
         self.layouts = prepared.layouts;
         self.pipelines = prepared.pipelines;
         self.mirrors = prepared.mirrors;
@@ -1386,16 +1387,10 @@ impl Renderer {
         self.bounce = None;
         self.start_over();
         if change {
-            if !rays && !self.shadows.crowns.is_empty() {
+            if !prepared.rays && !self.shadows.crowns.is_empty() {
                 self.shadows.trace(&gpu.device, &mut self.tables, false);
             }
-            // Rays may have been on when the draft was made, and off since.
-            let made = prepared.traced.filter(|_| rays);
-            let made = made.or_else(|| rays.then(|| traced(gpu, &self.layouts).ok()).flatten());
-            (self.rays, self.shelter, self.bounces) = made
-                .map_or((None, None, None), |(rays, shelter, bounces)| {
-                    (Some(rays), Some(shelter), Some(bounces))
-                });
+            self.rays = scene;
             self.carrier = None;
             self.bodies.forget_rays();
         } else if let Some(rays) = &mut self.rays {
