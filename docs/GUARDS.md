@@ -570,6 +570,8 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-lab | `the_pickup_lands_among_the_spruces`, `a_flying_splinter_stays_finite` | Land a pickup on the Divide slope at six speeds from 15 to 30 m/s and six rates from 20 to 240 Hz. Each landing must put a tyre on the ground and break wood free. Check the pickup, wheels and moving links at every step, then repeat the 60 Hz impact that once sent a splinter spinning out of control. |
 | oxel-plants | `a_broken_stump_can_unwind` | Let an uprooted spruce stump unwind in flight with an intact or a torn joint. At both 1/480 and 1/1920 s, bending and motion relative to the centre of mass must use no more than the energy stored at release. |
 | oxel-lab | `the_broken_spruce_stays_near_the_impact` | Land on the Divide at 18 m/s and 30 Hz. Over the next 0.4 s each severed link must stay within 14.4 m of the start, accounting for the local origin of each piece. |
+| oxel-plants | `a_taut_cable_cannot_launch_a_log` | Check the energy of a sawn pine held by cables at both ends. A trial that failed to settle used to give it the whole of the last pull, even when its motion had not answered it. |
+| oxel-plants | `thin_stumps_stay_in_the_ground` | A pickup breaking a young tree may lever the stump out at a corner, but it must stay within a metre. Counting the splinters as sound wood put the broken end inside the chassis and drove the stump out of the ground. |
 | oxel-plants | `a_wheel_cannot_give_more_than_it_loses` | Hit a severed tip with a tyre in three starting positions. Include the energy of any initial compression. The pair must gain no energy and the caller must retain control of the tyre position. |
 | oxel-plants | `late_wheel_blow`, `late_wheel_blow_on_one_piece`, `two_wheels_keep_their_own_impulse_times`, `guest_timing_survives_cancelling_blows` | Compare a split collision with explicit half steps. A late blow moves the wheel only for the remaining time. Check translation, rotation and the impulses passed to each wheel, including blows that cancel. |
 | oxel-vehicle | `the_pickup_breathes_behind_the_headlamp_and_a_splash_drains` | On level ground 0.84 m of water and a brief wave leave it running at 30, 60 and 144 Hz. |
@@ -1072,6 +1074,18 @@ and independent tyre/rim clearance against the authored concrete profile.
   `obstacles::tests::mobile_mobility_matches_push_and_is_symmetric` and
   `multi_vehicle_advance_and_push_stays_causal` verify symmetry, impulse-response
   consistency, and multi-vehicle causality of constrained mobile obstacles.
+- `oxel-vehicle` → `rigid::contact::tests::a_rim_clears_a_face_that_came_to_rest`
+  checks that the rim clears the distance a surface travels during a tick.
+  Using only the final speed of a log that hit the ground let the rim
+  sink into the wood while the log came to rest.
+- `oxel-bodies` → `traffic::a_felled_pine_carries_the_wheel_at_any_rate` cuts a
+  pine in the forest and lets it settle. The motorcycle and pickup approach
+  under steady throttle, including a 60° approach from rest. A wheel must
+  bear on the stem and climb over it. The stem axis must stay outside the
+  frame and the wheels. The closest approaches at 30 and 240 Hz must agree
+  within the tyre's static deflection.
+  A fallen stem used to see each wheel as a ball fixed to the chassis at
+  ride height. The fork could move the real wheel right through the stem.
 - `vehicles_enter_water_and_banks_without_launching` checks pickup, buggy and
   motorcycle entering the flooded strip, Lake slipway and sandy bank (plus
   motorcycle on the flooded strip at 48 and 80 km/h across 30, 60 and 144 Hz)

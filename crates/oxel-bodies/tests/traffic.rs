@@ -5,7 +5,7 @@ use oxel_bodies::{
 };
 use oxel_ground::{Column, Domain, Ground, Guest, Location, Road};
 use oxel_systems::{Body, Push, math::*, pieces::Pieces};
-use oxel_vehicle::{Build, CoatLoad, Vehicle, fleet, rigid::Parking};
+use oxel_vehicle::{Build, CoatLoad, Controls, Vehicle, fleet, rigid::Parking};
 use std::sync::Arc;
 
 struct Car {
@@ -15,7 +15,7 @@ struct Car {
     park: Parking,
     dt: f64,
     got: usize,
-    road: bool,
+    road: Option<Controls>,
     origin: Location,
 }
 struct Flat;
@@ -38,7 +38,7 @@ impl Car {
             park: Default::default(),
             dt: 1. / 60.,
             got: 0,
-            road: false,
+            road: None,
             origin: Location::ZERO,
         }
     }
@@ -54,17 +54,15 @@ impl Guest for Car {
     fn undisturbed(&mut self, _: &dyn Road, _: Location) -> bool {
         self.park.asleep()
     }
-    fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, oxel_vehicle::Controls)> {
-        if !self.road {
-            return None;
-        }
+    fn vehicle(&mut self, origin: Location) -> Option<(&mut Vehicle, Controls)> {
+        let controls = self.road?;
         self.car.translate(self.origin.relative_to(origin));
         self.origin = origin;
-        Some((&mut self.car, Default::default()))
+        Some((&mut self.car, controls))
     }
     fn meet(&mut self, _: &mut dyn Ground, _: Location, dt: f64) {
         assert!(
-            !self.road,
+            self.road.is_none(),
             "a road vehicle must get the parallel wheel search"
         );
         self.car
@@ -253,4 +251,115 @@ fn traffic_keeps_its_momenta_with_busy_workers() {
             });
         }
     });
+}
+
+/// Cut a pine and let it settle. Watch the moving hub and the timber,
+/// even as the trunk rolls away or the link under the wheel changes.
+#[test]
+fn a_felled_pine_carries_the_wheel_at_any_rate() {
+    use glam::{DQuat, DVec3};
+    use oxel_bodies::rapier::parry::{
+        bounding_volume::Aabb,
+        query::{Ray, RayCast},
+    };
+    use oxel_plants::{Tree, forest::Forest, species::PINE};
+
+    for (build, angle, speed) in [
+        (fleet::motorcycle(), 90f64, 0.5),
+        (fleet::motorcycle(), 60., 0.),
+        (fleet::pickup(), 90., 0.5),
+    ] {
+        let cross = |hz: usize| {
+            let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+                hardness: 1.,
+                asphalt: 1.,
+                ..Default::default()
+            });
+            Bodies::join(&mut world);
+            let forest = Forest::join(&mut world);
+            let (x, z) = angle.to_radians().sin_cos();
+            let at = Location::new(-4. * x, 0., -4. * z);
+            let tree = Tree::new(&PINE, 0.3, 20.);
+            let name = forest.plant(&mut world, tree, at, 0.);
+            forest.saw(&mut world, name, 0.4, [x, 0., z]);
+            for _ in 0..60 * 25 {
+                world.step_empty(1. / 60., at);
+                if forest.awake(&world) == 0 {
+                    break;
+                }
+            }
+            let fallen = |world: &Domain| {
+                forest
+                    .moved(world)
+                    .into_iter()
+                    .find(|p| !p.rooted)
+                    .expect("the cut stem")
+            };
+            let log = fallen(&world);
+            assert!(log.asleep);
+            let side =
+                DVec3::from_array(log.origin.relative_to(Location::ZERO)) + log.links[0].body.0;
+            let (x0, z0) = (side.x + 4. * x, side.z + 4. * z);
+            let mut c = Car::new(1, build.clone(), x0, z0 - 2., 0., speed);
+            c.dt = 1. / hz as f64;
+            c.road = Some(Controls {
+                throttle: 0.4,
+                ..Default::default()
+            });
+            c.car.first = 4;
+            c.car.roll_at(speed);
+            let mut bumps = Bumps::default();
+            let mut nearest = f64::INFINITY;
+            let (mut supported, mut over) = (false, false);
+            for _ in 0..2 * hz {
+                bumps.meet(&mut world, [(1, &mut c as &mut (dyn Mover + Send))]);
+                world.step_among(
+                    c.dt,
+                    Default::default(),
+                    Some(at),
+                    &mut [&mut bumps.guest(1, &mut c)],
+                );
+                let log = fallen(&world);
+                let centre = DVec3::from_array(c.at().relative_to(log.origin));
+                let turn = DQuat::from_array(c.car.orientation);
+                for l in &log.links {
+                    let (foot, q) = l.body;
+                    let axis = q * DVec3::Y;
+                    let len = l.span[1] - l.span[0];
+                    let back = turn.conjugate();
+                    let ray = Ray::new(back * (foot - centre), back * axis);
+                    for [low, high] in &build.body.shell {
+                        let part = Aabb::new((*low).into(), (*high).into());
+                        assert!(!part.intersects_local_ray(&ray, len), "stem in the frame");
+                    }
+                    for w in &c.car.wheels {
+                        let hub = centre + DVec3::from_array(sub(w.position, c.car.position));
+                        let axle = turn * DVec3::from_array(w.local_axle());
+                        // The stem where it crosses the middle plane of the wheel.
+                        let s = axle.dot(hub - foot) / axle.dot(axis);
+                        if (0. ..=len).contains(&s) {
+                            let gap = hub - foot - axis * s;
+                            nearest = nearest.min(gap.length() - w.mount.tyre.radius);
+                            over |=
+                                gap.dot(axis.cross(DVec3::Y)) > 0. && gap.y > w.mount.tyre.radius;
+                        }
+                        supported |= w.patches.iter().any(|p| p.load > 0. && p.normal[2] < 0.);
+                    }
+                }
+            }
+            assert!(
+                supported && over && nearest > 0.,
+                "{} {angle}° at {hz} Hz, gap {nearest}, supported {supported}, over {over}",
+                build.name
+            );
+            nearest
+        };
+        let [slow, fast] = [30, 240].map(cross);
+        // The closest approaches agree to within the tyre's static deflection.
+        assert!(
+            (slow - fast).abs() < build.mounts[0].squeezed(),
+            "{} {angle}° {slow} {fast}",
+            build.name
+        );
+    }
 }

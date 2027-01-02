@@ -75,6 +75,7 @@ fn pair(top: Moving, around: Around, guest: Guest, mut other: Guest) -> HitIslan
             near: vec![1, 0],
             ropes: vec![],
             hard: true,
+            wheels: false,
             since: 0.,
         }],
         bodies: BTreeMap::from([(slot, (top, Location::ZERO))]),
@@ -216,6 +217,7 @@ fn a_row_of_trees_that_touch_is_one_group() {
     let (_, around) = tip();
     let hit = |slot, near| Hit {
         hard: false,
+        wheels: false,
         slot: Slot::fixed(slot),
         around: around.clone(),
         near,

@@ -1020,9 +1020,9 @@ pub(crate) fn system(
             yard.stirs += u64::from(bubble.waves);
         }
         let finished = blocks.finish();
-        land.set_obstacles(finished.as_ref().map(|b| {
-            Box::new(crate::obstacles::Shared(b.clone())) as Box<dyn oxel_vehicle::rigid::Obstacles>
-        }));
+        if let Some(b) = &finished {
+            land.add_obstacles(Arc::new(crate::obstacles::Shared(b.clone())));
+        }
         yard.pending_blocks = finished;
         if let Some(hits) = &mut yard.impacts {
             hits.all.sort_unstable_by(crate::Impact::strongest_first);

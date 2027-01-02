@@ -1,5 +1,6 @@
 //! All trees of a world and their turn in its ticks.
 pub(super) mod saved;
+mod wheels;
 use super::{
     End, Found, Which,
     drawn::Edge,
@@ -23,7 +24,7 @@ use oxel_ground::{
 use oxel_systems::{
     Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape, Time, params,
     params::unit,
-    pieces::{Pieces, Seen, Solids},
+    pieces::{self, Pieces, Seen, Solids},
 };
 use rayon::prelude::*;
 use std::{
@@ -249,6 +250,7 @@ pub struct Work {
 /// Shapes of a body, and how far they reach from its centre.
 #[derive(Clone)]
 pub struct Frame {
+    wheeled: bool,
     shapes: Vec<Shape>,
     size: f64,
 }
@@ -257,7 +259,13 @@ impl Frame {
         let met = pieces.iter().filter(|p| p.meets.trunks);
         let shapes: Vec<Shape> = met.map(Shape::of).collect();
         let size = shapes.iter().map(|s| s.form.reach()).reduce(f64::max)?;
-        Some(Self { shapes, size })
+        let tyre = |p: &pieces::Piece| p.meets.bodies && p.gives == pieces::Gives::TYRE;
+        let wheeled = pieces.iter().any(tyre);
+        Some(Self {
+            wheeled,
+            shapes,
+            size,
+        })
     }
 }
 pub struct Rope {
@@ -317,6 +325,8 @@ struct Hit {
     ropes: Vec<Slot>,
     /// Its stem is about to be hit, and not only its limbs.
     hard: bool,
+    /// The vehicle will solve the contact with the stem in this tick.
+    wheels: bool,
     /// How much of the turn it had behind it when it was settled last, s.
     since: f64,
 }
@@ -358,7 +368,9 @@ impl Lent {
             let v = &mut visitors[i];
             let shapes = std::mem::take(&mut v.guest.shapes);
             let after = |(other, _)| other < hit.slot && active.contains(&other);
-            let limbs = if v.of.is_some_and(after) {
+            // One solver owns a pair for the whole tick, even if the trunk breaks.
+            let wheels = hit.wheels && v.guest.name & Guest::WHEELS != 0;
+            let limbs = if wheels || v.of.is_some_and(after) {
                 Guest::LIMBS
             } else {
                 0
@@ -592,6 +604,8 @@ pub struct Woods {
     /// Sleepers by the tile of their middle.
     asleep: BTreeMap<Tile, BTreeSet<Slot>>,
     frames: Seen<Frame>,
+    starts: BTreeMap<Slot, wheels::Start>,
+    wheels: Option<Arc<wheels::Wheels>>,
     pub ropes: Store<Rope>,
     pub borne: DVec3,
     pub orders: Vec<Order>,
@@ -813,6 +827,7 @@ impl Woods {
             self.obey(out.land, out.over);
         }
         self.bump(&visitors, out);
+        self.starts = self.before_wheels(&visitors, dt);
         if self.blowing().next().is_some() {
             self.blow_trees(out.land);
         }
@@ -853,6 +868,7 @@ impl Woods {
                 visitors.truncate(bodies);
             }
         }
+        self.offer(out);
         for v in &visitors {
             if let Some([mean, all]) = v.handoff(dt) {
                 out.pushes.blow(v.slot, 0, mean, all, out.over);
@@ -983,7 +999,7 @@ impl Woods {
             let moves = speed.length() + frame.size * spin.length() >= CREEPS;
             let shapes = (active || moves).then(|| frame.shapes.clone());
             let guest = Guest {
-                name: u64::from(slot.index()),
+                name: u64::from(slot.index()) | if frame.wheeled { Guest::WHEELS } else { 0 },
                 turn: DQuat::from_array(seen.turn),
                 speed,
                 spin,
@@ -1140,6 +1156,9 @@ impl Woods {
         let top = piece.parted(slot, top, cut);
         let new = self.pieces.add(top);
         self.awake.insert(new);
+        if let Some(start) = self.starts.get(&slot) {
+            self.starts.insert(new, start.clone());
+        }
         let ropes: Vec<Slot> = self.ropes.iter().map(|r| r.0).collect();
         for rope in ropes {
             let rope = self.ropes.get_mut(rope).expect("a rope");
@@ -1270,9 +1289,13 @@ impl Woods {
                 });
                 hit.then_some(slot)
             };
-            let hits: Vec<Slot> = self.sleepers(v.origin, far + 30.).filter_map(hit).collect();
+            let hits: Vec<Slot> = self.ends_near(v.origin, far).filter_map(hit).collect();
             hits.into_iter().for_each(|slot| self.wake(slot));
         }
+    }
+    /// The sleepers of which either end may be this near. They are filed by their middle.
+    fn ends_near(&self, at: Location, reach: f64) -> impl Iterator<Item = (Slot, &Piece)> {
+        self.sleepers(at, reach + 30.)
     }
     /// Wake the trees that a falling one is about to hit.
     fn meet_trees(&mut self, out: &Outside) {
@@ -1661,6 +1684,7 @@ impl Woods {
                 let strikes = |&i: &usize| strikes(&visitors[i], piece, dt);
                 let hard = piece.body.is_touched() || near.iter().any(strikes);
                 hit.push(Hit {
+                    wheels: self.starts.contains_key(&slot),
                     hard,
                     slot,
                     around,
@@ -1896,6 +1920,7 @@ impl Woods {
             hit[i].ropes = below;
             hit[i].around = self.look(slot, out);
             hit.push(Hit {
+                wheels: hit[i].wheels,
                 hard: true,
                 slot: top,
                 around: self.look(top, out),

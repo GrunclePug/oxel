@@ -2640,6 +2640,7 @@ dependencies = [
  "image",
  "oxel-ground",
  "oxel-hydro",
+ "oxel-plants",
  "oxel-soil",
  "oxel-systems",
  "oxel-vehicle",
