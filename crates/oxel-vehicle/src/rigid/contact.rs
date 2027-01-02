@@ -172,7 +172,7 @@ struct Patch<const W: usize> {
 // one on. The bare shoe of 65 by 45 mm goes 10 cm into dirt, and the bike falls over it.
 pub(super) const SHOE_LENGTH: f64 = 0.1;
 pub(super) const SHOE_WIDTH: f64 = 0.08;
-/// Soil does not throw out what stands in it. It comes up no faster than this, m/s.
+/// How fast to come out of an overlap already there at the start, m/s.
 const REBOUNDS: f64 = 0.3;
 
 impl<const W: usize> Patch<W> {
@@ -239,6 +239,11 @@ impl<const W: usize> Patch<W> {
         side.prescribed = dot(patch, lat);
         let cross_term = product(&long.row, &side.delta);
         let wheel = hit.wheel.is_some();
+        // The first half of the drift can already have closed some of
+        // the gap. Recover that distance by the next midpoint. A rescue
+        // or an old save may have started us deeper inside the surface.
+        let closed = 0.5 * (drift - normal.at(incoming)).max(0.);
+        let recover = |gap: f64| (-gap / h).min(closed + REBOUNDS);
         // The unforced interval up to the next contact evaluation
         // includes the suspension force. Project its average velocity
         // along the contact normal when predicting rim closure.
@@ -249,12 +254,12 @@ impl<const W: usize> Patch<W> {
             } else {
                 v.pushes::<W>()[i] * normal.row.guide[i] / w.mass()
             };
-            let gap = if hit.body.is_some() {
-                hit.rim_gap
+            let limit = if hit.body.is_some() {
+                recover(hit.rim_gap)
             } else {
-                hit.rim_gap.max(0.)
+                -hit.rim_gap.max(0.) / h
             };
-            -gap / h - 0.5 * h * a.min(0.)
+            limit - 0.5 * h * a.min(0.)
         });
         let shoe = !wheel && spot.is_none() && !hit.solid;
         let frame = spot
@@ -304,10 +309,13 @@ impl<const W: usize> Patch<W> {
                     (-hit.gap.max(0.) / h, 0.)
                 }
             }
-            // At a moving hard surface the two midpoint drifts may already
-            // have closed the gap. Recover that distance by the next sample.
-            None if hit.solid => (-hit.gap / h, 0.),
+            None if hit.solid => (recover(hit.gap), 0.),
             None => (-hit.gap.max(0.) / h, 0.),
+            // A face already inside the rim has not done the work of
+            // compressing a tyre that far. Bear on the metal until clear.
+            Some(_) if hit.body.is_some() && hit.rim_gap < -h * closed => {
+                (recover(hit.rim_gap), 0.)
+            }
             Some(mount) => {
                 let k = tyre.stiffness;
                 let damping = 2. * (k * mount.mass).sqrt() * tyre.damping;

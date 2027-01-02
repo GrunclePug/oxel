@@ -678,6 +678,59 @@ fn a_pit_opens_only_once() {
     }
 }
 
+/// The pickup goes to sleep before the first cut. Watch the axis where
+/// it crosses the middle of the cab as well as whether the pickup wakes.
+#[test]
+fn a_pine_falls_onto_a_parked_pickup() {
+    let mut lowest = f64::INFINITY;
+    for hz in [30, 60, 240] {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            hardness: 1.,
+            asphalt: 1.,
+            ..Column::default()
+        });
+        let forest = Forest::join(&mut world);
+        world.relocate(at(5., 0.), 0.);
+        let brake = Controls {
+            brake: true,
+            ..Controls::default()
+        };
+        for _ in 0..300 {
+            world.step(TICK, brake);
+        }
+        assert!(world.diagnostics().pickup_asleep);
+        let pine = forest.plant(&mut world, Tree::new(&PINE, 0.3, 20.), Location::ZERO, 0.);
+        forest.saw(&mut world, pine, 0.4, [1., 0., 0.]);
+        let (mut woke, mut low) = (false, f64::INFINITY);
+        for _ in 0..20 * hz {
+            world.step(1. / f64::from(hz), brake);
+            woke |= !world.diagnostics().pickup_asleep;
+            let truck = world.pose().position;
+            for p in forest.moved(&world).iter().filter(|p| !p.rooted) {
+                let from = DVec3::from_array(p.origin.relative_to(truck));
+                for l in &p.links {
+                    let (foot, q) = l.body;
+                    let axis = q * DVec3::Y;
+                    let s = -(from + foot).x / axis.x;
+                    if (0. ..=l.span[1] - l.span[0]).contains(&s) {
+                        let centre = from + foot + s * axis;
+                        if centre.z.abs() < 0.5 {
+                            low = low.min(centre.y);
+                        }
+                    }
+                }
+            }
+        }
+        println!("{hz} Hz, woke {woke}, lowest axis {low:.3} m");
+        lowest = lowest.min(if woke && low.is_finite() {
+            low
+        } else {
+            f64::NEG_INFINITY
+        });
+    }
+    assert!(lowest > 0., "lowest axis {lowest} m");
+}
+
 /// The stump of a thin tree that a pickup breaks stays in the ground, a spruce on dry sand too.
 /// Where the corner of the car takes the tree it may be levered out, but it does not fly.
 #[test]

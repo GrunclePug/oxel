@@ -42,6 +42,15 @@ impl Car {
             origin: Location::ZERO,
         }
     }
+    fn drive_among(&mut self, world: &mut Domain, bumps: &mut Bumps<usize>, at: Location) {
+        bumps.meet(world, [(self.id, self as &mut (dyn Mover + Send))]);
+        world.step_among(
+            self.dt,
+            Default::default(),
+            Some(at),
+            &mut [&mut bumps.guest(self.id, self)],
+        );
+    }
     fn momenta(&self) -> [Vec3; 2] {
         let (p, l) = self.car.momenta();
         [p, add(l, cross(self.car.center_of_mass(), p))]
@@ -426,6 +435,72 @@ fn traffic_keeps_its_momenta_with_busy_workers() {
     });
 }
 
+fn fallen_pine(thick: f64, at: Location, along: [f64; 2]) -> (Domain, oxel_plants::forest::Forest) {
+    use oxel_plants::{Tree, forest::Forest, species::PINE};
+    let mut world = Domain::new_empty(|_: [f64; 2]| Column {
+        hardness: 1.,
+        asphalt: 1.,
+        ..Default::default()
+    });
+    Bodies::join(&mut world);
+    let forest = Forest::join(&mut world);
+    let [x, z] = along;
+
+    let tree = Tree::new(&PINE, thick, 20.);
+    let name = forest.plant(&mut world, tree, at, 0.);
+    forest.saw(&mut world, name, 0.4, [x, 0., z]);
+    for _ in 0..60 * 25 {
+        world.step_empty(1. / 60., at);
+        if forest.awake(&world) == 0 {
+            break;
+        }
+    }
+    (world, forest)
+}
+
+/// A rescue or an old save can leave a stem inside the frame or a rim.
+/// Even lifting the vehicle by the full diameter would cost only m g d.
+#[test]
+fn a_vehicle_put_down_on_a_log_does_not_launch() {
+    let mut worst = 0f64;
+    for (build, thick, z) in [
+        (fleet::pickup(), 0.7, 0.),
+        (fleet::pickup(), 0.7, 1.2),
+        (fleet::pickup(), 0.7, 2.2),
+        (fleet::motorcycle(), 0.3, 0.),
+    ] {
+        for hz in [30, 60, 240] {
+            let (mut world, _forest) = fallen_pine(thick, Location::ZERO, [1., 0.]);
+            let mut c = Car::new(1, build.clone(), 4., z, 0., 0.);
+            c.car.first = 4;
+            c.dt = 1. / f64::from(hz);
+            c.road = Some(Controls {
+                brake: true,
+                handbrake: true,
+                engine_off: true,
+                ..Default::default()
+            });
+            let mut bumps = Bumps::default();
+            let start = c.at();
+            let (mut head, mut peak, mut rise) = (0f64, 0f64, 0f64);
+            for _ in 0..2 * hz {
+                c.drive_among(&mut world, &mut bumps, Location::ZERO);
+                let height = c.at().relative_to(start)[1];
+                let speed = c.car.speed();
+                peak = peak.max(speed);
+                rise = rise.max(height);
+                head = head.max(height + speed.powi(2) / (2. * c.car.gravity));
+            }
+            println!(
+                "{} at {z} m, {hz} Hz, {peak:.3} m/s, rose {rise:.3} m, head {head:.3} m",
+                build.name
+            );
+            worst = worst.max(head / thick);
+        }
+    }
+    assert!(worst <= 1., "rose by {worst} diameters");
+}
+
 /// Cut a pine and let it settle. Watch the moving hub and the timber,
 /// even as the trunk rolls away or the link under the wheel changes.
 #[test]
@@ -435,7 +510,6 @@ fn a_felled_pine_carries_the_wheel_at_any_rate() {
         bounding_volume::Aabb,
         query::{Ray, RayCast},
     };
-    use oxel_plants::{Tree, forest::Forest, species::PINE};
 
     for (build, angle, speed) in [
         (fleet::motorcycle(), 90f64, 0.5),
@@ -443,24 +517,9 @@ fn a_felled_pine_carries_the_wheel_at_any_rate() {
         (fleet::pickup(), 90., 0.5),
     ] {
         let cross = |hz: usize| {
-            let mut world = Domain::new_empty(|_: [f64; 2]| Column {
-                hardness: 1.,
-                asphalt: 1.,
-                ..Default::default()
-            });
-            Bodies::join(&mut world);
-            let forest = Forest::join(&mut world);
             let (x, z) = angle.to_radians().sin_cos();
             let at = Location::new(-4. * x, 0., -4. * z);
-            let tree = Tree::new(&PINE, 0.3, 20.);
-            let name = forest.plant(&mut world, tree, at, 0.);
-            forest.saw(&mut world, name, 0.4, [x, 0., z]);
-            for _ in 0..60 * 25 {
-                world.step_empty(1. / 60., at);
-                if forest.awake(&world) == 0 {
-                    break;
-                }
-            }
+            let (mut world, forest) = fallen_pine(0.3, at, [x, z]);
             let fallen = |world: &Domain| {
                 forest
                     .moved(world)
@@ -485,13 +544,7 @@ fn a_felled_pine_carries_the_wheel_at_any_rate() {
             let mut nearest = f64::INFINITY;
             let (mut supported, mut over) = (false, false);
             for _ in 0..2 * hz {
-                bumps.meet(&mut world, [(1, &mut c as &mut (dyn Mover + Send))]);
-                world.step_among(
-                    c.dt,
-                    Default::default(),
-                    Some(at),
-                    &mut [&mut bumps.guest(1, &mut c)],
-                );
+                c.drive_among(&mut world, &mut bumps, at);
                 let log = fallen(&world);
                 let centre = DVec3::from_array(c.at().relative_to(log.origin));
                 let turn = DQuat::from_array(c.car.orientation);

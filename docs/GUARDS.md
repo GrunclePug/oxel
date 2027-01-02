@@ -1083,6 +1083,15 @@ and independent tyre/rim clearance against the authored concrete profile.
   within the tyre's static deflection.
   A fallen stem used to see each wheel as a ball fixed to the chassis at
   ride height. The fork could move the real wheel right through the stem.
+- `oxel-bodies` → `traffic::a_vehicle_put_down_on_a_log_does_not_launch`
+  puts a pickup and motorcycle down across a pine at 30, 60 and 240 Hz.
+  The rise and kinetic energy together must cost no more than lifting
+  the vehicle by the diameter of the stem. Clearing an old overlap in
+  one wheel step used to throw the pickup tens of metres into the air.
+- `oxel-plants` → `forest::a_pine_falls_onto_a_parked_pickup` fells a pine
+  across the cab at 30, 60 and 240 Hz. The pickup must wake up and the
+  axis of the stem must stay above the body reference. The parked pickup
+  used to sleep through the fall once its own solver took the contact.
 - `oxel-lab` → `the_car_park_takes_no_steps_after_settling` gives the Lake
   car park six seconds to settle and counts steps for another second.
   Fixed wheel stops woke the sedan and buggy whenever a loose body was
