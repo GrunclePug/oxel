@@ -109,13 +109,12 @@
   14 crates/oxel-ground-render/src/frame.rs
   21 crates/oxel-ground-render/src/globe.rs
    7 crates/oxel-ground-render/src/globe/patch.rs
-   1 crates/oxel-ground-render/src/gpu.rs
    3 crates/oxel-ground-render/src/ground.rs
    2 crates/oxel-ground-render/src/ground/spill.rs
   12 crates/oxel-ground-render/src/haze.rs
   10 crates/oxel-ground-render/src/haze/light.rs
   22 crates/oxel-ground-render/src/haze/steady.rs
-  13 crates/oxel-ground-render/src/irradiance.rs
+  11 crates/oxel-ground-render/src/irradiance.rs
    9 crates/oxel-ground-render/src/lib.rs
    1 crates/oxel-ground-render/src/make.rs
    5 crates/oxel-ground-render/src/marks.rs

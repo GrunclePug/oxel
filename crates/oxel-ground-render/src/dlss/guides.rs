@@ -3,6 +3,8 @@
 use crate::{
     Gpu, HDR, Meter,
     gpu::{Pipeline, group, texture, texture_entry, uniform_entry},
+    make,
+    targets::{begin, colour, cover},
 };
 use bytemuck::{Pod, Zeroable};
 use wgpu::*;
@@ -42,19 +44,10 @@ pub(super) fn pipeline(device: &Device) -> RenderPipeline {
             TextureViewDimension::D2,
         )
     };
-    let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some(LABEL),
-        entries: &[
-            uniform_entry(0),
-            texture_entry(1, TextureSampleType::Depth, TextureViewDimension::D2),
-            input(2),
-            input(3),
-            input(4),
-            input(5),
-            input(6),
-            input(7),
-        ],
-    });
+    let depth = texture_entry(1, TextureSampleType::Depth, TextureViewDimension::D2);
+    let mut entries = vec![uniform_entry(0), depth];
+    entries.extend((2..8).map(input));
+    let layout = make::layout(device, LABEL, &entries);
     let parts = [
         include_str!("../../shaders/finish.wgsl"),
         include_str!("../../shaders/dlss.wgsl"),
@@ -83,12 +76,8 @@ pub(super) struct Guides {
 
 impl Guides {
     pub fn new(device: &Device, pipeline: RenderPipeline, size: [u32; 2]) -> Self {
-        let uniform = device.create_buffer(&BufferDescriptor {
-            label: Some(LABEL),
-            size: size_of::<View>() as u64,
-            usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
-            mapped_at_creation: false,
-        });
+        let usage = BufferUsages::COPY_DST | BufferUsages::UNIFORM;
+        let uniform = make::buffer(device, LABEL, size_of::<View>() as u64, usage);
         // Only tests read them back.
         let read = if cfg!(test) {
             TextureUsages::COPY_SRC
@@ -134,25 +123,10 @@ impl Guides {
             &self.pipeline.get_bind_group_layout(0),
             &[self.uniform.as_entire_binding(), a, b, c, d, e, f, g],
         );
-        let colors = self.targets.each_ref().map(|target| {
-            Some(RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                depth_slice: None,
-                ops: Operations {
-                    load: LoadOp::Clear(Color::TRANSPARENT),
-                    store: StoreOp::Store,
-                },
-            })
-        });
-        let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
-            label: Some(LABEL),
-            color_attachments: &colors,
-            timestamp_writes: meter.pass(LABEL),
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
+        let empty = LoadOp::Clear(Color::TRANSPARENT);
+        let colours = self.targets.each_ref().map(|view| colour(view, empty));
+        let mut pass = begin(cmd, LABEL, &colours, None, meter.pass(LABEL));
         pass.set_bind_group(0, &bindings, &[]);
-        pass.draw(0..3, 0..1);
+        cover(&mut pass, &self.pipeline);
     }
 }

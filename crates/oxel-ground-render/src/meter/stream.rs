@@ -1,7 +1,7 @@
 //! The window cannot stop for timestamp queries. Copy a few pictures at a
 //! time to a ring of readbacks. Submission of later frames runs the mapping
 //! callbacks. A full ring costs a sample, never a wait or another buffer.
-use super::{Gpu, Meter, SLOTS};
+use super::{Gpu, Meter, SLOTS, make};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -26,12 +26,12 @@ struct Batch {
 impl Batch {
     fn new(device: &Device) -> Self {
         Self {
-            buffer: device.create_buffer(&BufferDescriptor {
-                label: Some("Frame times"),
-                size: STRIDE * BATCH as u64,
-                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
+            buffer: make::buffer(
+                device,
+                "Frame times",
+                STRIDE * BATCH as u64,
+                BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            ),
             mapped: Arc::default(),
             frames: std::array::from_fn(|_| Frame {
                 id: 0,

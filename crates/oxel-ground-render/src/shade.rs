@@ -150,15 +150,9 @@ impl Shade {
         let (_, own) = lump.parts();
         let (_, part) = self.between(p);
         let near = part * (1. - part);
+        let apart = 1. - 2. * near;
         let met = |by: Slot| -> f32 {
-            let along = |k: usize| {
-                if by[k] == 0 {
-                    1. - 2. * near[k]
-                } else {
-                    near[k]
-                }
-            };
-            own * along(0) * along(1) * along(2)
+            (0..3).fold(own, |m, k| m * if by[k] == 0 { apart[k] } else { near[k] })
         };
         for (sum, way) in sums.iter_mut().zip(self.ways) {
             let beside = way

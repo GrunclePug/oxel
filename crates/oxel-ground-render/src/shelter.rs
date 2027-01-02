@@ -1,7 +1,14 @@
 //! How much of the light of the sky gets to each place that shows, and what comes back from the
 //! ground and from things, found by rays. What the solid things have from the sky changes by that
 //! as their samples become one, see `shelter.wgsl`.
-use super::{gpu::*, meter::Meter, rays::MOVES, style::Style, targets::Coverage};
+use super::{
+    gpu::*,
+    make::{self, READ, buffer_entry, samples_entry, seen_by},
+    meter::Meter,
+    rays::MOVES,
+    style::Style,
+    targets::{Coverage, begin, bind, colour, cover},
+};
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use wgpu::*;
@@ -71,44 +78,21 @@ impl Shelter {
     pub fn new(gpu: &Gpu, at: &crate::Layouts) -> Self {
         let scene = &at.scene;
         let device = &gpu.device;
-        let covered = |binding, sample_type| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Texture {
-                sample_type,
-                view_dimension: TextureViewDimension::D2,
-                multisampled: true,
-            },
-            count: None,
-        };
-        let list = |binding| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Shelter from the sky"),
-            entries: &[
-                covered(0, TextureSampleType::Float { filterable: false }),
-                covered(1, TextureSampleType::Depth),
-                texture_entry(2, FLOAT, TextureViewDimension::D2),
-                texture_entry(3, TextureSampleType::Uint, TextureViewDimension::D2),
-                BindGroupLayoutEntry {
-                    visibility: ShaderStages::FRAGMENT,
-                    ..uniform_entry(4)
-                },
-                list(5),
+        let seen = ShaderStages::FRAGMENT;
+        let flat = TextureViewDimension::D2;
+        let layout = make::layout(
+            device,
+            "Shelter from the sky",
+            &[
+                samples_entry(0, TextureSampleType::Float { filterable: false }),
+                samples_entry(1, TextureSampleType::Depth),
+                texture_entry(2, FLOAT, flat),
+                texture_entry(3, TextureSampleType::Uint, flat),
+                seen_by(seen, uniform_entry(4)),
+                buffer_entry(5, seen, READ),
             ],
-        });
-        let ground = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Ground that rays meet"),
-            entries: &[list(0)],
-        });
+        );
+        let ground = make::buffers(device, "Ground that rays meet", seen, &[READ]);
         let module = shader(
             device,
             "Shelter from the sky",
@@ -132,14 +116,8 @@ impl Shelter {
             cull: None,
             samples: 1,
         };
-        let buffer = |label, size, usage| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: usage | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
+        let buffer =
+            |label, size, usage| make::buffer(device, label, size, usage | BufferUsages::COPY_DST);
         Self {
             find: Pipeline {
                 layouts: &[Some(scene), Some(&layout), Some(&ground)],
@@ -181,10 +159,7 @@ impl Shelter {
     }
     pub fn kept(&self, device: &Device, size: [u32; 2], covered: &Coverage) -> Kept {
         let half = size.map(|n| n.div_ceil(2));
-        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let make = |label, format| {
-            texture(device, label, half, format, usage).create_view(&Default::default())
-        };
+        let make = |label, format| make::target_view(device, label, half, format);
         let light = [0; 2].map(|_| make("Shelter from the sky", LIGHT));
         let place = [0; 2].map(|_| make("Places of shelter", PLACE));
         let smooth = [0; 2].map(|_| make("Smooth shelter", LIGHT));
@@ -262,39 +237,20 @@ impl Shelter {
     ) {
         let now = kept.now();
         let (_, laid) = self.laid.as_ref().expect("followed before");
-        let mut run = |label, pipeline, targets: &[&TextureView], scene, own| {
-            let colors: Vec<_> = targets
-                .iter()
-                .map(|view| {
-                    let ops = Operations {
-                        load: LoadOp::Clear(Color::BLACK),
-                        store: StoreOp::Store,
-                    };
-                    Some(RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops,
-                    })
-                })
-                .collect();
-            let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
-                label: Some(label),
-                color_attachments: &colors,
-                timestamp_writes: meter.pass(label),
-                ..Default::default()
-            });
-            p.set_pipeline(pipeline);
-            p.set_bind_group(0, scene, &[]);
-            p.set_bind_group(1, own, &[]);
-            p.set_bind_group(2, laid, &[]);
-            p.draw(0..3, 0..1);
-        };
+        let mut run =
+            |label, pipeline, (first, second): (&TextureView, Option<&TextureView>), scene, own| {
+                let empty = |view| colour(view, LoadOp::Clear(Color::BLACK));
+                let colours = [empty(first), second.and_then(empty)];
+                let count = colours.iter().flatten().count();
+                let mut p = begin(cmd, label, &colours[..count], None, meter.pass(label));
+                bind(&mut p, &[scene, own, laid]);
+                cover(&mut p, pipeline);
+            };
         let groups = &kept.groups[now];
         run(
             "Shelter from the sky",
             &self.find,
-            &[&kept.light[now], &kept.place[now]],
+            (&kept.light[now], Some(&kept.place[now])),
             lit,
             &groups[0],
         );
@@ -304,7 +260,7 @@ impl Shelter {
             run(
                 label,
                 pipeline,
-                &[&kept.smooth[i % 2]],
+                (&kept.smooth[i % 2], None),
                 plain,
                 &groups[1 + i],
             );
@@ -312,9 +268,8 @@ impl Shelter {
     }
     /// Make one of the four samples of each pixel, with the light of the sky that gets there.
     pub fn resolve(&self, p: &mut RenderPass<'_>, kept: &Kept) {
-        p.set_pipeline(&self.resolve);
         p.set_bind_group(1, &kept.groups[kept.now()][1 + SOFT.len()], &[]);
-        p.draw(0..3, 0..1);
+        cover(p, &self.resolve);
     }
 }
 impl Kept {

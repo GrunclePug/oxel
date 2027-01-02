@@ -47,7 +47,10 @@ impl Stage {
                 azimuth: 81.,
                 elevation: 27.,
             };
-            Renderer::detailed(&gpu, SIZE, HDR, style.clone(), sun, None, detail).unwrap()
+            let style = style.clone();
+            Renderer::build(&gpu, SIZE, HDR, style, sun, (None, detail), |_| Ok(()))
+                .unwrap()
+                .0
         });
         let ground = |_: [f64; 2]| Column {
             soil: [0., 0., 0.2, 0.],

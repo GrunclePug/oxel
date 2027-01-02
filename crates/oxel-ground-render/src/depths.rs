@@ -3,17 +3,18 @@
 //! as if the eye were all under, and the two meet in the line where the
 //! surface crosses the lens. Away from water nothing here costs anything.
 use super::{
-    Churn, Wake,
+    Churn, Layouts, Wake,
     frame::Frame,
     gpu::*,
     ground::placed_layout,
+    make::{self, Raster, SUM, at, seen_by},
     meter::Meter,
-    targets::{Layer, pass},
+    targets::{Layer, begin, bind, colour, copy, cover, pass},
 };
 use crate::camera::{Lens, NEAR};
 use glam::{DVec2, DVec3, Vec3, Vec4};
 use oxel_ground::{CELL, Mesh, sky::wind::Flow, swell::Picture, wind_sea::WindSea};
-use wgpu::*;
+use wgpu::{BindingResource as Resource, TextureViewDimension as Dim, *};
 
 /// Metres from the eye to the glass, which makes it 62 mm high. As wide as the
 /// port of a small housing, so that a slow dive crosses it in a few tenths of
@@ -104,11 +105,8 @@ impl Dip {
     ) -> Self {
         let mut dip = Self {
             above: false,
-            below: false,
-            near: false,
-            charted: false,
-            line: None,
             level: f64::from(lens.focus.y),
+            ..Self::dry()
         };
         let flow_at_frame = wind_sea.map(|(_, flow, _)| flow.rewound(lag_s));
         for i in 0..=8 {
@@ -235,95 +233,48 @@ impl Port {
 }
 
 pub fn layout(device: &Device) -> BindGroupLayout {
-    let both = |entry| BindGroupLayoutEntry {
-        visibility: ShaderStages::VERTEX_FRAGMENT,
-        ..entry
-    };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Chart of the water"),
-        entries: &[
+    let both = |entry| seen_by(ShaderStages::VERTEX_FRAGMENT, entry);
+    let waves = |binding| both(texture_entry(binding, FLOAT, Dim::D2Array));
+    make::layout(
+        device,
+        "Chart of the water",
+        &[
             uniform_entry(0),
             both(sampler_entry(4, SamplerBindingType::Filtering)),
             both(sampler_entry(6, SamplerBindingType::Filtering)),
             uniform_entry(12),
-            both(texture_entry(15, FLOAT, TextureViewDimension::D2Array)),
-            both(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
-            both(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
+            waves(15),
+            waves(20),
+            waves(24),
         ],
-    })
+    )
 }
 
 fn net_layout(device: &Device) -> BindGroupLayout {
-    let vertex = |entry| BindGroupLayoutEntry {
-        visibility: ShaderStages::VERTEX,
-        ..entry
-    };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Falling light"),
-        entries: &[
+    let vertex = |entry| seen_by(ShaderStages::VERTEX, entry);
+    make::layout(
+        device,
+        "Falling light",
+        &[
             uniform_entry(0),
             vertex(sampler_entry(4, SamplerBindingType::Filtering)),
-            vertex(texture_entry(11, FLOAT, TextureViewDimension::D3)),
+            vertex(texture_entry(11, FLOAT, Dim::D3)),
             uniform_entry(12),
         ],
-    })
-}
-fn net_pipeline(device: &Device, module: &ShaderModule) -> RenderPipeline {
-    let add = BlendComponent {
-        src_factor: BlendFactor::One,
-        dst_factor: BlendFactor::One,
-        operation: BlendOperation::Add,
-    };
-    Gpu::render_pipeline(
-        device,
-        &RenderPipelineDescriptor {
-            label: Some("Net of sunlight"),
-            layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("Net of sunlight"),
-                bind_group_layouts: &[Some(&net_layout(device))],
-                immediate_size: 0,
-            })),
-            vertex: VertexState {
-                module,
-                entry_point: Some("net_vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(FragmentState {
-                module,
-                entry_point: Some("net_fs"),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::R16Float,
-                    blend: Some(BlendState {
-                        color: add,
-                        alpha: add,
-                    }),
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        },
     )
 }
 
 fn swash_layout(device: &Device) -> BindGroupLayout {
     let unfilterable = TextureSampleType::Float { filterable: false };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Swash wetness"),
-        entries: &[
+    make::layout(
+        device,
+        "Swash wetness",
+        &[
             uniform_entry(0),
-            texture_entry(1, FLOAT, TextureViewDimension::D2),
-            texture_entry(2, unfilterable, TextureViewDimension::D2),
+            texture_entry(1, FLOAT, Dim::D2),
+            texture_entry(2, unfilterable, Dim::D2),
         ],
-    })
+    )
 }
 
 pub struct Pipelines {
@@ -342,10 +293,11 @@ impl Pipelines {
     pub fn new(
         device: &Device,
         module: &ShaderModule,
-        [scene, behind, air, chart, prints, posts]: [&BindGroupLayout; 6],
+        at: &Layouts,
         format: TextureFormat,
     ) -> Self {
-        let both = [Some(scene), Some(behind)];
+        let both = [Some(&at.scene), Some(&at.behind)];
+        let posts = Some(&at.ground);
         let spec = Pipeline {
             label: "Water between the eye and things",
             shader: module,
@@ -362,7 +314,7 @@ impl Pipelines {
         let ground = [Some(placed_layout())];
         let chart = Pipeline {
             label: "Chart of the water",
-            layouts: &[Some(chart), None, None, Some(posts)],
+            layouts: &[Some(&at.chart), None, None, posts],
             buffers: &ground,
             vertex: "chart_vs",
             fragment: Some("chart_fs"),
@@ -372,7 +324,27 @@ impl Pipelines {
         };
         let swash = swash_layout(device);
         Self {
-            net: net_pipeline(device, module),
+            net: Raster {
+                module,
+                label: "Net of sunlight",
+                layouts: &[Some(&net_layout(device))],
+                vertex: "net_vs",
+                buffers: &[],
+                fragment: Some("net_fs"),
+                targets: &[make::target(
+                    TextureFormat::R16Float,
+                    Some(BlendState {
+                        color: SUM,
+                        alpha: SUM,
+                    }),
+                    ColorWrites::ALL,
+                )],
+                samples: 1,
+                compare: CompareFunction::Always,
+                writes: false,
+                cull: None,
+            }
+            .over(device, None, PrimitiveTopology::TriangleStrip),
             deep: spec.create(device),
             chart: chart.create_for(device, &[(CHARTED, None); 2]),
             levels: Pipeline {
@@ -393,7 +365,7 @@ impl Pipelines {
             .create_for(device, &[(SWASH_MEM, None), (CHARTED, None)]),
             roof: Pipeline {
                 label: "Surface from below",
-                layouts: &[Some(scene), Some(behind), None, Some(posts)],
+                layouts: &[both[0], both[1], None, posts],
                 buffers: &ground,
                 vertex: "wet_vs",
                 fragment: Some("roof_fs"),
@@ -405,7 +377,7 @@ impl Pipelines {
             .create(device),
             develop: Pipeline {
                 label: "Print",
-                layouts: &[Some(scene), Some(behind), Some(air)],
+                layouts: &[both[0], both[1], Some(&at.air)],
                 fragment: Some("linear_fs"),
                 depth: None,
                 blend: None,
@@ -414,7 +386,7 @@ impl Pipelines {
             .create(device),
             lens: Pipeline {
                 label: "Lens",
-                layouts: &[Some(scene), Some(prints)],
+                layouts: &[both[0], Some(&at.prints)],
                 fragment: Some(if format.is_srgb() {
                     "linear_lens_fs"
                 } else {
@@ -431,14 +403,15 @@ impl Pipelines {
 }
 
 pub fn prints_layout(device: &Device) -> BindGroupLayout {
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Finished pictures"),
-        entries: &[
-            texture_entry(0, FLOAT, TextureViewDimension::D2),
-            texture_entry(1, FLOAT, TextureViewDimension::D2),
+    make::layout(
+        device,
+        "Finished pictures",
+        &[
+            texture_entry(0, FLOAT, Dim::D2),
+            texture_entry(1, FLOAT, Dim::D2),
             sampler_entry(2, SamplerBindingType::Filtering),
         ],
-    })
+    )
 }
 
 /// Targets that only a wet lens needs, made at the first dive.
@@ -453,30 +426,23 @@ pub struct Wet {
 impl Wet {
     pub fn new(
         device: &Device,
-        behind: &BindGroupLayout,
-        prints: &BindGroupLayout,
+        at: &Layouts,
         size: [u32; 2],
         print_size: [u32; 2],
         clouds: &TextureView,
     ) -> Self {
-        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let views = ["Print from above", "Print from below"].map(|label| {
-            texture(device, label, print_size, HDR, usage).create_view(&Default::default())
-        });
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let [above, below] = views.each_ref().map(BindingResource::TextureView);
+        let prints = ["Print from above", "Print from below"]
+            .map(|label| make::target_view(device, label, print_size, HDR));
+        let sampler = make::smooth(device, MipmapFilterMode::Nearest);
+        let [above, below] = prints.each_ref().map(Resource::TextureView);
         Self {
-            sunk: Layer::new(device, behind, size, TextureUsages::COPY_DST, clouds),
+            sunk: Layer::new(device, at, size, TextureUsages::COPY_DST, clouds),
             group: group(
                 device,
-                prints,
-                &[above, below, BindingResource::Sampler(&sampler)],
+                &at.prints,
+                &[above, below, Resource::Sampler(&sampler)],
             ),
-            prints: views,
+            prints,
             print_size,
         }
     }
@@ -493,36 +459,15 @@ struct Layered {
 }
 impl Layered {
     fn new(device: &Device, label: &str, side: u32, count: usize, format: TextureFormat) -> Self {
-        let texture = device.create_texture(&TextureDescriptor {
-            label: Some(label),
-            size: Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: count as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage: TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let layer = |i| {
-            texture.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2),
-                base_array_layer: i,
-                array_layer_count: Some(1),
-                ..Default::default()
-            })
-        };
+        let usage = TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_DST;
+        let texture = make::layered(device, label, [side, count as u32, 1], format, usage);
         Self {
-            layers: (0..count as u32).map(layer).collect(),
-            whole: texture.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            }),
+            layers: (0..count as u32)
+                .map(|layer| make::layer_view(&texture, layer))
+                .collect(),
+            whole: make::array_view(&texture),
         }
     }
 }
@@ -561,102 +506,54 @@ impl Depths {
         [wakes, churns, swells, noise]: [&TextureView; 4],
         repeat: &Sampler,
     ) -> Self {
-        let linear = device.create_sampler(&SamplerDescriptor {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let index = |layer: usize| {
-            util::DeviceExt::create_buffer_init(
-                device,
-                &util::BufferInitDescriptor {
-                    label: Some("Layer index"),
-                    contents: bytemuck::cast_slice(&[layer as u32, 0, 0, 0]),
-                    usage: BufferUsages::UNIFORM,
-                },
-            )
-        };
-        let bind = |layout: &BindGroupLayout, layer, items: &[(u32, BindingResource<'_>)]| {
-            let index = index(layer);
-            let both = [
-                (0, frame.as_entire_binding()),
-                (12, index.as_entire_binding()),
-            ];
-            let entries: Vec<_> = both
-                .into_iter()
-                .chain(items.iter().cloned())
-                .map(|(binding, resource)| BindGroupEntry { binding, resource })
-                .collect();
-            device.create_bind_group(&BindGroupDescriptor {
-                label: None,
-                layout,
-                entries: &entries,
-            })
-        };
-        let falling = net_layout(device);
+        let linear = make::smooth(device, MipmapFilterMode::Nearest);
         // Waves and sediment (0,1), swash (2), distant water (3,4),
         // depth below each displaced wave (5,6). One sampled texture.
         let chart = Layered::new(device, "Chart of the water", CHART, 7, CHARTED);
-        let swash_prev = texture(
-            device,
+        let swash = |label, usage| texture(device, label, [CHART; 2], SWASH_MEM, usage);
+        let swash_prev = swash(
             "Swash wetness previous",
-            [CHART, CHART],
-            SWASH_MEM,
             TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         );
-        let swash_next = texture(
-            device,
+        let swash_next = swash(
             "Swash wetness next",
-            [CHART, CHART],
-            SWASH_MEM,
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
-        let swash_prev_view = swash_prev.create_view(&Default::default());
-        let swash_next_view = swash_next.create_view(&Default::default());
-        let swash_uniform = util::DeviceExt::create_buffer_init(
-            device,
-            &util::BufferInitDescriptor {
-                label: Some("Swash wetness step"),
-                contents: bytemuck::cast_slice(&[0_f32; 4]),
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            },
-        );
+        let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
+        let swash_uniform = make::filled(device, "Swash wetness step", &[0; 16], usage);
         let swash_group = group(
             device,
             &swash_layout(device),
             &[
                 swash_uniform.as_entire_binding(),
-                BindingResource::TextureView(&chart.layers[0]),
-                BindingResource::TextureView(&swash_prev_view),
+                Resource::TextureView(&chart.layers[0]),
+                Resource::TextureView(&swash_prev.create_view(&Default::default())),
             ],
         );
+        // For each layer, with its number in the last binding.
+        let bind = |layout: &BindGroupLayout, count, items: &[BindGroupEntry<'_>]| {
+            let mut items = items.to_vec();
+            items.push(at(0, frame.as_entire_binding()));
+            let one = |layer| {
+                let index = make::index(device, layer);
+                let mut items = items.clone();
+                items.push(at(12, index.as_entire_binding()));
+                make::bound(device, None, layout, &items)
+            };
+            (0..count).map(one).collect()
+        };
+        let repeat = Resource::Sampler(repeat);
+        let charted = [
+            at(4, repeat.clone()),
+            at(6, Resource::Sampler(&linear)),
+            at(15, Resource::TextureView(wakes)),
+            at(20, Resource::TextureView(churns)),
+            at(24, Resource::TextureView(swells)),
+        ];
+        let lit = [at(4, repeat), at(11, Resource::TextureView(noise))];
         Self {
-            chart,
-            charts: (0..4)
-                .map(|k| {
-                    let [wakes, churns, swells] =
-                        [wakes, churns, swells].map(BindingResource::TextureView);
-                    let [repeat, linear] = [repeat, &linear].map(BindingResource::Sampler);
-                    bind(
-                        layout,
-                        k,
-                        &[
-                            (4, repeat),
-                            (6, linear),
-                            (15, wakes),
-                            (20, churns),
-                            (24, swells),
-                        ],
-                    )
-                })
-                .collect(),
-            swash_prev,
-            swash_next,
-            swash_next_view,
-            swash_uniform,
-            swash_group,
-            last_swash: None,
-            swash_hot: 0.,
+            charts: bind(layout, 4, &charted),
+            nets: bind(&net_layout(device), NET_LAYERS as u32, &lit),
             net: Layered::new(
                 device,
                 "Net of sunlight",
@@ -664,18 +561,14 @@ impl Depths {
                 NET_LAYERS,
                 TextureFormat::R16Float,
             ),
-            nets: (0..NET_LAYERS)
-                .map(|k| {
-                    bind(
-                        &falling,
-                        k,
-                        &[
-                            (4, BindingResource::Sampler(repeat)),
-                            (11, BindingResource::TextureView(noise)),
-                        ],
-                    )
-                })
-                .collect(),
+            chart,
+            swash_next_view: swash_next.create_view(&Default::default()),
+            swash_prev,
+            swash_next,
+            swash_uniform,
+            swash_group,
+            last_swash: None,
+            swash_hot: 0.,
         }
     }
     pub fn views(&self) -> [TextureView; 2] {
@@ -708,14 +601,7 @@ impl Depths {
                 .enumerate()
             {
                 // Layer 2 belongs to the swash history.
-                let mut p = pass(
-                    cmd,
-                    meter,
-                    label,
-                    Some(&self.chart.layers[3 + i]),
-                    None,
-                    true,
-                );
+                let mut p = pass(cmd, meter, label, &self.chart.layers[3 + i], true);
                 p.set_bind_group(0, &self.charts[2 + i], &[]);
                 p.set_pipeline(&look.levels);
                 terrain(&mut p, 2 + i);
@@ -734,26 +620,12 @@ impl Depths {
                 .zip(&self.charts)
                 .zip(["Water near", "Water around"]);
             for (k, ((view, group), label)) in layers.enumerate() {
-                let colors = [view, &self.chart.layers[5 + k]].map(|view| {
-                    Some(RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: LoadOp::Clear(Color {
-                                a: -1.,
-                                ..Color::TRANSPARENT
-                            }),
-                            store: StoreOp::Store,
-                        },
-                    })
+                let empty = LoadOp::Clear(Color {
+                    a: -1.,
+                    ..Color::TRANSPARENT
                 });
-                let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &colors,
-                    timestamp_writes: meter.pass(label),
-                    ..Default::default()
-                });
+                let colours = [view, &self.chart.layers[5 + k]].map(|view| colour(view, empty));
+                let mut p = begin(cmd, label, &colours, None, meter.pass(label));
                 p.set_bind_group(0, group, &[]);
                 p.set_pipeline(&look.chart);
                 terrain(&mut p, k);
@@ -783,45 +655,14 @@ impl Depths {
         gpu.queue
             .write_buffer(&self.swash_uniform, 0, bytemuck::cast_slice(&step));
         {
-            let clear = Operations {
-                load: LoadOp::Clear(Color::TRANSPARENT),
-                store: StoreOp::Store,
-            };
-            let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Swash wetness"),
-                color_attachments: &[
-                    Some(RenderPassColorAttachment {
-                        view: &self.swash_next_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: clear,
-                    }),
-                    Some(RenderPassColorAttachment {
-                        view: &self.chart.layers[2],
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: clear,
-                    }),
-                ],
-                depth_stencil_attachment: None,
-                timestamp_writes: meter.pass("Swash wetness"),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            const LABEL: &str = "Swash wetness";
+            let colours = [&self.swash_next_view, &self.chart.layers[2]]
+                .map(|view| colour(view, LoadOp::Clear(Color::TRANSPARENT)));
+            let mut p = begin(cmd, LABEL, &colours, None, meter.pass(LABEL));
             p.set_bind_group(1, &self.swash_group, &[]);
-            p.set_pipeline(&look.swash);
-            p.draw(0..3, 0..1);
+            cover(&mut p, &look.swash);
         }
-        let extent = Extent3d {
-            width: CHART,
-            height: CHART,
-            depth_or_array_layers: 1,
-        };
-        cmd.copy_texture_to_texture(
-            self.swash_next.as_image_copy(),
-            self.swash_prev.as_image_copy(),
-            extent,
-        );
+        copy(cmd, &self.swash_next, &self.swash_prev);
         if !dip.charted || !dip.near || !swash.caustics {
             return;
         }
@@ -832,7 +673,7 @@ impl Depths {
             "Sunlight 5 m down",
         ];
         for ((view, group), label) in self.net.layers.iter().zip(&self.nets).zip(NETS) {
-            let mut p = pass(cmd, meter, label, Some(view), None, true);
+            let mut p = pass(cmd, meter, label, view, true);
             p.set_bind_group(0, group, &[]);
             p.set_pipeline(&look.net);
             p.draw(0..2 * (NET_ROWS + 1), 0..NET_ROWS);
@@ -845,22 +686,13 @@ impl Depths {
         cmd: &mut CommandEncoder,
         meter: &mut Meter,
         look: &Pipelines,
-        [lit, behind]: [&BindGroup; 2],
+        groups: [&BindGroup; 2],
         sunk: &Layer,
         terrain: impl Fn(&mut RenderPass<'_>),
     ) {
-        let mut p = pass(
-            cmd,
-            meter,
-            "Under water",
-            Some(&sunk.view),
-            Some(&sunk.z),
-            false,
-        );
-        p.set_bind_group(0, lit, &[]);
-        p.set_bind_group(1, behind, &[]);
-        p.set_pipeline(&look.deep);
-        p.draw(0..3, 0..1);
+        let mut p = pass(cmd, meter, "Under water", sunk, false);
+        bind(&mut p, &groups);
+        cover(&mut p, &look.deep);
         p.set_pipeline(&look.roof);
         terrain(&mut p);
     }
@@ -886,18 +718,13 @@ impl Depths {
             .zip(["Print from above", "Print from below"])
         {
             let Some(picture) = picture else { continue };
-            let mut p = pass(cmd, meter, label, Some(print), None, true);
-            p.set_bind_group(0, lit, &[]);
-            p.set_bind_group(1, *picture, &[]);
-            p.set_bind_group(2, air, &[]);
-            p.set_pipeline(&look.develop);
-            p.draw(0..3, 0..1);
+            let mut p = pass(cmd, meter, label, print, true);
+            bind(&mut p, &[lit, picture, air]);
+            cover(&mut p, &look.develop);
         }
-        let mut p = pass(cmd, meter, "Lens", Some(output), None, true);
-        p.set_bind_group(0, lit, &[]);
-        p.set_bind_group(1, &wet.group, &[]);
-        p.set_pipeline(&look.lens);
-        p.draw(0..3, 0..1);
+        let mut p = pass(cmd, meter, "Lens", output, true);
+        bind(&mut p, &[lit, &wet.group]);
+        cover(&mut p, &look.lens);
     }
 }
 

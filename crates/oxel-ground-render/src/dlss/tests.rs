@@ -230,7 +230,7 @@ fn finishes(gpu: &crate::Gpu, size: [u32; 2], base: [f32; 3]) -> wgpu::TextureVi
     let image = texture(&gpu.device, "Finishes", size, HDR, usage).create_view(&Default::default());
     let mut cmd = gpu.device.create_command_encoder(&Default::default());
     let mut meter = Meter::default();
-    let mut pass = crate::targets::pass(&mut cmd, &mut meter, "Finishes", Some(&image), None, true);
+    let mut pass = crate::targets::pass(&mut cmd, &mut meter, "Finishes", &image, true);
     pass.set_pipeline(&pipeline);
     pass.draw(0..3, 0..1);
     drop(pass);

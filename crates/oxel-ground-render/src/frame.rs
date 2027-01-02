@@ -281,34 +281,22 @@ impl Frame {
         // Wide cascades look ahead, where the terrain in view is.
         let ahead = (lens.focus - lens.eye) * Vec3::new(1., 0., 1.);
         let ahead = ahead.normalize_or_zero();
-        let mut index = 0;
         let ground = lattice(&light, anchor, lens.focus);
-        let light_view = cascade_radii(lens.range).map(|radius| {
-            let lead = if index < 2 { 0. } else { 0.6 * radius };
-            index += 1;
-            let rise = if index == CASCADES {
-                DEEP
-            } else {
-                (1. + NEAR_BY) * radius
-            };
+        let radii = cascade_radii(lens.range);
+        let light_view = std::array::from_fn(|i| {
+            let radius = radii[i];
+            let lead = if i < 2 { 0. } else { 0.6 * radius };
+            let last = i + 1 == CASCADES;
+            let rise = if last { DEEP } else { (1. + NEAR_BY) * radius };
             shadow_matrix(ground, lens.focus + ahead * lead, light.sun, radius, rise)
         });
+        let output = settings.output_size.unwrap_or(lens.size);
         let fine = [phase[0], anchor.local[1], phase[1]].map(|v| v.rem_euclid(FINE_PERIOD) as f32);
         Self {
             view_proj: jitter * lens.view_proj,
             inv: lens.inverse.as_mat4() * jitter.inverse(),
-            prev_view_proj: Mat4::ZERO,
-            prev_info: Vec4::ZERO,
             prev_planet: Vec4::W,
-            previous_origin: Vec4::ZERO,
-            cloud_drift: Vec4::ZERO,
-            mirror_origin: Vec4::ZERO,
-            sampling: Vec4::new(
-                settings.jitter[0],
-                settings.jitter[1],
-                settings.output_size.unwrap_or(lens.size)[0] as f32 / w,
-                settings.output_size.unwrap_or(lens.size)[1] as f32 / h,
-            ),
+            sampling: Vec4::new(x, y, output[0] as f32 / w, output[1] as f32 / h),
             light: light_view,
             eye: lens.eye.extend(1.),
             sun: light.sun.extend(1.0),
@@ -321,7 +309,6 @@ impl Frame {
             viewport: Vec4::new(w, h, 1. / w, 1. / h),
             insolation: light.direct.extend(gains.dot(LUMA)),
             ambient: light.diffuse.extend(light.clear),
-            sides: [Vec4::ZERO; 4],
             table_sky: light.diffuse.extend(0.),
             dipole: [
                 light.sky_dipole.scale,
@@ -331,32 +318,15 @@ impl Frame {
             .map(|v| v.extend(0.)),
             extinction: light.extinction.extend(light.dulls),
             cloud: light.cloud.extend(1. - light.disc),
-            blockers: [[Vec4::ZERO; 2]; OCCLUDERS],
-            wakes: [Vec4::ZERO; WAKES],
-            churns: [[Vec4::ZERO; 2]; CHURNS],
-            sheets: [Vec4::ZERO; 2],
-            swells: [Vec4::ZERO; 3],
-            lens: Vec4::ZERO,
-            film: [Vec4::ZERO; 4],
-            pools: [Vec4::ZERO; 2],
-            mirror_pools: [Vec4::ZERO; 2],
-            globe: Vec4::ZERO,
             planet: Vec4::W,
             stars: Vec4::W,
-            hole: Vec4::ZERO,
             solar: light.solar.extend(light.near),
             gains: gains.extend(light.gained),
-            falls: [Vec4::ZERO; 12],
-            roofs: [[Vec4::ZERO; 3]; 2],
             // No clouds, and the eye in the sun.
             deck: std::array::from_fn(|i| match i {
                 7 => Vec4::new(0., 1., 0., light.here),
                 _ => Vec4::ZERO,
             }),
-            trails: Zeroable::zeroed(),
-            weather: [Vec4::ZERO; crate::weathered::BLOCK],
-            lights_info: [0; 4],
-            lights: [crate::lights::GpuLight::default(); crate::lights::LIGHTS],
             ripples: {
                 let g = settings.gravity.max(1e-3);
                 [
@@ -365,11 +335,7 @@ impl Frame {
                     Vec4::new(0., 0., g as f32, (g / STANDARD_GRAVITY).sqrt() as f32),
                 ]
             },
-            wind_waves: [Vec4::ZERO; oxel_ground::wind_sea::COMPONENTS],
-            wind_meta: [Vec4::ZERO; 4],
-            wind_gusts: [Vec4::ZERO; 2],
             lee_grid: [[u32::MAX; 4]; 64],
-            afar: [Vec4::ZERO; 2 * crate::afar::LAYERS],
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,
@@ -378,10 +344,9 @@ impl Frame {
             ),
             fine: Vec3::from(fine).extend(0.),
             focus: lens.focus.extend(lens.wider()),
-            imprint: Vec4::ZERO,
             brush,
-            track: Vec4::ZERO,
             tuning,
+            ..Self::zeroed()
         }
     }
 

@@ -1,6 +1,6 @@
 //! Wall time on the processor and pass times on the graphics card, for measurements only.
 mod stream;
-use super::gpu::Gpu;
+use super::{gpu::Gpu, make};
 use anyhow::{Context, Result};
 use std::time::Instant;
 use wgpu::*;
@@ -35,14 +35,7 @@ impl Meter {
             "this graphics card has no timestamp queries"
         );
         let size = u64::from(2 * SLOTS * frames) * 8;
-        let buffer = |label, usage| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
+        let buffer = |label, usage| make::buffer(device, label, size, usage);
         Ok(Self {
             queries: Some(Queries {
                 set: device.create_query_set(&QuerySetDescriptor {
@@ -66,12 +59,6 @@ impl Meter {
     pub fn begin_cpu(&mut self) {
         self.cpu.clear();
         self.mark = self.queries.as_ref().map(|_| Instant::now());
-    }
-    /// The desktop session log needs only the CPU laps, even on adapters
-    /// without timestamp queries.
-    pub fn record_cpu(&mut self) {
-        self.cpu.clear();
-        self.mark = Some(Instant::now());
     }
     /// Record time since the previous mark, including any wait on the driver.
     pub fn lap(&mut self, label: &'static str) {

@@ -6,6 +6,7 @@ use crate::{
     crowd::near,
     gpu::Stream,
     make::{self, Raster},
+    rays::{Build, Triangles},
 };
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -733,7 +734,8 @@ impl Actors for Solids {
                     first: 0,
                     count: shape.curr_positions.len() as u32,
                 };
-                casters.solid(gpu, corners, &shape.indices, shape.count)
+                let triangles = Triangles::all(corners, &shape.indices, shape.count, 1);
+                casters.mesh_caster(gpu, "Solid", corners, triangles, Build::Still)
             });
             for part in &self.placed[range.start as usize..range.end as usize] {
                 casters.place(

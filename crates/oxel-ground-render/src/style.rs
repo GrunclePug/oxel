@@ -18,7 +18,11 @@
 //! them. `shaders/ground_sample.wgsl` and `shaders/surface.wgsl` document `Ground` and `Water`,
 //! and `shaders/water.wgsl` holds ripples, foam and reflections to build on.
 use crate::pack::Maps;
-use std::{borrow::Cow, path::PathBuf, sync::LazyLock};
+use std::{
+    borrow::Cow::{self, Borrowed, Owned},
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 type Wgsl = Cow<'static, str>;
 
@@ -83,27 +87,17 @@ static FOLDER: LazyLock<Option<PathBuf>> =
 /// says, so that whoever works on one sees it without a build.
 fn wgsl_of(name: &str, embedded: &'static str) -> Wgsl {
     let Some(folder) = &*FOLDER else {
-        return Cow::Borrowed(embedded);
+        return Borrowed(embedded);
     };
     let path = folder.join(name);
     match std::fs::read_to_string(&path) {
-        Ok(text) => Cow::Owned(text),
+        Ok(text) => Owned(text),
         Err(why) => panic!("OXEL_SHADERS: {}: {why}", path.display()),
     }
 }
 macro_rules! wgsl {
     ($path:literal) => {
         wgsl_of($path, include_str!(concat!("../shaders/", $path)))
-    };
-    ($first:literal, $($rest:literal),+ $(,)?) => {
-        if FOLDER.is_some() {
-            [wgsl!($first), $(wgsl!($rest)),+].concat().into()
-        } else {
-            Cow::Borrowed(concat!(
-                include_str!(concat!("../shaders/", $first)),
-                $(include_str!(concat!("../shaders/", $rest))),+
-            ))
-        }
     };
 }
 
@@ -113,11 +107,13 @@ impl Style {
         Self {
             name: "Natural".into(),
             light: wgsl!("natural/light.wgsl"),
-            ground: wgsl!(
-                "natural/scans.wgsl",
-                "natural/asphalt.wgsl",
-                "natural/ground.wgsl"
-            ),
+            ground: [
+                wgsl!("natural/scans.wgsl"),
+                wgsl!("natural/asphalt.wgsl"),
+                wgsl!("natural/ground.wgsl"),
+            ]
+            .concat()
+            .into(),
             water: wgsl!("natural/water.wgsl"),
             depths: wgsl!("natural/depths.wgsl"),
             sky: wgsl!("natural/sky.wgsl"),
@@ -135,14 +131,14 @@ impl Style {
     fn ray_prelude(pairs: Option<bool>) -> String {
         // Only the actor module draws windows. Keep the natural material
         // helpers out of a project's own ground shader namespace.
-        let panes = if let Some(pairs) = pairs {
-            Cow::Owned(
+        let panes = match pairs {
+            Some(pairs) => Owned(
                 [
                     wgsl!("ground_sample.wgsl"),
                     wgsl!("marks.wgsl"),
                     wgsl!("natural/scans.wgsl"),
                     wgsl!("natural/asphalt.wgsl"),
-                    Cow::Borrowed(if pairs {
+                    Borrowed(if pairs {
                         "fn pane_active(needed:bool)->bool {return subgroupAny(needed);}
                      fn beside_pane(v:vec4f)->vec4f {return quadSwapX(v);}"
                     } else {
@@ -152,19 +148,18 @@ impl Style {
                     wgsl!("pane.wgsl"),
                 ]
                 .join("\n"),
-            )
-        } else {
-            Cow::Borrowed(
+            ),
+            None => Borrowed(
                 "fn pane_ground(t:RayGround,h:RayIntersection,p:vec3f,w:vec3f,q:vec3f,d:f32)->Surface {return t.base;}",
-            )
+            ),
         };
         [
             wgsl!("rays.wgsl"),
             wgsl!("sun_rays.wgsl"),
             wgsl!("by_rays.wgsl"),
-            Cow::Borrowed(oxel_path::RAY_MATERIAL),
-            Cow::Borrowed(oxel_path::RAY_COVERAGE),
-            Cow::Borrowed(oxel_path::RAY_WATER),
+            Borrowed(oxel_path::RAY_MATERIAL),
+            Borrowed(oxel_path::RAY_COVERAGE),
+            Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
             wgsl!("mirror_scene.wgsl"),
             panes,
@@ -178,9 +173,9 @@ impl Style {
         [
             wgsl!("rays.wgsl"),
             wgsl!("sun_rays.wgsl"),
-            Cow::Borrowed(oxel_path::RAY_MATERIAL),
-            Cow::Borrowed(oxel_path::RAY_COVERAGE),
-            Cow::Borrowed(oxel_path::RAY_WATER),
+            Borrowed(oxel_path::RAY_MATERIAL),
+            Borrowed(oxel_path::RAY_COVERAGE),
+            Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
             wgsl!("mirror_scene.wgsl"),
             wgsl!("mirror_pass.wgsl"),
@@ -191,8 +186,8 @@ impl Style {
     /// Full WGSL source for the deferred glossy/glazing compute pass.
     pub(crate) fn mirror_compute(&self) -> String {
         [
-            Cow::Borrowed("enable wgpu_ray_query;"),
-            Cow::Owned(crate::picture::wgsl()),
+            Borrowed("enable wgpu_ray_query;"),
+            Owned(crate::picture::wgsl()),
             wgsl!("frame.wgsl"),
             wgsl!("light.wgsl"),
             wgsl!("deck.wgsl"),
@@ -202,10 +197,10 @@ impl Style {
             wgsl!("ground.wgsl"),
             wgsl!("print_map.wgsl"),
             wgsl!("print_bed.wgsl"),
-            Cow::Owned(Self::mirror_compute_rays()),
-            Cow::Borrowed(&*self.air),
-            Cow::Borrowed(&*self.sky),
-            Cow::Borrowed(&*self.clouds),
+            Owned(Self::mirror_compute_rays()),
+            Borrowed(&self.air),
+            Borrowed(&self.sky),
+            Borrowed(&self.clouds),
         ]
         .join("\n")
     }
@@ -224,8 +219,8 @@ impl Style {
 
     fn raster(&self, rays: bool, pairs: Option<bool>) -> String {
         [
-            Cow::Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
-            Cow::Owned(crate::picture::wgsl()),
+            Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
+            Owned(crate::picture::wgsl()),
             wgsl!("frame.wgsl"),
             wgsl!("light.wgsl"),
             wgsl!("lights.wgsl"),
@@ -234,14 +229,14 @@ impl Style {
             wgsl!("pool.wgsl"),
             wgsl!("drops.wgsl"),
             if rays {
-                Cow::Owned(Self::ray_prelude(pairs))
+                Owned(Self::ray_prelude(pairs))
             } else {
                 wgsl!("no_rays.wgsl")
             },
-            Cow::Borrowed(&*self.air),
-            Cow::Borrowed(&*self.sky),
-            Cow::Borrowed(&*self.clouds),
-            Cow::Borrowed(&*self.light),
+            Borrowed(&self.air),
+            Borrowed(&self.sky),
+            Borrowed(&self.clouds),
+            Borrowed(&self.light),
             wgsl!("trails.wgsl"),
             wgsl!("finish.wgsl"),
             wgsl!("lit.wgsl"),
@@ -251,7 +246,7 @@ impl Style {
 
     pub(crate) fn source(&self, rays: bool) -> String {
         [
-            Cow::Owned(self.prelude(rays)),
+            Owned(self.prelude(rays)),
             wgsl!("ground_sample.wgsl"),
             wgsl!("marks.wgsl"),
             wgsl!("ground.wgsl"),
@@ -268,19 +263,19 @@ impl Style {
             wgsl!("weathered.wgsl"),
             wgsl!("water.wgsl"),
             wgsl!("dodge.wgsl"),
-            Cow::Borrowed(&*self.grain),
-            Cow::Borrowed(&*self.spray),
-            Cow::Borrowed(&*self.ground),
-            Cow::Borrowed(if self.ground.contains("fn style_bed(") {
+            Borrowed(&self.grain),
+            Borrowed(&self.spray),
+            Borrowed(&self.ground),
+            Borrowed(if self.ground.contains("fn style_bed(") {
                 ""
             } else {
                 "fn style_bed(g:Ground)->Material { return style_ground(g); }"
             }),
-            Cow::Borrowed(&*self.water),
-            Cow::Borrowed(&*self.depths),
-            Cow::Borrowed(&*self.finish),
+            Borrowed(&self.water),
+            Borrowed(&self.depths),
+            Borrowed(&self.finish),
             wgsl!("depths.wgsl"),
-            Cow::Owned(oxel_ground::stone::wgsl()),
+            Owned(oxel_ground::stone::wgsl()),
             wgsl!("bodies.wgsl"),
             wgsl!("thrown.wgsl"),
             wgsl!("flames.wgsl"),

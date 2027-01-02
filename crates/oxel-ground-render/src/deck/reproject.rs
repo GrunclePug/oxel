@@ -537,8 +537,7 @@ impl Pipelines {
             } else {
                 "Cloud depth"
             };
-            let mut p =
-                crate::targets::pass(cmd, meter, label, Some(&targets.half_depth), None, true);
+            let mut p = crate::targets::pass(cmd, meter, label, &targets.half_depth, true);
             p.set_bind_group(0, &self.frame_group, &[]);
             p.set_bind_group(
                 1,

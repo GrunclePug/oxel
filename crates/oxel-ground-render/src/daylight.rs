@@ -5,15 +5,16 @@ use super::{
     column::Column,
     deck::{Over, land},
     gpu::Gpu,
-    irradiance::LUMA,
+    irradiance::{LUMA, OVERCAST_SIDE, SkyDipole, dipole},
+    make,
     skylight::ease,
 };
 use glam::{DVec3, Vec3};
 use half::f16;
-use wgpu::*;
+use wgpu::TextureView;
 
-const WIDTH: u32 = 160;
-const HEIGHT: u32 = 96;
+const WIDTH: usize = 160;
+const HEIGHT: usize = 96;
 
 /// Where the sun stands, in degrees. Azimuth runs from +Z towards +X.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,6 +79,21 @@ pub(super) fn overhead(over: Over, sky: f64, cloud: f64, mean: f64) -> [f64; 2] 
     let here = veils + (1. - veils) * OVERHEAD * over.shade;
     [here, (mean - (1. - here) * sky) / (here * cloud)]
 }
+/// The light of a sky over level ground with such clouds, of what it is the share of [`overhead`],
+/// and how bright this one is. `sides` are the light on faces towards the sun and away from it.
+pub(super) fn sky_under(
+    over: Over,
+    sky: DVec3,
+    cloud: DVec3,
+    sides: [DVec3; 2],
+) -> (DVec3, [f64; 2], SkyDipole) {
+    let mean = sky.lerp(cloud, veils(over.cover));
+    let [here, paler] = overhead(over, luma(sky), luma(cloud), luma(mean));
+    let diffuse = sky.lerp(cloud * paler, here);
+    let overcast = cloud * paler * OVERCAST_SIDE;
+    let [plus, minus] = sides.map(|side| side.lerp(overcast, here));
+    (diffuse, [here, paler], dipole(diffuse, plus, minus))
+}
 pub(super) fn used(light: f64) -> f64 {
     (1. + (DIM / light).powi(2)).powf(0.5 * USED)
 }
@@ -90,8 +106,8 @@ pub(super) struct Survey {
     pub sun: Vec3,
     pub column: Column,
     pub sky: DVec3,
-    pub plus: DVec3,
-    pub minus: DVec3,
+    /// On faces towards the sun and away from it.
+    pub sides: [DVec3; 2],
     /// Under clouds that hold nothing back.
     pub cloud: DVec3,
 }
@@ -107,8 +123,7 @@ impl Survey {
             sun: Vec3::new(s * h, e, c * h),
             column,
             sky,
-            plus,
-            minus,
+            sides: [plus, minus],
             cloud: (sky + column.beam() * column.sine) * WHITE,
         }
     }
@@ -146,7 +161,7 @@ pub struct Conditions {
     /// The sun goes on from frame to frame.
     pub moves: bool,
     /// Directional sky dipole for traced skylight, matching `sky_integral`.
-    pub sky_dipole: crate::irradiance::SkyDipole,
+    pub sky_dipole: SkyDipole,
 }
 
 /// The light of a sun that stands still, over or under clouds.
@@ -155,8 +170,7 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
         sun,
         column,
         sky,
-        plus,
-        minus,
+        sides,
         cloud,
     } = *survey;
     let (direct, level) = (column.beam(), column.beam() * column.sine);
@@ -165,15 +179,7 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
     let around = luma(level * (1. - veils) + sky.lerp(bare, veils));
     let dulls = dulls(over.cover) * again(over, around, luma(bare));
     let cloud = cloud * dulls;
-    let mean = luma(sky.lerp(cloud, veils));
-    let [here, paler] = overhead(over, luma(sky), luma(cloud), mean);
-    let diffuse = sky.lerp(cloud * paler, here);
-    let overcast = cloud * paler * crate::irradiance::OVERCAST_SIDE;
-    let sky_dipole = crate::irradiance::dipole(
-        diffuse,
-        plus.lerp(overcast, here),
-        minus.lerp(overcast, here),
-    );
+    let (diffuse, [here, paler], sky_dipole) = sky_under(over, sky, cloud, sides);
     Conditions {
         sun,
         solar: sun,
@@ -202,55 +208,19 @@ pub(super) fn disc(lit: f64) -> f32 {
     ease(lit, [0.3, 0.8]) as f32
 }
 
-// Sample square-root elevation sine and half-angle sine. The coordinates
-// provide precision where the directional field changes most rapidly.
-fn value(model: Column, x: u32, y: u32) -> DVec3 {
-    let u = f64::from(x) / f64::from(WIDTH - 1);
-    let v = f64::from(y) / f64::from(HEIGHT - 1);
-    model.sky(v * v, 1. - 2. * u * u)
-}
-
 pub(super) fn table(gpu: &Gpu, survey: &Survey) -> TextureView {
-    let size = Extent3d {
-        width: WIDTH,
-        height: HEIGHT,
-        depth_or_array_layers: 1,
-    };
-    let tex = gpu.device.create_texture(&TextureDescriptor {
-        label: Some("Daylight angular radiance"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba16Float,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
+    // Sample square-root elevation sine and half-angle sine. The coordinates
+    // provide precision where the directional field changes most rapidly.
+    let texels = (0..WIDTH * HEIGHT).map(|i| {
+        let u = (i % WIDTH) as f64 / (WIDTH - 1) as f64;
+        let v = (i / WIDTH) as f64 / (HEIGHT - 1) as f64;
+        let rgb = survey.column.sky(v * v, 1. - 2. * u * u);
+        rgb.extend(1.).to_array().map(f16::from_f64)
     });
-    let mut buffer = Vec::with_capacity((WIDTH * HEIGHT) as usize);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let rgb = value(survey.column, x, y);
-            buffer.push(
-                rgb.extend(1.)
-                    .to_array()
-                    .map(|a| f16::from_f64(a).to_bits()),
-            );
-        }
-    }
-    gpu.queue.write_texture(
-        tex.as_image_copy(),
-        bytemuck::cast_slice(&buffer),
-        TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(WIDTH * 8),
-            rows_per_image: Some(HEIGHT),
-        },
-        size,
-    );
-    tex.create_view(&TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::D2Array),
-        ..Default::default()
-    })
+    let size = [WIDTH, HEIGHT, 1];
+    let table = make::table(&gpu.device, "Daylight angular radiance", size);
+    make::fill_table(gpu, &table, &texels.collect::<Vec<_>>());
+    make::array_view(&table)
 }
 
 #[cfg(test)]
