@@ -30,6 +30,7 @@ pub(super) struct Wheels {
 }
 struct StemMotion {
     slot: Slot,
+    asleep: bool,
     origin: Location,
     answer: Response,
     foot: [DVec3; 2],
@@ -171,6 +172,7 @@ impl Woods {
             let from = DVec3::from_array(start.origin.relative_to(p.origin));
             stems.push(StemMotion {
                 slot,
+                asleep: p.asleep,
                 origin: p.origin,
                 answer: body.response(dt, &Met(&around, &mut [], &mut cables)),
                 foot: [from + start.at(body.span()[0]).0, body.at],
@@ -208,6 +210,17 @@ impl Woods {
     }
 }
 impl Wheels {
+    fn reaches(&self, at: Location, reach: f64, moving_only: bool) -> bool {
+        let state = self.state.lock().expect("wheel pushes");
+        state.1.iter().any(|s| {
+            s.origin.chart == at.chart
+                && (!moving_only || !s.asleep || !s.pushes.is_empty())
+                && s.parts(at, state.0, self.dt).any(|(_, p)| {
+                    p.near(DVec3::splat(reach).length() + p.travel(self.dt))
+                        .is_some()
+                })
+        })
+    }
     fn hits(
         &self,
         at: Location,
@@ -256,11 +269,10 @@ impl Obstacles for Wheels {
         self.state.lock().expect("wheel pushes").0 = alpha;
     }
     fn near(&self, at: Location, reach: f64) -> bool {
-        let state = self.state.lock().expect("wheel pushes");
-        let reach = DVec3::splat(reach).length();
-        let near = |(_, p): (usize, Part)| p.near(reach + p.travel(self.dt)).is_some();
-        let mut here = state.1.iter().filter(|s| s.origin.chart == at.chart);
-        here.any(|s| s.parts(at, state.0, self.dt).any(near))
+        self.reaches(at, reach, false)
+    }
+    fn moving_near(&self, at: Location, reach: f64) -> bool {
+        self.reaches(at, reach, true)
     }
     fn contacts(
         &self,

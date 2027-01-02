@@ -58,7 +58,7 @@ impl Parking {
     // A moving support can reach a parked vehicle without changing the ground.
     fn approached(&self, v: &Vehicle, road: &dyn Road) -> bool {
         road.obstacles().is_some_and(|(origin, pieces)| {
-            pieces.moves() && pieces.near(origin.translated(v.position), self.reach)
+            pieces.moving_near(origin.translated(v.position), self.reach)
         })
     }
     /// Try before stepping. One that rests in water has to call [`Self::wades`] instead.

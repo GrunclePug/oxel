@@ -20,6 +20,9 @@ impl Obstacles for Solids {
     fn moves(&self) -> bool {
         self.0.iter().any(|o| o.moves())
     }
+    fn moving_near(&self, at: Location, reach: f64) -> bool {
+        self.0.iter().any(|o| o.moving_near(at, reach))
+    }
     fn advance(&self, alpha: f64) {
         for o in &self.0 {
             o.advance(alpha);
