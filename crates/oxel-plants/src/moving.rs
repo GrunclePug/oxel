@@ -397,6 +397,13 @@ impl System {
             self.b[row + r] += v;
         }
     }
+    /// A joint resists the difference of the two spins.
+    fn couple(&mut self, i: usize, falls: DMat3) {
+        let (a, b) = (3 * i, 3 + 3 * i);
+        self.add(a, a, &falls);
+        self.add(b, b, &falls);
+        self.add(b, a, &-falls);
+    }
     /// Note a force on its link.
     fn put(&mut self, dt: f64, x: &Force) {
         let load = &mut self.on[x.link];
@@ -448,8 +455,8 @@ impl System {
     }
 }
 
-/// The linearised equations of the last step of a stem, factored once. Each wheel sees the inertia
-/// of the whole chain and what its joints and supports bear.
+/// Each wheel sees the inertia of the whole chain and what its joints and
+/// supports bear. Factor the response once for all the pushes in a tick.
 pub(crate) struct Response {
     system: Box<System>,
     arms: Vec<DVec3>,
@@ -461,7 +468,12 @@ impl Moving {
         let p = Pose { dt, ..self.now() };
         let mut system = Box::new(System::new(n));
         self.masses(&p, &u, &u, &mut system);
-        self.springs(&p, &mut system);
+        // The wheel adds a turn without changing the permanent bend. It must pay for the elastic
+        // energy of that turn, up to dt times the change in spin. Only the next stem solve can
+        // let the joint yield and keep the part of the bend that stays.
+        for (i, l) in self.links.iter().enumerate().skip(1) {
+            system.couple(i, dt * dt.max(self.lag) * l.spring * DMat3::IDENTITY);
+        }
         self.outside(&p, met, &mut system);
         let arms = p.reach[..n].to_vec();
         system.factor().then_some(Response { system, arms })
@@ -1348,12 +1360,9 @@ impl Moving {
         for i in (1..self.links.len()).rev() {
             let (moment, falls, ..) = self.joint(p, i, above);
             above = moment;
-            let (a, b) = (3 * i, 3 + 3 * i);
-            s.push(b, p.dt * moment);
-            s.push(a, -p.dt * moment);
-            s.add(a, a, &falls);
-            s.add(b, b, &falls);
-            s.add(b, a, &-falls);
+            s.push(3 + 3 * i, p.dt * moment);
+            s.push(3 * i, -p.dt * moment);
+            s.couple(i, falls);
         }
     }
     /// Moment of the joint below a link, how it falls with the spin of the link, times `dt`, the
