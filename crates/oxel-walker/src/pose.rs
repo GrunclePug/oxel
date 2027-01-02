@@ -139,9 +139,11 @@ impl Person {
             yaw: f.yaw,
             pitch: f.pitch,
             normal: f.normal,
-            toes: (1. - 5. * f.part)
-                .max(5. * f.part - 4.)
-                .max(f64::from(f.down)),
+            toes: if f.down {
+                1.
+            } else {
+                (1. - 5. * f.part).max(5. * f.part - 4.).max(0.)
+            },
         });
         Shown {
             scale: self.stature.scale(),
