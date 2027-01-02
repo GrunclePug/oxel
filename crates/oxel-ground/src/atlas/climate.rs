@@ -405,4 +405,67 @@ impl Patch {
 }
 
 #[cfg(test)]
+mod clock_tests {
+    use super::*;
+    use crate::divide::Scenario;
+    use crate::site::Site;
+    #[test]
+    fn dry_thermal_equilibrium_is_an_exact_fixed_point() {
+        let f = Forcing {
+            heat_transfer_wm2k: 10.,
+            air_temp_c: -2.,
+            ..Default::default()
+        };
+        for level in 0..=3 {
+            let mut patch = Patch::new([0, 0], &Site::divide(Scenario::Rollover, 42), 0);
+            for (i, c) in patch.data.iter_mut().enumerate() {
+                *c = GroundCell::default();
+                c.env.snow_swe = (i + 1) as f64 * 1.13e-4;
+                c.env.snow_depth = c.env.snow_swe / 0.15;
+                c.env.snow_temp_c = -2.;
+                c.sync();
+            }
+            patch.adapt(level);
+            let old = patch.data.clone();
+            for i in 0..patch.data.len() {
+                assert_eq!(
+                    patch.dry_conduction(i, 1, f, 1. / 60., 1. / 60.),
+                    Some(Conduction::default()),
+                    "level={level} cell={i}"
+                );
+            }
+            assert_eq!(old, patch.data);
+        }
+    }
+
+    #[test]
+    fn phase_decision_matches_the_column_on_either_side_of_zero_enthalpy() {
+        let f = Forcing {
+            heat_transfer_wm2k: 10.,
+            air_temp_c: 25.,
+            ..Default::default()
+        };
+        let dt = 1. / 60.;
+        let air = Air::new(f);
+        let mut c = GroundCell::default();
+        for k in 1..=1024 {
+            let swe = 0.0001 + k as f64 * 1e-7;
+            let boundary = -dt * air.heat() / (swe * 2_100_000.);
+            for delta in -3..=3 {
+                let t = f64::from_bits((boundary.to_bits() as i64 + delta) as u64);
+                c.env.snow_swe = swe;
+                c.env.snow_depth = swe / 0.15;
+                c.env.snow_temp_c = t;
+                let mut next = c.env;
+                let ex = oxel_hydro::advance_column(&mut next, f, dt);
+                let enters = air.enters_phase(swe, t, dt);
+                // It gets there a little before, as colder snow takes up more heat.
+                assert!(enters || ex.melt_m == 0., "swe={swe:e} T={t:e}");
+                assert!(!enters || next.snow_temp_c == 0., "swe={swe:e} T={t:e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests;

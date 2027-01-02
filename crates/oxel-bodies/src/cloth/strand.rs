@@ -1213,4 +1213,40 @@ mod tests {
         assert!(all.x.iter().all(|x| x.is_finite()) && all.x != was);
         assert_eq!(all.count(), 2);
     }
+    #[test]
+    fn chains_and_rings_solve_their_equations() {
+        let at = |i: usize| {
+            let a = i as f64;
+            DVec3::new((a * 2.1).sin(), (a * 1.3).cos(), 0.4).normalize()
+        };
+        let diag: [DMat3; 5] = std::array::from_fn(|i| DMat3::IDENTITY * 6. + outer(at(i)));
+        let mut off: [DMat3; 5] = std::array::from_fn(|i| outer(at(i + 7)) * -1.5);
+        let right: [DVec3; 5] = std::array::from_fn(|i| at(i + 3) * (i as f64 + 1.));
+        off[4] = DMat3::ZERO;
+        let hold = outer(at(9)) * 4. + DMat3::IDENTITY;
+        for (joined, free) in [(false, [0.; 2]), (true, [1., 1.]), (true, [0., 1.])] {
+            let mut room = [[DMat3::ZERO; 5]; 3];
+            let [a, b, c] = &mut room;
+            let mut x = right;
+            let ring = joined.then_some((hold, free));
+            solve_blocks(&diag, &off, [a, b, c], ring, &mut x);
+            for i in 0..5 {
+                let mut got = diag[i] * x[i];
+                if i > 0 {
+                    got += off[i - 1].transpose() * x[i - 1];
+                }
+                if i < 4 {
+                    got += off[i] * x[i + 1];
+                }
+                let over = hold * (x[0] * free[0] - x[4] * free[1]);
+                if joined && i == 0 {
+                    got += over * free[0];
+                }
+                if joined && i == 4 {
+                    got -= over * free[1];
+                }
+                assert!((got - right[i]).length() < 1e-9, "{free:?} {i}: {got}");
+            }
+        }
+    }
 }

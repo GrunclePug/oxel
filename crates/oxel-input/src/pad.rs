@@ -582,3 +582,6 @@ impl<B: Copy> Pads<B> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

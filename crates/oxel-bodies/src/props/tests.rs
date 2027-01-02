@@ -1,5 +1,5 @@
 use super::{
-    kinds::Hold,
+    kinds::{GRANITE, Hold},
     sample::{POST, STONE},
     *,
 };
@@ -71,6 +71,19 @@ fn a_seed_gives_the_same_stones() {
     let show = |seed, field| format!("{:?}", strewn(&[&STONE], seed, field, rule));
     assert_eq!(show(5, FIELD), show(5, FIELD));
     assert_ne!(show(5, FIELD), show(6, FIELD));
+}
+
+#[test]
+fn granite_weighs_what_it_should() {
+    let cut = Cut {
+        up: DVec3::Y,
+        deep: 0.2,
+    };
+    let solid = STONE.solid(1., Hold::Loose, cut);
+    // An ellipsoid with half axes of 0.5, 0.35 and 0.5 m, and its hull with 7 sides.
+    let whole = GRANITE.density * TAU * 2. / 3. * 0.5 * 0.35 * 0.5;
+    let share = solid.mass() / whole;
+    assert!((0.6..1.02).contains(&share), "{share} of {whole} kg");
 }
 
 /// Firm soil with a little sand on it, as beside a road.

@@ -89,6 +89,60 @@ fn dry_primary_sand_and_coherent_clasts_have_different_ballistics() {
 }
 
 #[test]
+fn accepted_water_momentum_converges_for_a_packet_of_fines() {
+    let (_, src) = release();
+    fn path(src: TreadRelease, accept: f64, hz: usize, flow: f64) -> ([f64; 4], usize) {
+        let mut g = Grain::new([0.; 3], [0., 0., 0.15], [0., 0., 0.000000125, 0.]);
+        g.from_tread(src);
+        let r = g.solid_radius();
+        assert!((r - 0.000028).abs() < 1e-12);
+        let (s, c) = 7_f64.to_radians().sin_cos();
+        g.position[1] = r / c;
+        g.velocity[1] = 0.15 * s / c;
+        let dt = 1. / hz as f64;
+        let mut jz = 0.;
+        let mut calls = 0;
+        for _ in 0..hz / 60 {
+            let z = g.position[2] + g.velocity[2] * dt;
+            let bed = Ground {
+                height: z * s / c,
+                normal: [0., c, -s],
+                water_depth: 0.2,
+                water_velocity: [0., flow],
+                ..Default::default()
+            };
+            let (_, air) = g.step_atmosphere(bed, dt, |j| {
+                jz += j[1] * accept;
+                calls += 1;
+                j.map(|v| v * accept)
+            });
+            assert_eq!(air, [0.; 3]);
+            assert!((g.position[1] * c - g.position[2] * s - r).abs() < 1e-12);
+        }
+        (
+            [g.position[2], g.velocity[2], jz / g.mass(), g.spin[0] * r],
+            calls,
+        )
+    }
+    for flow in [0.2, 1.5, -0.7] {
+        for accepted in [0., 0.25, 0.5, 1.] {
+            let reference = path(src, accepted, 61440, flow).0;
+            let (got, steps) = path(src, accepted, 60, flow);
+            for (i, (v, w)) in got.into_iter().zip(reference).enumerate() {
+                assert!(
+                    (v - w).abs() < 0.01 * w.abs().max(0.001),
+                    "item {i} u={flow} f={accepted} got {got:?} vs {reference:?}, {steps}"
+                );
+            }
+            assert!(
+                steps < 100,
+                "one tick of {flow} m/s current with uptake {accepted} took {steps} evaluations"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tiny_tread_residue_represents_fractional_occupancy_at_the_true_diameter() {
     let (_, src) = release();
     for volume in [1e-15, 1e-32, 1e-140, 1e-300] {
@@ -283,5 +337,43 @@ fn tensile_breakup_at_one_grain_preserves_area_across_the_threshold() {
             );
         }
         previous = Some(area);
+    }
+}
+
+#[test]
+fn current_acceptance_after_flow_reversal_converges() {
+    let (_, src) = release();
+    let (s, c) = 30_f64.to_radians().sin_cos();
+    let path = |hz: usize| {
+        let mut g = Grain::new([0.; 3], [-0.02 * c, 0.02 * s, 0.], [0., 0., 1e-6, 0.]);
+        g.from_tread(src);
+        g.position[1] = g.solid_radius() / c;
+        let dt = 1. / hz as f64;
+        let mut j = 0.;
+        for _ in 0..hz / 20 {
+            let x = g.position[0] + g.velocity[0] * dt;
+            let bed = Ground {
+                height: -x * s / c,
+                normal: [s, c, 0.],
+                water_depth: 1.,
+                ..Default::default()
+            };
+            g.step_coupled(bed, dt, |q| {
+                if q[0] < 0. {
+                    [0.; 2]
+                } else {
+                    j += q[0];
+                    q
+                }
+            });
+        }
+        [g.position[0], g.velocity[0], j / g.mass()]
+    };
+    let fine = path(61440);
+    for hz in [60, 120, 240] {
+        let coarse = path(hz);
+        for (a, b) in coarse.into_iter().zip(fine) {
+            assert!((a / b - 1.).abs() < 0.025, "{hz} Hz {coarse:?} vs {fine:?}");
+        }
     }
 }

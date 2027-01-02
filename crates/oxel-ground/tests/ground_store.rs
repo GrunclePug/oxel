@@ -633,3 +633,85 @@ fn terrain_growth() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Measure `late_reads` and step timing on Divide (ProvingGround, seed 42)
+/// above 60 km/h on both a fresh slot and a reopened (used) slot.
+#[test]
+#[ignore = "Divide >60 km/h fresh/used store timing and late_reads measurement"]
+fn divide_fresh_and_used_above_60_kmh() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("divide");
+    let dt = 1. / 60.;
+    let ticks = 1200usize; // 20 s simulated time
+    for label in ["fresh", "used"] {
+        let mut world = oxel_ground::divide::open(oxel_ground::divide::Scenario::ProvingGround, 42);
+        open(&mut world, &path)?;
+        let before = world.loading();
+        let start = world.pose().position;
+        let mut step_ms = Vec::with_capacity(ticks);
+        let mut detail_ticks = Vec::with_capacity(ticks);
+        let mut max_kmh = 0f64;
+        let mut above_60 = 0usize;
+        for tick in 0..ticks {
+            let la = world.loading();
+            let t0 = Instant::now();
+            world.step(
+                dt,
+                Controls {
+                    throttle: 1.0,
+                    four_wheel_drive: true,
+                    ..Default::default()
+                },
+            );
+            let ms = t0.elapsed().as_secs_f64() * 1000.;
+            let lb = world.loading();
+            step_ms.push(ms);
+            detail_ticks.push((
+                tick,
+                ms,
+                (lb.load_time - la.load_time).as_secs_f64() * 1000.,
+                (lb.save_time - la.save_time).as_secs_f64() * 1000.,
+                (lb.activation_time - la.activation_time).as_secs_f64() * 1000.,
+                lb.completed - la.completed,
+            ));
+            let kmh = world.diagnostics().speed * 3.6;
+            max_kmh = max_kmh.max(kmh);
+            if kmh >= 60. {
+                above_60 += 1;
+            }
+        }
+        detail_ticks.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for &(t, ms, load, save, act, done) in detail_ticks.iter().take(5) {
+            eprintln!(
+                "  {label} slow tick={t} step={ms:.2}ms load={load:.2}ms save={save:.2}ms act={act:.2}ms completed={done}"
+            );
+        }
+        let after = world.loading();
+        let dist = {
+            let [x, _, z] = world.pose().position.relative_to(start);
+            x.hypot(z)
+        };
+        let waits = after.waits - before.waits;
+        assert_eq!(waits, 0, "{label}: simulation tick waited on disk I/O");
+        let total_ms: f64 = step_ms.iter().sum();
+        let mean_ms = total_ms / step_ms.len() as f64;
+        step_ms.sort_by(f64::total_cmp);
+        let pct = |p: usize| step_ms[(step_ms.len() * p).div_ceil(100) - 1];
+        let sim_ms = ticks as f64 * dt * 1000.;
+        let rt_pct = (sim_ms / total_ms * 100.).min(100.);
+        eprintln!(
+            "DIVIDE {label}: dist={dist:.1}m max_kmh={max_kmh:.1} ticks>=60kmh={above_60}/{ticks} \
+             requests={} completed={} prefetched={} late_reads={} waits={waits} \
+             step_ms(mean={mean_ms:.2} p50={:.2} p95={:.2} max={:.2}) rt={rt_pct:.1}%",
+            after.requests,
+            after.completed,
+            after.prefetched,
+            after.late_reads,
+            pct(50),
+            pct(95),
+            pct(100),
+        );
+        world.close_store()?;
+    }
+    Ok(())
+}

@@ -109,6 +109,54 @@ fn a_micrometre_of_overtopping_cannot_launch_the_entire_trapped_layer() {
         assert_eq!(a.velocity, [0.; 2], "over={over}");
     }
 }
+fn half_wall(angle: f64, hz: usize) -> f64 {
+    let dx = 0.25;
+    let dt = 1. / hz as f64;
+    let slope = angle.to_radians().tan();
+    let left = Layer {
+        bed: dx * slope,
+        ..sand(0.2)
+    };
+    let next = Layer {
+        bed: -0.75 * dx * slope,
+        ..sand(0.2)
+    };
+    let wall = Layer {
+        bed: 5.,
+        ..Layer::default()
+    };
+    let mut layer = sand(0.2);
+    let split = Face {
+        length: dx * 0.5,
+        distance: 0.75 * dx,
+        ..face(dx)
+    };
+    for _ in 0..hz / 2 {
+        let a = flux(&left, &layer, face(dx), dt);
+        let b = flux_between(&layer, &next, split, [dx * 0.75, dx * 0.25], dt);
+        let c = flux_between(&layer, &wall, split, [dx * 0.75, -dx * 0.25], dt);
+        let mut d = change(b.volume.max(0.) + c.volume.max(0.));
+        let scale = d.factor(&layer, dx * dx);
+        exchange(&left, &layer, a, 1., &mut Change::default(), &mut d);
+        exchange(&layer, &next, b, scale, &mut d, &mut Change::default());
+        exchange(&layer, &wall, c, scale, &mut d, &mut Change::default());
+        let mut next = layer;
+        advance(&mut next, dx * dx, dt, d);
+        layer.velocity = next.velocity;
+    }
+    layer.velocity[0]
+}
+#[test]
+fn split_face_reaction_resolves_in_physical_time() {
+    for angle in [60., 75.] {
+        let a = half_wall(angle, 60);
+        let b = half_wall(angle, 240);
+        assert!(
+            a > 0. && (a / b - 1.).abs() < 0.1,
+            "angle {angle}: {a} vs {b}"
+        );
+    }
+}
 
 #[test]
 fn flat_pressure_uses_one_common_force_on_each_half_face() {

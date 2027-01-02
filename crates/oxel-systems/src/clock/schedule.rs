@@ -432,6 +432,11 @@ mod tests {
         longest: 1. / 30.,
     };
 
+    /// Play `cost(k)` for each tick against a display, one row per frame:
+    /// wall time, shown moment and simulated time at that moment.
+    fn play(display: f64, seconds: f64, cost: impl Fn(usize) -> f64) -> (Vec<[f64; 3]>, Schedule) {
+        play_at(SIXTY, display, seconds, |k, _| cost(k))
+    }
     /// The same at another rate. The cost may depend on the length of the tick.
     fn play_at(
         rate: Rate,
@@ -944,6 +949,22 @@ mod tests {
         rows.windows(2)
             .map(|w| (w[1][2] - w[0][2]) / (w[1][0] - w[0][0]))
             .fold([f64::MAX, 0.], |[lo, hi], v| [lo.min(v), hi.max(v)])
+    }
+
+    #[test]
+    fn time_flows_evenly_on_any_display_while_tick_costs_vary() {
+        for display in [48., 60., 75., 144., 165., 240., 360.] {
+            let cost = |k: usize| 0.006 + 0.004 * ((k * 7919) % 100) as f64 / 100.;
+            let (rows, schedule) = play(display, 12., cost);
+            let [lo, hi] = speeds(&rows[(4. * display) as usize..]);
+            assert!(
+                lo > 0.96 && hi < 1.04,
+                "{display} Hz shows time at {lo} to {hi}"
+            );
+            assert_eq!(schedule.rate(), 1.);
+            let [now, shown, _] = rows[rows.len() - 1];
+            assert!(now - shown < TICK + 0.013, "{} s behind", now - shown);
+        }
     }
 
     #[test]

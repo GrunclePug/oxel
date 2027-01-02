@@ -321,3 +321,66 @@ fn banks(beds: &[f64], height: f64) -> [f32; 2] {
     let half = half.max(1e-6);
     [quarter.min(half - 0.02) as f32, half as f32]
 }
+#[cfg(test)]
+mod tests {
+    use super::Cover;
+    use crate::divide::Scenario;
+    use crate::{archive::Archive, atlas::Patch, view::Look};
+    #[test]
+    fn mineral_columns_match_fine_expansion_and_archived_support() {
+        let w = crate::divide::open(Scenario::ProvingGround, 42);
+        let site = w.bed.map.site.clone();
+        let k = [16, 3];
+        let mut a = crate::atlas::Atlas::new(site.clone());
+        let mut t = Patch::new(k, &site, 0);
+        for (j, c) in t.data.iter_mut().enumerate() {
+            c.layer.soil = std::array::from_fn(|i| 0.007 * ((j * 13 + i * 17) % 23) as f64);
+            c.sync();
+        }
+        // A look keeps how the soil was packed before the kinds of it moved, a solver
+        // packs it anew. A bank hides water over two centimetres.
+        const NEAR: f64 = 1e-3;
+        for (rev, l) in [0, 1, 2, 3, 1, 2, 0, 3].into_iter().enumerate() {
+            t.adapt(l);
+            for (j, c) in t.data.iter_mut().enumerate() {
+                c.layer.soil[j % 4] *= 0.2;
+                c.layer.soil[(j + 1) % 4] += 0.013;
+                c.layer.soil[(j + 2) % 4] = 0.;
+                c.layer.moisture = 0.9 * c.layer.moisture + 0.01 * (j % 9) as f64;
+                c.sync();
+            }
+            t.touch(rev as u64 + 1);
+            for i in 0..256 {
+                let c = t.fine(i);
+                let got = t.cover(i);
+                let is = Cover::of(&c);
+                assert_eq!(got, Cover { bed: got.bed, ..is }, "l={l} i={i}");
+                assert!(
+                    (got.bed - is.bed).abs() < if l == 0 { 1e-12 } else { NEAR },
+                    "l={l} i={i}: {} and {}",
+                    got.bed,
+                    is.bed
+                );
+            }
+        }
+        let saved = Archive::encode(&mut t, &site, 100, 0.).unwrap();
+        a.dormant.insert(k, saved);
+        let look = Look {
+            originals: None,
+            map: &a,
+            weather: None,
+        };
+        for i in 0..256 {
+            let c = t.fine(i);
+            let got = look.source(k).read(look, t.point(i).cell);
+            assert_eq!(
+                got,
+                Cover {
+                    bed: got.bed,
+                    ..Cover::of(&c)
+                }
+            );
+            assert!((got.bed - c.env.water.bed).abs() < NEAR);
+        }
+    }
+}

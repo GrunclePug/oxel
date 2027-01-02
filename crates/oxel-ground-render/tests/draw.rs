@@ -1,6 +1,7 @@
 //! Draws real frames offscreen, on a graphics card or on Mesa's lavapipe.
 mod bounce;
 mod drops;
+mod film;
 mod relief;
 mod wet;
 
@@ -260,6 +261,17 @@ impl Stage {
             })
             .last()
             .expect("a picture or more")
+    }
+    /// A film by shadow maps and the same one by rays.
+    fn films(
+        &mut self,
+        frames: u32,
+        mut frame: impl FnMut(&mut Self, u32, bool) -> RgbaImage,
+    ) -> [Vec<RgbaImage>; 2] {
+        [false, true].map(|rays| {
+            self.rays = rays;
+            (0..frames).map(|k| frame(self, k, rays)).collect()
+        })
     }
 }
 
@@ -1521,6 +1533,36 @@ fn shadows_of_hills_lie_where_the_sun_puts_them() {
     }
 }
 
+/// Shadows may turn only as slowly as the ground gets coarser while the observer drives away.
+#[test]
+fn no_shadow_leaps_as_the_ground_gets_coarser() {
+    let Some(mut stage) = Stage::traced() else {
+        return;
+    };
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.5 * (2.1 * x).sin() * (1.7 * z).cos() + 1.5 * (0.35 * x).sin() * (0.27 * z).cos(),
+        ..sandy()
+    });
+    stage.style(Style {
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(0.5*sun*max(dot(n,frame.sun.xyz),0.)/frame.sun.y); }".into(),
+        ..plain()
+    });
+    stage.sun(70., 14.);
+    let camera = orbit(Location::new(0., 1., 0.), 0.6, 0.5, 16.);
+    // 15 m/s at 60 a second, with a new mesh anchor and some frames by maps on the way.
+    let [maps, rays] = stage.films(240, |stage, frame, rays| {
+        stage.observer = Some(Location::new(20. + 0.25 * f64::from(frame), 1., 0.));
+        if (100..104).contains(&frame) {
+            stage.rays = false;
+            stage.seen(&camera, SIZE, &[]).unwrap();
+            stage.rays = rays;
+        }
+        stage.seen(&camera, SIZE, &[]).unwrap()
+    });
+    // By rays 3241 pixels changed at most, as they did before the grain of pressed soil stayed.
+    film::as_steady([&maps, &rays], 500, 3300);
+}
+
 /// Tree tops' shade map has centimetre texels, which once showed as squares at its edges.
 #[test]
 fn an_edge_of_shade_from_high_up_has_no_steps() {
@@ -1661,6 +1703,50 @@ fn snow_is_white_on_the_screen_and_soil_is_not() {
     });
     let shade = middle(shades.expect("a cloud between here and the sun"));
     assert!((185..=222).contains(&shade), "snow at {shade} in the shade");
+}
+/// Clouds were white patches to an eye used to shade; holding them back leaves snow alone.
+#[test]
+fn bright_clouds_show_their_folds_and_snow_stays_as_bright() {
+    let mut stage = Stage::new();
+    stage.world = land(snowed([0., 0.5, 0., 0.], 0.3, 150.));
+    stage.world.set_weather(0., 15., false);
+    let clouds = stage.world.clouds();
+    let usual = stage.picture.finish;
+    // As for an eye in the shade.
+    stage.picture.finish.exposure = 2. * usual.exposure;
+    let mut shown = |yaw: f64, share: f64| {
+        stage.picture.finish.holds = share * usual.holds;
+        stage.picture.finish.folds = share * usual.folds;
+        let camera = orbit(Location::new(0., 3., 0.), yaw, -0.1, 8.);
+        let sky = skylight(clouds.clone(), camera.eye());
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        stage.seen(&camera, SIZE, &[]).expect("a picture")
+    };
+    let green = |image: &RgbaImage, x: u32, y: u32| i32::from(image.get_pixel(x, y)[1]);
+    let (mut folds, mut pairs) = ([0.; 2], 0);
+    for yaw in [0.4, 2.5, 4.6] {
+        let [plain, held] = [0., 1.].map(|share| shown(yaw, share));
+        for (x, y) in (0..SIZE[0]).flat_map(|x| (SIZE[1] * 13 / 20..SIZE[1]).map(move |y| (x, y))) {
+            let [before, after] = [&plain, &held].map(|image| green(image, x, y));
+            assert!(before > 150, "no snow at {x}, {y}: {before}");
+            assert!(
+                (before - after).abs() <= 1,
+                "{x}, {y}: {before} and {after}"
+            );
+        }
+        // Places of clouds a hand apart, that is in one cloud.
+        for (x, y) in (0..SIZE[0] - 8).flat_map(|x| (0..SIZE[1] / 2).map(move |y| (x, y))) {
+            let step = |image| green(image, x + 8, y) - green(image, x, y);
+            if green(&plain, x, y).min(green(&plain, x + 8, y)) > 215 {
+                pairs += 1;
+                folds[0] += f64::from(step(&plain).pow(2));
+                folds[1] += f64::from(step(&held).pow(2));
+            }
+        }
+    }
+    let [before, after] = folds.map(|sum| (sum / f64::from(pairs)).sqrt());
+    assert!(pairs > 10_000, "only {pairs} pairs on clouds");
+    assert!(after > 1.4 * before, "{before} and {after}");
 }
 /// Walls 4 m high, from 3.8 m to each side.
 fn trench_column([x, _]: [f64; 2]) -> Column {
@@ -2826,7 +2912,6 @@ fn region_diff(
     }
     (sum / f64::from(3 * size[0] * size[1]).max(1.), max_d)
 }
-
 /// The upper half of the sky, but for a rim.
 fn sky_diff(a: &RgbaImage, b: &RgbaImage) -> (f64, u8) {
     region_diff(a, b, 8..SIZE[0] - 8, 8..SIZE[1] / 2)
@@ -2864,7 +2949,6 @@ fn under_open_sky() -> Stage {
     stage.world.set_weather(0., 15., false);
     stage
 }
-
 /// The picture at a time of the sky, which the renderer follows.
 fn at_time(
     stage: &mut Stage,
@@ -2881,7 +2965,6 @@ fn at_time(
     stage.renderer.follow(&stage.gpu, Some(&sky), true);
     stage.among(camera, SIZE, &[], actors).expect("a picture")
 }
-
 /// A dark box 12 m in front of the camera.
 fn blocker(stage: &Stage, camera: &Orbit, half: [f32; 3], colour: f32) -> Solids {
     let eye = camera.eye();
@@ -3216,6 +3299,82 @@ fn cloud_store_keeps_a_hole_on_a_forty_km_trip() {
     let off = switched(false);
     assert!(change(&off, &clear) > 5.);
     assert!(change(&off, &switched(true)) > 5.);
+}
+
+/// Stripes finer than a pixel, against 64 samples on an 8 by 8 grid through the same passes.
+#[test]
+fn calm_converges_to_a_supersampled_ground_and_forgets_cuts() {
+    use oxel_ground_render::Upscale;
+    let mut stage = Stage::new();
+    stage.style(Style {
+        light: ALBEDO.into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            let ink = select(0.15,0.75,fract(dot(g.p.xz,vec2f(3.7,1.3)))<0.35);
+            return material(vec3f(ink),1.,0.,g.n);
+        }"
+        .into(),
+        ..plain()
+    });
+    stage.world = land(Column::default());
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 0.8,
+        range: 8.,
+        ..Default::default()
+    };
+    stage.mesh_at(camera.target);
+    let size = [192, 108];
+    let mut draw = |mode, jitter, cut| {
+        let settings = Settings {
+            targets: jitter != [0.; 2],
+            jitter,
+            cut,
+            picture: Picture {
+                upscale: mode,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        draw_prepared(&mut stage, &camera, size, settings, &mut (), &[]).0
+    };
+    let four = draw(Upscale::Off, [0.; 2], false);
+    let mut truth = vec![0.; four.len()];
+    for i in 0..64 {
+        let offset = [i % 8, i / 8].map(|x| (x as f32 - 3.5) / 8.);
+        let shot = draw(Upscale::Off, offset, true);
+        for (v, &s) in truth.iter_mut().zip(shot.as_raw()) {
+            *v += f64::from(s) / 64.;
+        }
+    }
+    let first = draw(Upscale::Calm, [0.; 2], true);
+    let mut calm = first.clone();
+    for _ in 1..16 {
+        calm = draw(Upscale::Calm, [0.; 2], false);
+    }
+    let error = |image: &RgbaImage| {
+        let pairs = truth.iter().zip(image.as_raw()).step_by(4);
+        let sum: f64 = pairs.map(|(v, &s)| (v - f64::from(s)).abs()).sum();
+        sum / (truth.len() / 4) as f64
+    };
+    let (base, temporal) = (error(&four), error(&calm));
+    assert!(
+        temporal < 6. && temporal < base,
+        "ground error to 64 samples in 8-bit levels, four {base:.3}, calm {temporal:.3}"
+    );
+    for mode in [
+        Upscale::UltraQuality,
+        Upscale::Quality,
+        Upscale::Balanced,
+        Upscale::Performance,
+    ] {
+        let image = draw(mode, [0.; 2], false);
+        assert_eq!(image.dimensions(), (size[0], size[1]));
+        assert!(image.pixels().any(|p| p[0] > 100));
+    }
+    assert!(draw(Upscale::Calm, [0.; 2], true) == first);
+    assert!(draw(Upscale::Off, [0.; 2], false) == four);
+    assert!(stage.renderer.targets().is_none());
 }
 
 /// A card behind the camera reaches black paint and glass only by reflection, on that draw.

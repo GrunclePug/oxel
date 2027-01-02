@@ -794,7 +794,8 @@ impl Cloth {
         self.wake();
         self.revision = self.revision.wrapping_add(1);
     }
-    /// Like [`Cloth::renumber`], keeping a sleeping cloth asleep when all bodies it was
+    /// The bodies come in another order from now on: `to` tells for each of the last tick
+    /// which it is. A sleeping cloth stays asleep when all bodies it was
     /// touching or pinned to remain and no newly listed body is close enough to touch it.
     pub(crate) fn renumber_for(&mut self, to: &[Option<usize>], solids: &[Solid]) {
         let was_asleep = self.rest.asleep;

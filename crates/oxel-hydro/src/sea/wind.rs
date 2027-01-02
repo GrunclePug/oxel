@@ -220,6 +220,20 @@ pub fn swell(period: f64) -> f64 {
 mod tests {
     use super::*;
 
+    /// The rigs step for ten minutes. Shorter steps must say the same.
+    #[test]
+    fn the_sea_grows_alike_at_every_step() {
+        for hours in [1., 6., 24.] {
+            let [fine, period] = duration(15., hours * 3600., 60.);
+            for dt in [300., 600., 1200.] {
+                let [high, long] = duration(15., hours * 3600., dt);
+                eprintln!(
+                    "{hours} h in steps of {dt} s: {high:.3} m, {long:.2} s, against {fine:.3} m, {period:.2} s"
+                );
+                assert!((high / fine - 1.).abs() < 0.05 && (long / period - 1.).abs() < 0.05);
+            }
+        }
+    }
     /// Wind takes from waves that run against it a hundred times as fast as from
     /// those that only outrun it.
     #[test]

@@ -258,3 +258,93 @@ impl Motion {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_ground::{CELL, IMPRINT_TEXELS, TestBed, Texel};
+
+    struct Borrowed(Car);
+    impl Guest for Borrowed {
+        fn at(&self) -> Location {
+            self.0.at()
+        }
+        fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
+            unreachable!()
+        }
+        fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
+            let (vehicle, controls) = self.0.vehicle(origin).expect("a car");
+            vehicle.step(dt, controls, &mut Lent(road));
+        }
+    }
+
+    #[test]
+    fn cars_on_shared_and_separate_tiles_match_borrowed_roads() {
+        compare(0., 32, false);
+        compare(0.25, 6, false);
+        compare(0.25, 6, true);
+    }
+
+    fn compare(water: f64, ticks: usize, mixed: bool) {
+        let cars = || std::array::from_fn::<_, 3, _>(|i| Car::new(i, [0., 3., 64.][i] * CELL, 0.));
+        let bed = TestBed {
+            water,
+            ..strip::bed()
+        };
+        let mut direct = Patch {
+            world: Domain::new_empty(bed),
+            cars: cars().into(),
+            focus: Location::ZERO,
+        };
+        let mut serial = Domain::new_empty(bed);
+        let mut borrowed = cars().map(Borrowed);
+        for tick in 0..ticks {
+            for (i, (car, old)) in direct.cars.iter_mut().zip(&mut borrowed).enumerate() {
+                car.controls = Controls {
+                    throttle: 0.6,
+                    steer: i as f64 / 5.,
+                    ..Controls::default()
+                };
+                old.0.controls = car.controls;
+            }
+            // Scramble the input without changing which controls belong to whom.
+            direct.cars.reverse();
+            direct.step();
+            direct.cars.reverse();
+            // A custom driver between two ordinary cars ends a batch.
+            let [a, b, c] = &mut borrowed;
+            let mut guests: [&mut (dyn Guest + Send); 3] = if mixed {
+                [&mut a.0, b, &mut c.0]
+            } else {
+                [a, b, c]
+            };
+            serial.step_among(DT, Default::default(), Some(Location::ZERO), &mut guests);
+            for old in &mut borrowed {
+                old.0.wear(&mut serial, DT);
+            }
+            for (car, old) in direct.cars.iter().zip(&borrowed) {
+                assert!(car.body == old.0.body, "vehicle at {tick}");
+                assert_eq!(car.origin, old.0.origin);
+            }
+            assert_eq!(serial.inventory(), direct.world.inventory());
+            let paths = |p: &oxel_ground::Particle| (p.id, p.position, p.velocity);
+            assert!(
+                serial
+                    .particles()
+                    .iter()
+                    .map(paths)
+                    .eq(direct.world.particles().iter().map(paths)),
+                "debris at {tick}"
+            );
+        }
+        let (a, b) = (serial.imprints(), direct.world.imprints());
+        assert_eq!(a.revision(), b.revision());
+        assert!(a.changed_since(0).eq(b.changed_since(0)));
+        let mut left = vec![Texel::default(); (16 * IMPRINT_TEXELS).pow(2)];
+        let mut right = left.clone();
+        for key in a.changed_since(0) {
+            assert_eq!(a.read(key, &mut left), b.read(key, &mut right));
+            assert!(left == right, "different tracks on {key:?}");
+        }
+    }
+}

@@ -290,4 +290,32 @@ mod tests {
         );
         assert!(bass < 0.32 * total && edge > 0.055 * total);
     }
+
+    #[test]
+    fn gravel_level_tracks_motion_at_any_tick_rate_without_allocating() {
+        let render = |hz| {
+            let mut tyres = Tyres::new(134);
+            let mut sum = 0.;
+            let stats = allocation_counter::measure(|| {
+                for tick in 0..2 * hz {
+                    let t = (tick as f32 + 0.5) / hz as f32;
+                    let mut road = rolling(5. + 10. * t);
+                    road.slip = 8. * (1. - t).max(0.);
+                    tyres.tune(road);
+                    for _ in 0..48_000 / hz {
+                        let s = tyres.sample();
+                        sum += s * s;
+                    }
+                }
+            });
+            assert_eq!(stats.count_total, 0);
+            sum
+        };
+        let reference = render(240);
+        for hz in [15, 30, 60, 120] {
+            let db = 10. * libm::log10f(render(hz) / reference);
+            println!("{hz} ticks/s, {db:.3} dB from 240 ticks/s");
+            assert!(db.abs() < 0.5, "{hz} ticks/s changed level by {db} dB");
+        }
+    }
 }

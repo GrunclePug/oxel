@@ -4,7 +4,7 @@
 //! fertile valleys, plains), on dry ground a road can reach, and each gets
 //! a gently graded platform. Chunk sampling eases the ground onto the
 //! platform across a blend margin wide enough that no step on it is higher
-//! than [`WALKER_STEP_M`].
+//! than the 0.15 m that a walking character climbs without jumping.
 
 use oxel_core::{Rng, libm};
 
@@ -13,8 +13,8 @@ use crate::recipe::{Recipe, SettlementKindDef, WaterPreference};
 use crate::road::Routing;
 use crate::shape::stream;
 
-/// Steepest grade a platform's edge blend is planned for: below
-/// [`WALKER_STEP_M`] per metre, leaving room for interpolation.
+/// Steepest grade a platform's edge blend is planned for: below the 0.15 m
+/// that a walking character climbs, per metre, with room for interpolation.
 const BLEND_GRADE: f64 = 0.13;
 
 /// Grid cells of dry land a site keeps between its blend's outer edge and

@@ -70,6 +70,47 @@ fn a_standing_load_packs_once_however_the_time_is_cut() {
 }
 
 #[test]
+fn a_rolling_load_packs_the_same_in_one_step_or_in_many() {
+    // Two passes at 2.5 m/s over a contact of 0.25 m, then an hour of rest.
+    for (density, snow_bond, covered) in [
+        (100., 0., 1.),
+        (150., 0., 1.),
+        (300., 0.3, 1.),
+        (150., 0.7, 0.3),
+        (300., 0.3, 0.5),
+    ] {
+        let end = |steps: u32| {
+            let mut c = Column {
+                snow_bond,
+                ..pack(density)
+            };
+            let share = 1. / f64::from(steps);
+            for k in 1..=steps {
+                let part = Press {
+                    passes: 2. * share,
+                    dt: 0.2 * share,
+                    width: 0.3,
+                    pascals: 50e3,
+                    covered,
+                };
+                c.press_snow(part, 0.2 * share * f64::from(k));
+            }
+            let snow = c.snow(3600.);
+            [snow.density(), snow.hardness()]
+        };
+        let many = end(96);
+        for steps in [1, 2, 6, 24] {
+            for (got, want) in end(steps).into_iter().zip(many) {
+                assert!(
+                    (got / want - 1.).abs() < 0.01,
+                    "{got} in {steps} steps, {want} in 96, {density} kg/m3 {covered}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_heavy_tyre_leaves_as_little_of_any_snow_and_a_light_one_loses_none() {
     let left = |density: f64, pascals: f64, covered: f64, steps: u32| {
         let mut c = pack(density);

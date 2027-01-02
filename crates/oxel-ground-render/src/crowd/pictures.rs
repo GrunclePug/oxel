@@ -376,3 +376,18 @@ impl Pictures {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spilled_atlas_preserves_single_texel_needles() {
+        // A vertical needle only one texel wide falls below the 50%
+        // ray cutoff if four neighbouring columns are averaged.
+        let page = 2048;
+        let side = spill_width(page, RAY_TILE);
+        assert!(side >= page, "would shrink the cutout to {side} pixels");
+        assert_eq!(spill_width(64, RAY_TILE) / 2, RAY_TILE);
+    }
+}

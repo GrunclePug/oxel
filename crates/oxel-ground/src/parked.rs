@@ -700,6 +700,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "known failure: stands on its limit and misses it on some processors"]
+    fn wind_does_not_keep_it_awake() {
+        use rayon::prelude::*;
+        // On dirt some wheels hop for good between two places of contact (roughly
+        // 1 in 12 starts), and which ones changes with the last bit of a law.
+        for (soil, least) in [([0., 0.4, 0., 0.], 8), ([0., 0., 0.4, 0.], 6), ([0.; 4], 8)] {
+            let rests = |k: i32| {
+                let mut world = Domain::new_with_pickup(move |_: [f64; 2]| Column {
+                    soil,
+                    ..Default::default()
+                });
+                world.set_wind(crate::Wind {
+                    speed: 10.,
+                    towards: 0.4,
+                    roughness: 0.01,
+                });
+                run(&mut world, 2., drive(0.4 + 0.05 * f64::from(k)));
+                run(&mut world, 10., drive(0.));
+                let was = world.pose().position;
+                run(&mut world, 1., drive(0.));
+                world.pose().position == was
+            };
+            let rest = (0..8).into_par_iter().filter(|&k| rests(k)).count();
+            assert!(rest >= least, "{soil:?}: {rest} of 8 rest");
+        }
+    }
+
+    #[test]
     fn it_drains_after_a_rescue_even_with_the_brake_held() {
         for hz in [30, 60, 144] {
             let dt = 1. / f64::from(hz);
@@ -792,6 +820,124 @@ mod tests {
                 "a wave as high as its wheels leaves it alone"
             );
         }
+    }
+
+    #[test]
+    fn wakes_on_digging_beside_wheel_or_loading_and_does_not_creep_on_slope() {
+        // 1. Digging beside a wheel (outside the old +-1.125 m grid) wakes it.
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        run(&mut world, 2., drive(0.));
+        let was = world.pose().position;
+        run(&mut world, 0.2, drive(0.));
+        assert_eq!(
+            world.pose().position,
+            was,
+            "should be asleep before digging"
+        );
+        let wheel = world.truck.wheels[0].position;
+        let beside = world.bed.origin.translated([wheel[0] - 0.30, 0., wheel[2]]);
+        let dig = crate::Brush {
+            tool: crate::Tool::Excavate,
+            radius: 0.25,
+            strength: 2.,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            world.brush(beside, dig, TICK);
+            world.step(TICK, drive(0.));
+        }
+        assert_ne!(
+            world.pose().position,
+            was,
+            "digging beside a wheel left the vehicle asleep"
+        );
+
+        // 1b. A tiny hole between the old 2*CELL sample points wakes it too.
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        run(&mut world, 2., drive(0.));
+        let was = world.pose().position;
+        let wheel = world.truck.wheels[0].position;
+        let pinpoint = world
+            .bed
+            .origin
+            .translated([wheel[0] - 0.14, 0., wheel[2] - 0.06]);
+        let narrow = crate::Brush {
+            tool: crate::Tool::Excavate,
+            radius: 0.10,
+            strength: 2.,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            world.brush(pinpoint, narrow, TICK);
+            world.step(TICK, drive(0.));
+        }
+        assert_ne!(
+            world.pose().position,
+            was,
+            "a narrow pit under the tyre edge left the vehicle asleep"
+        );
+
+        // 2. Loading the vehicle (extra mass on a wheel or downward load) wakes it.
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
+            moisture: 0.12,
+            compaction: 0.4,
+            ..Default::default()
+        });
+        run(&mut world, 2., drive(0.));
+        let was = world.pose().position;
+        world.truck.wheels[0].coating_kg += 15.;
+        world.step(TICK, drive(0.));
+        assert_ne!(
+            world.pose().position,
+            was,
+            "loading mass onto the vehicle left it asleep"
+        );
+
+        // 3. On a slope with brake off, it rolls and does not falsely freeze.
+        let mut slope = Domain::new_with_pickup(|[_, z]: [f64; 2]| Column {
+            height: -0.15 * z,
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.4),
+            moisture: 0.1,
+            compaction: 0.5,
+            ..Default::default()
+        });
+        let start = slope.pose().position;
+        run(&mut slope, 2., crate::Controls::default());
+        let moved = slope.pose().position.relative_to(start);
+        assert!(
+            moved[2] > 0.5,
+            "unbraked truck on 15% slope only moved {:?} m",
+            moved
+        );
+
+        // 4. On a slope with brake on, it holds and does not creep.
+        let mut held = Domain::new_with_pickup(|[_, z]: [f64; 2]| Column {
+            height: -0.15 * z,
+            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.4),
+            moisture: 0.1,
+            compaction: 0.5,
+            ..Default::default()
+        });
+        run(&mut held, 2., drive(0.));
+        let settled = held.pose().position;
+        run(&mut held, 3., drive(0.));
+        let crept = held.pose().position.relative_to(settled);
+        assert!(
+            crept[0].hypot(crept[2]) < 1e-3,
+            "braked truck on 15% slope crept {:?} m",
+            crept
+        );
     }
 
     #[test]

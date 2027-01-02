@@ -178,3 +178,30 @@ fn sleep_late_load_and_uneven_steps_agree_exactly() {
     assert_eq!(answer(&c, Some(&*job.page), true), Answer::Fine(&reference));
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn preserving_only_the_sum_cannot_register_a_format() {
+    struct Flatten;
+    impl Formats for Flatten {
+        type Coarse = i32;
+        type Fine = [i32; 2];
+        type Detail = ();
+        type Amounts = i32;
+        fn down(&self, pair: &[i32; 2], sum: &mut i32, _: &mut ()) {
+            *sum = pair.iter().sum();
+        }
+        fn up(&self, sum: &i32, _: &(), pair: &mut [i32; 2]) {
+            *pair = [*sum, 0];
+        }
+        fn coarse_amounts(&self, sum: &i32, _: &()) -> i32 {
+            *sum
+        }
+        fn fine_amounts(&self, pair: &[i32; 2]) -> i32 {
+            pair.iter().sum()
+        }
+    }
+    assert!(matches!(
+        Pair::register(Flatten, &[3, 4], &mut 0, &mut (), &mut [0, 0]),
+        Err(Loss::Detail)
+    ));
+}

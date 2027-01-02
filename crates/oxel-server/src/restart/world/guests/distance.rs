@@ -70,3 +70,25 @@ fn a_far_pickup_rolls_on_coarse_soil_then_the_driver_returns() -> Result<()> {
     back.saves.finish()?;
     Ok(())
 }
+
+#[test]
+fn a_driver_alone_is_full_and_flooded_ground_rejects_far() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut g = Game::open(&dir.path().join("flooded"), 5, Scene::GROUNDS)?;
+    let remote = pickup(&mut g, 0, mud(0., 160.));
+    let wet = pickup(&mut g, 1, Location::new(strips::middle(5), -0.25, 22.));
+    g.apply(0, Input::default())?;
+    g.guests.traffic.extra = 0;
+    g.step();
+    assert_eq!(rig(&mut g, remote).body.detail(), Full);
+    assert_eq!(rig(&mut g, wet).body.detail(), Full);
+    assert!(
+        rig(&mut g, wet)
+            .body
+            .wheels
+            .iter()
+            .all(|w| w.position[1].is_finite())
+    );
+    g.saves.finish()?;
+    Ok(())
+}

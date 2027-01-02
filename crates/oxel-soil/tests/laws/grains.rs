@@ -525,6 +525,40 @@ fn partially_accepted_drag_converges_to_the_quadratic_law() {
 }
 
 #[test]
+fn a_grazing_partial_cap_transfers_a_resolved_impulse() {
+    for (r, wd, vx, vy, h) in [
+        (0.095, 0.050, 10., -0.01, 1e-4),
+        (0.095, 0.005, 5., -4., 0.005),
+        (0.05, 0.003, 5., -4., 0.005),
+    ] {
+        let impulse = |hz: usize| {
+            let mut g = grain(r, [0., r + wd + h, 0.], [vx, vy, 0.]);
+            let floor = Ground {
+                water_depth: wd,
+                ..Default::default()
+            };
+            let mut jx = 0.;
+            for _ in 0..hz / 30 {
+                g.step_coupled(floor, 1. / hz as f64, |j| {
+                    jx += j[0];
+                    j
+                });
+            }
+            jx
+        };
+        let fine = impulse(1920);
+        assert!(fine > 0.);
+        for hz in [30, 60, 120] {
+            let coarse = impulse(hz);
+            assert!(
+                (coarse / fine - 1.).abs() < 0.05,
+                "h={h} hz={hz} {coarse} vs {fine}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_rising_clast_cannot_extract_energy_from_a_static_waterline() {
     for (r, wd, v) in [
         (0.095, 0.095, 0.30),
@@ -611,6 +645,47 @@ fn a_rejecting_reservoir_does_not_trap_a_near_tangent_in_impact_search() {
             let gap = s * clod.position[0] + c * clod.position[1] - r;
             assert!((-1e-12..1e-6).contains(&gap), "{gap} m");
             assert!(clod.position[0] > 0.);
+        }
+    }
+}
+
+#[test]
+fn supported_wet_displacement_speed_and_impulse_converge() {
+    for r in [0.018, 0.05, 0.095] {
+        for (angle, speed) in [(0_f64, 6.), (30., 6.), (30., -6.)] {
+            let (s, c) = angle.to_radians().sin_cos();
+            for acceptance in [0.25, 0.5, 1.] {
+                let roll = |hz: usize| {
+                    let mut clod = grain(r, [0., r / c, 0.], [speed * c, -speed * s, 0.]);
+                    clod.spin[2] = -speed / r;
+                    let dt = 1. / hz as f64;
+                    let mut impulse = 0.;
+                    for _ in 0..hz / 10 {
+                        let x = clod.position[0] + dt * clod.velocity[0];
+                        let bed = Ground {
+                            height: -x * s / c,
+                            normal: [s, c, 0.],
+                            water_depth: 1.,
+                            ..Ground::default()
+                        };
+                        clod.step_coupled(bed, dt, |j| {
+                            impulse += acceptance * j[0];
+                            j.map(|u| acceptance * u)
+                        });
+                    }
+                    [clod.position[0], clod.velocity[0], impulse]
+                };
+                let fine = roll(7680);
+                for hz in [30, 60, 120] {
+                    let v = roll(hz);
+                    for i in 0..3 {
+                        assert!(
+                            (v[i] / fine[i] - 1.).abs() < 0.012,
+                            "hz={hz} angle={angle}, speed={speed}, r={r}, f={acceptance}: {v:?} vs {fine:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

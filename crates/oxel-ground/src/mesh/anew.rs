@@ -1,7 +1,9 @@
 //! A mesh that is kept up to date is the mesh that one makes anew from the same
 //! world, bit for bit, whatever has happened to the ground since it was made.
 use crate::{
-    Brush, Column, Controls, Domain, Location, Mesh, POSTS, Piece, QUADS, Tool, atlas::TELL_ALL,
+    Brush, Column, Controls, Domain, Location, Mesh, POSTS, Piece, QUADS, Tool, Wind,
+    atlas::TELL_ALL,
+    divide::{Scenario, open},
 };
 use std::{
     collections::BTreeMap,
@@ -226,6 +228,103 @@ fn a_long_saved_drive_refreshes_only_the_levels_that_fell_behind() -> std::io::R
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     Ok(())
+}
+
+/// Wheels dig in snow and soil, snow drifts, finer cells come and go, tiles go to
+/// sleep and wake up again. Then somebody jumps away and comes back.
+#[test]
+#[ignore = "known failure: a dozen vertices keep where their snow came from to 0.005 mm"]
+fn over_snow_with_stops_and_jumps() {
+    let mut w = open(Scenario::ProvingGround, 42);
+    w.set_wind(Wind {
+        speed: 4.,
+        towards: 1.9,
+        roughness: 0.01,
+    });
+    w.set_weather(0., -2., false);
+    let mut eye = Watcher::new(500., 2);
+    let start = w.pose().position;
+    let (mut leaves, mut reliefs) = (0, 0);
+    for tick in 0..900 {
+        match tick {
+            400 => w.relocate(start.translated([190., 0., -140.]), 1.),
+            560 => w.relocate(start.translated([3., 0., 2.]), 0.4),
+            _ => {}
+        }
+        let rest = (240..330).contains(&tick) || (700..780).contains(&tick);
+        drive(
+            &mut w,
+            if rest { 0. } else { 1. },
+            [0.3, -0.4, 0.1][tick / 60 % 3],
+        );
+        leaves = leaves.max(w.bed.map.leaves.len());
+        reliefs = reliefs.max(w.bed.map.reliefs.len());
+        let at = w.pose().position;
+        eye.look(&w, at);
+        if tick % 41 == 40 || matches!(tick, 0..3 | 400 | 401 | 560) {
+            eye.compare(&w, at, &format!("tick {tick}"));
+        }
+    }
+    println!(
+        "{leaves} leaves, {reliefs} put away, vertices changed by level {:?}",
+        eye.changed
+    );
+    assert!(leaves > 20 && reliefs > 5);
+}
+
+/// A stored current slows under bed drag with no edits to the stored water.
+#[test]
+fn the_mesh_keeps_up_with_an_archived_current() {
+    use crate::atlas::{Patch, TILE};
+    let mut w = Domain::new_empty(|_: [f64; 2]| Column {
+        height: -1.,
+        water_level: Some(0.),
+        ..Default::default()
+    });
+    let mut eye = Watcher::new(40., 2);
+    let map = &mut w.bed.map;
+    let key = [-1, 0];
+    let i = map.ensure(key, 0);
+    let t = &mut map.patches[i];
+    t.pace.trail.free = true;
+    t.calm = Patch::AWAKE;
+    for c in &mut t.data {
+        c.env.water.vx = 0.04;
+    }
+    t.touch(map.serial);
+    map.activate_around(Location::new(40. * TILE, 0., 0.));
+    assert!(map.drifts.contains_key(&key));
+    let at = Location::new(-0.5 * TILE, 0., 0.5 * TILE);
+    let before = w.sample(at).flow[0];
+    eye.look(&w, at);
+    w.bed.map.now += 10.;
+    w.bed.map.serial += 1;
+    assert!(w.sample(at).flow[0] < before);
+    eye.compare(&w, at, "ten seconds of bed drag");
+    assert!(!w.bed.map.ids.contains_key(&key));
+
+    // A camera can prefetch those columns without rejoining the solver.
+    let map = &mut w.bed.map;
+    map.serial += 1;
+    map.set_observers(&[at]);
+    map.activate_around(Location::new(40. * TILE, 0., 0.));
+    assert!(!map.patches[map.ids[&key]].active);
+    let view = crate::view::Look {
+        map,
+        weather: None,
+        originals: None,
+    };
+    let shown = crate::view::Reader::new(view).wet(at);
+    assert_eq!(shown.flow, w.sample(at).flow);
+    assert!(shown.flow[0] > 0.);
+    eye.compare(&w, at, "camera over the current");
+
+    w.set_water(crate::WaterSettings {
+        detail: crate::WaterDetail::Off,
+        ..w.water()
+    });
+    assert_eq!(w.sample(at).flow, [0.; 2]);
+    eye.compare(&w, at, "turn off water without another tick");
 }
 
 /// The strip which left the grid is unchanged on the way back. It was

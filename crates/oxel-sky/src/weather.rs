@@ -560,6 +560,23 @@ mod tests {
         assert_eq!(after(100, 1), after(100, 5));
     }
 
+    /// A step longer than the laws hold is the same as the steps it is split into,
+    /// and says what fell and shone in all of them.
+    #[test]
+    fn a_long_step_splits_itself() {
+        let [mut one, mut two] = [small(), small()];
+        (0..20).for_each(|_| one.step(3. * Weather::LONGEST));
+        let mut last = [0.; 3];
+        for step in 0..60 {
+            two.step(Weather::LONGEST);
+            last[step % 3] = two.books().sent;
+        }
+        assert_eq!(one.air.theta, two.air.theta);
+        assert_eq!(one.ground.skin, two.ground.skin);
+        let mean = last.iter().sum::<f64>() / 3.;
+        assert!((one.books().sent - mean).abs() < 1e-9);
+    }
+
     #[test]
     fn a_save_goes_on_as_if_never_stopped() {
         let mut one = small();
