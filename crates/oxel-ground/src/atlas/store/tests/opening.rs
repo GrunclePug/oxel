@@ -191,3 +191,25 @@ fn parallel_store_open_matches_saved_ground_and_stops_on_close() {
         assert!(resident(&w, &all) == before);
     }
 }
+
+/// The ground goes first, though the print is nearer.
+#[test]
+fn an_opening_reads_ground_before_tiles_with_only_prints() {
+    let (_dir, path) = place();
+    let mut map = seeded(&path, [A]);
+    map.ensure(B, 0);
+    map.mark(at(B).cell, 0, Texel::new(-0.01, 0.75));
+    drop(map);
+    let mut w = Domain::new_empty(soil);
+    w.bed.map.ensure(A, 2);
+    w.bed.map.ensure(B, 1);
+    let store = store(&w.bed.map.site, &path);
+    assert!(store.scuffs.contains(&B));
+    let reader = store.intercept();
+    w.attach_store(store, &AtomicBool::default()).unwrap();
+    for key in [A, B] {
+        let answer = reader.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(answer.0, key);
+        accept(answer);
+    }
+}

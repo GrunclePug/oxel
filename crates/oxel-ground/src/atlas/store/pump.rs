@@ -354,11 +354,12 @@ impl Atlas {
         // prefetch) without issuing a disk read, while keeping the same preview
         // and elapsed-time reveal schedule as a cold disk read.
         let mut request = if let Some(tile) = store.cached(key) {
-            Read {
+            let request = Read {
                 sent: true,
-                reply: Arc::new(OnceLock::from(Ok(tile))),
                 ..Default::default()
-            }
+            };
+            let _ = request.reply.set(Ok(tile));
+            request
         } else if let Some(request) = ahead {
             if request.reply.get().is_some() {
                 store.stats.prefetched += 1;
@@ -511,17 +512,19 @@ impl Atlas {
             !read.report_error(&store.writer)
         });
         // Activation also happens between ticks when observers move.
-        let physical = |key: &&Key| store.reads.active[*key].is_physical();
-        let ground: Vec<_> = ready.iter().filter(physical).copied().collect();
-        self.serial += u64::from(!ground.is_empty());
-        let refined = self.before_detail(&ground);
+        let physical = |key: &Key| store.reads.active[key].is_physical();
+        self.serial += u64::from(ready.iter().any(physical));
+        let refined = self.before_detail(|key| ready.binary_search(&key).is_ok() && physical(&key));
         let store = self.store.as_mut().expect("attached");
         for key in ready {
             let request = &store.reads.active[&key];
             store.deferred_live |= request.blocked_save;
             let tile = request.reply.get().and_then(|reply| reply.as_ref().ok());
             let tile = tile.expect("successful read");
-            if let Some(archive) = &tile.archive {
+            let missing = tile.is_missing();
+            let made = (missing && request.is_physical())
+                .then(|| Archive::exact(&mut Patch::new(key, &self.site, 0)));
+            if let Some(archive) = made.as_ref().or(tile.archive.as_ref()) {
                 let slot = self.ids.get(&key);
                 let slot = slot.ok_or_else(|| invalid("loading tile retired before arrival"))?;
                 let t = &mut self.patches[*slot];
@@ -540,6 +543,9 @@ impl Atlas {
             }
             let (prints, replaced) = (tile.prints.clone(), request.replaced);
             store.reads.active.remove(&key);
+            if missing {
+                store.forget(key);
+            }
             self.imprints.load(key, prints, replaced);
             store.stats.completed += 1;
         }

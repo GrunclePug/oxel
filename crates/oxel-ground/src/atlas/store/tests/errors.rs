@@ -198,34 +198,49 @@ fn returning_retries_a_detached_print_read_and_keeps_new_presses() {
 }
 
 /// The index can list ground or a print that the disk lacks. That ground is as it was made, and
-/// the rest of the world opens, saves and closes.
+/// one can play on it, save, and open the world again.
 #[test]
 fn a_listed_tile_that_is_not_on_the_disk_is_skipped() {
-    let (_dir, path) = place();
-    drop(seeded(&path, [B]));
-    for print in [false, true] {
+    const UNDER_A_PRINT: Key = [0, 40];
+    for (print, coarse) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (_dir, path) = place();
+        drop(seeded(&path, [B]));
         let mut w = Domain::new_empty(soil);
-        for key in [HOME, B] {
-            w.bed.map.ensure(key, 0);
+        w.bed.map.ensure(HOME, 0);
+        w.bed.map.ensure(B, 0);
+        if coarse {
+            w.bed.map.ensure(A, 1);
         }
+        let made = w.bed.map.cell(HOME, 19);
         let mut store = store(&w.bed.map.site, &path);
-        let page = store.far.get(B).unwrap().clone();
-        for key in [HOME, A] {
+        let (page, amounts) = (store.far.get(B).unwrap().clone(), store.amounts[&B]);
+        for key in [HOME, A, UNDER_A_PRINT] {
             if print {
                 store.scuffs.insert(key);
             } else {
                 store.far.put(key, page.clone());
+                store.amounts.insert(key, amounts);
             }
         }
-        let made = w.bed.map.cell(HOME, 19);
         w.attach_store(store, &AtomicBool::default()).unwrap();
-        assert_eq!(w.bed.map.cell(HOME, 19), made);
-        assert_eq!(w.bed.map.cell(B, 19).layer.rut, 0.03125);
+        assert!(w.saved().read(UNDER_A_PRINT).unwrap().is_none());
+        let map = &mut w.bed.map;
+        map.ensure(A, 0);
+        map.flush().unwrap();
+        assert!(map.saved().reads.active.is_empty());
+        let fresh = Texel::new(-0.01, 0.5);
+        map.mark(at(UNDER_A_PRINT).cell, 0, fresh);
         for key in [HOME, A] {
-            assert!(w.saved().read(key).unwrap().is_none());
+            assert_eq!(map.cell(key, 19), made);
+            map.alter(key, 19, |c| c.layer.rut = 0.0625);
         }
-        w.flush_store().unwrap();
+        map.flush().unwrap();
         assert_eq!(w.store_error(), None);
-        w.close_store().unwrap();
+        drop(w);
+        let w = world(&path);
+        let saved = [HOME, A, B].map(|key| w.saved().disk_cell(key, 19).layer.rut);
+        assert_eq!(saved, [0.0625, 0.0625, 0.03125]);
+        let print = w.saved().disk(UNDER_A_PRINT).unwrap();
+        assert_eq!(saved_tread(&print, UNDER_A_PRINT)[0], fresh);
     }
 }

@@ -292,6 +292,12 @@ impl<V> Index<V> {
         self.0.entry(x).or_default().insert(z, value);
     }
 
+    pub(super) fn remove(&mut self, [x, z]: Key) {
+        if let Some(row) = self.0.get_mut(&x) {
+            row.remove(&z);
+        }
+    }
+
     pub(super) fn within(&self, [x0, z0]: Key, [x1, z1]: Key) -> impl Iterator<Item = (Key, &V)> {
         let rows = self.0.range(x0..=x1);
         rows.flat_map(move |(&x, row)| row.range(z0..=z1).map(move |(&z, v)| ([x, z], v)))
