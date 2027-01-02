@@ -1,13 +1,12 @@
-//! Thousands of copies of a few shapes: trees, reeds, a fence, stones on a
-//! slope. A shape comes in levels of detail made of small pieces. Between two
-//! levels the pieces of one shrink away while those of the other grow, one by
-//! one and always in the same place, so nothing jumps and nothing swims when
-//! the camera moves. A copy may bend in the wind or hang on joints.
+//! Thousands of copies of a few shapes: trees, reeds, a fence, stones on a slope. Between
+//! two levels of detail single pieces shrink away and others grow, each always in the same
+//! place, so nothing jumps or swims. A copy may bend in the wind or hang on joints.
 use crate::{
-    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
+    Actors, Caster, Casters, Corners, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     camera::{FAR, Lens},
     checked,
     gpu::{FLOAT, Stream, sampler_entry, texture_entry},
+    make::{self, READ, Raster, UNIFORM, WRITE, buffer_entry},
     rays::{BESIDE, Build, GROUPS, REACH},
     targets::{CASCADES, SHADOW_SIZE},
 };
@@ -25,7 +24,7 @@ use oxel_ground::{
     systems::{params, params::unit},
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 pub(super) fn constants() -> String {
     format!("const OCCLUDERS={}u;", crate::OCCLUDERS)
@@ -123,12 +122,8 @@ struct Ready {
     corners: Vec<Packed>,
     /// What is whole, then what is cut out of pages, both by rank.
     triangles: Vec<[u32; 3]>,
-    cuts: [[u32; CUTS + 1]; 2],
-    until: f32,
-    whole: f32,
-    least: f32,
-    faces: [u32; 3],
-    crowned: bool,
+    /// Without its place on the card yet.
+    layer: Layer,
 }
 /// A shape that waits for [`Crowd::add`]. To make one of a large tree takes over a
 /// millisecond, so other threads than the one that draws may do that.
@@ -172,9 +167,7 @@ impl MotionBounds {
         let wind = at.breeze[0].hypot(at.breeze[1]);
         if wind > 0. {
             let out = shape.radius * scale + middle + self.hang * up;
-            // Bound the shader's yield by w²/(w²+200): its numerator
-            // factor is below one and its denominator uses 290. Flutter
-            // and limb motion together stay below 0.011 m per m/s.
+            // Bounds the shader's yield, and flutter and limbs below 0.011 m per m/s.
             let w = wind / 10.;
             radius += w * w / (w * w + 2.) * out + std::f32::consts::SQRT_2 * 0.01 * wind;
         }
@@ -604,7 +597,7 @@ const BAND: f32 = 1.35;
 /// Ranges in a buffer returned when a piece grows or leaves the wood.
 /// Only a buffer with a hole needs a list. Merge its neighbours on return.
 #[derive(Default)]
-struct Space {
+pub(crate) struct Space {
     end: u64,
     holes: Vec<Range<u64>>,
 }
@@ -615,6 +608,10 @@ impl Space {
             .iter()
             .position(|r| r.end - r.start >= count)
             .or_else(|| (self.end + count <= limit).then_some(self.holes.len()))
+    }
+    /// The start of room for so many, in the first hole that holds them or at the end.
+    pub(crate) fn alloc(&mut self, count: u64, limit: u64) -> Option<u64> {
+        self.find(count, limit).map(|i| self.take(i, count))
     }
     fn take(&mut self, index: usize, count: u64) -> u64 {
         if let Some(hole) = self.holes.get_mut(index) {
@@ -630,7 +627,7 @@ impl Space {
             start
         }
     }
-    fn give(&mut self, start: u64, count: u64) {
+    pub(crate) fn give(&mut self, start: u64, count: u64) {
         if count == 0 {
             return;
         }
@@ -666,12 +663,7 @@ impl Page {
     const ROOM: u64 = 1 << 20;
     fn new(gpu: &Gpu, room: [u64; 2]) -> Self {
         let make = |label, size, usage| {
-            gpu.device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: usage | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+            make::buffer(&gpu.device, label, size, usage | BufferUsages::COPY_DST)
         };
         Self {
             corners: make(
@@ -821,10 +813,21 @@ struct Shape {
     motion: MotionBounds,
     high: f32,
 }
+impl Shape {
+    /// A model with each of its levels in its place on the card.
+    fn of(model: Model, place: impl FnMut((usize, Ready)) -> Layer) -> Self {
+        Self {
+            shoots: Vec::new(),
+            levels: model.levels.into_iter().enumerate().map(place).collect(),
+            middle: model.middle,
+            radius: model.radius,
+            motion: model.motion,
+            high: model.high,
+        }
+    }
+}
 
-// Keep the front row, the skyline and the largest apparent tree between
-// them in each direction. Trace their real cutouts. This puts a
-// bound on instance uploads even in a forest covering the entire map.
+// Rays find at most three real trees in each direction, however large the forest.
 const BEARINGS: usize = 1024;
 /// Most distant tree kept in glass, in whole metres.
 const GLASS_WOOD_M: u16 = 640;
@@ -837,12 +840,9 @@ struct TreeInGlass<'a> {
     span: f32,
 }
 
+/// The nearest tree, the highest one and the broadest one in a direction.
 #[derive(Default, Clone, Copy)]
-struct Treeline<'a> {
-    front: Option<TreeInGlass<'a>>,
-    top: Option<TreeInGlass<'a>>,
-    broad: Option<TreeInGlass<'a>>,
-}
+struct Treeline<'a>([Option<TreeInGlass<'a>>; 3]);
 impl<'a> Treeline<'a> {
     fn bearing(delta: Vec3) -> usize {
         // Project onto the four sides of a diamond. Each half runs
@@ -853,25 +853,22 @@ impl<'a> Treeline<'a> {
         (along * (BEARINGS / 2) as f32) as usize % BEARINGS
     }
     fn see(&mut self, tree: TreeInGlass<'a>) {
-        if self.front.is_none_or(|old| tree.range < old.range) {
-            self.front = Some(tree);
-        }
-        if self.top.is_none_or(|old| tree.rise > old.rise) {
-            self.top = Some(tree);
-        }
-        if self.broad.is_none_or(|old| tree.span > old.span) {
-            self.broad = Some(tree);
+        let score = |t: &TreeInGlass| [-t.range, t.rise, t.span];
+        for (i, best) in self.0.iter_mut().enumerate() {
+            if best.is_none_or(|old| score(&tree)[i] > score(&old)[i]) {
+                *best = Some(tree);
+            }
         }
     }
+    /// Each of them once.
     fn visible(self) -> impl Iterator<Item = TreeInGlass<'a>> {
-        let different = |t: &TreeInGlass, seen: Option<TreeInGlass>| {
-            seen.is_none_or(|s| !std::ptr::eq(t.tree, s.tree))
-        };
-        let top = self.top.filter(|t| different(t, self.front));
-        let broad = self
-            .broad
-            .filter(|t| different(t, self.front) && different(t, self.top));
-        self.front.into_iter().chain(top).chain(broad)
+        (0..3).filter_map(move |i| {
+            let new = |t: &TreeInGlass| {
+                let mut before = self.0[..i].iter().flatten();
+                before.all(|s| !std::ptr::eq(t.tree, s.tree))
+            };
+            self.0[i].filter(new)
+        })
     }
 }
 /// One draw in one number, see [`key`], and its instances.
@@ -901,6 +898,22 @@ struct Pipelines {
     layout: BindGroupLayout,
     sampler: Sampler,
     bent: Option<(ComputePipeline, BindGroupLayout)>,
+}
+impl Pipelines {
+    /// Bind group 1: the coats, the joints, both of the picture before, and the pictures.
+    fn coats(
+        &self,
+        device: &Device,
+        tables: [BindingResource<'_>; 4],
+        pictures: [&TextureView; 4],
+    ) -> BindGroup {
+        let entries: Vec<_> = tables
+            .into_iter()
+            .chain(pictures.map(BindingResource::TextureView))
+            .chain([BindingResource::Sampler(&self.sampler)])
+            .collect();
+        crate::gpu::group(device, &self.layout, &entries)
+    }
 }
 
 /// Give it shapes once and plots before each frame. As [`Actors`], or from
@@ -1022,9 +1035,8 @@ fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32, beside: f32)
 fn valid_scale([across, up]: [f32; 2]) -> bool {
     across > 0. && up > 0. && across.is_finite() && up.is_finite()
 }
-/// Where a copy with its foot there stands. Its trunk leans instead of bending, so in wind the
-/// shadow of its stem lies up to 19 cm beside where it would for each metre that the top gives
-/// way, while its crown bends in the maps. At the foot and at the top both agree.
+/// A trunk leans here where the maps bend its crown, so in wind its shadow by rays lies up to
+/// 19 cm aside for each metre that the top gives way.
 fn whole(copy: &Copy, foot: Vec3, high: f32) -> Affine3A {
     let [across, up] = copy.size;
     let size = Mat3A::from_diagonal(Vec3::new(across, up, across));
@@ -1040,8 +1052,14 @@ fn whole(copy: &Copy, foot: Vec3, high: f32) -> Affine3A {
         translation: foot.into(),
     }
 }
+/// Where a place is from the anchor of the picture, unless farther than one sees.
+pub(crate) fn near(at: Location, anchor: Location) -> Option<Vec3> {
+    let from = at.relative_to(anchor);
+    let seen = from.iter().all(|v| v.abs() < FAR);
+    seen.then(|| Vec3::from(from.map(|v| v as f32)))
+}
 /// What bounds the view, with their normals inwards. Its far side is open.
-fn sides(lens: &Lens) -> [Vec4; 4] {
+pub(crate) fn sides(lens: &Lens) -> [Vec4; 4] {
     let row = |i| lens.view_proj.row(i);
     [
         row(3) + row(0),
@@ -1057,24 +1075,36 @@ impl Crowd {
     /// background restyle skips recompiling them.
     pub fn bare_like(&self) -> Self {
         let mut crowd = Self::default();
-        crowd.far.set_pipelines(self.far.pipelines());
+        crowd.far.pipelines = self.far.pipelines.clone();
         crowd
     }
     /// Adopt pipelines already compiled for the same device without recompiling.
     pub fn follow_style(&mut self, model: &Self, rays: bool) {
         self.look = model.look.clone();
-        if !self.far.has_pipelines() {
-            self.far.set_pipelines(model.far.pipelines());
+        if self.far.pipelines.is_none() {
+            self.far.pipelines = model.far.pipelines.clone();
         }
         if !rays {
-            self.path = false;
-            self.bent = Vec::new();
-            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
-                layer.casters = None;
-            }
+            self.forget_rays(false);
         }
+        self.regroup();
+    }
+    fn forget_rays(&mut self, path: bool) {
+        self.path = path;
+        self.bent.clear();
+        for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
+            layer.casters = None;
+        }
+    }
+    /// Bind the coats and pictures anew before the next draw.
+    fn regroup(&mut self) {
         self.group = None;
         self.far.invalidate_draw_group();
+    }
+    /// No copy of any shape goes farther from its foot, not even a fallen one.
+    fn farthest(&self) -> f32 {
+        let reach = self.shapes.iter().map(|s| s.radius + s.middle + s.high);
+        reach.fold(0., f32::max)
     }
     /// Returns the number for [`Corner::coat`], the same for the same coat.
     pub fn coat(&mut self, c: &Coat) -> u8 {
@@ -1112,21 +1142,19 @@ impl Crowd {
         known.unwrap_or_else(|| {
             assert!(self.coats.len() < 256, "a crowd has at most 256 coats");
             self.coats.push(coat);
-            self.group = None;
-            self.far.invalidate_draw_group();
+            self.regroup();
             self.coats.len() - 1
         }) as u8
     }
     /// The pictures that its coats show. Without any they are white.
     pub fn wear(&mut self, pictures: Pictures) {
         self.pictures = Some(pictures);
-        self.group = None;
-        self.far.invalidate_draw_group();
+        self.regroup();
         self.reset();
     }
     /// Set width of a distant wood tile in metres.
     pub fn set_far_tile_side(&mut self, side: f32) {
-        self.far.set_tile_side(side);
+        self.far.tile_side = side;
     }
     /// Upload or replace the compact distant trees of one tile on the GPU.
     pub fn set_far_tile(
@@ -1148,11 +1176,12 @@ impl Crowd {
     }
     /// Update collective wind bend, breeze, and snow load for distant trees.
     pub fn set_far_wind(&mut self, bend: [f32; 2], breeze: [f32; 2], laden: f32) {
-        self.far.set_wind(bend, breeze, laden);
+        self.far.wind = [bend[0], bend[1], breeze[0], breeze[1]];
+        self.far.laden = laden;
     }
     /// Whether any distant tiles are currently resident.
     pub fn has_far(&self) -> bool {
-        !self.far.is_empty()
+        !self.far.tiles.is_empty()
     }
     /// Keeps the triangles on the graphics card, finest level first. Both sides
     /// of them show.
@@ -1172,20 +1201,9 @@ impl Crowd {
         for layer in old.levels.iter().skip(model.levels.len()) {
             self.pages[layer.page].give(layer);
         }
-        let levels = model
-            .levels
-            .into_iter()
-            .enumerate()
-            .map(|(i, l)| write_layer(gpu, &mut self.pages, l, old.levels.get(i)))
-            .collect();
-        *old = Shape {
-            shoots: Vec::new(),
-            levels,
-            middle: model.middle,
-            radius: model.radius,
-            high: model.high,
-            motion: model.motion,
-        };
+        *old = Shape::of(model, |(i, l)| {
+            write_layer(gpu, &mut self.pages, l, old.levels.get(i))
+        });
         // The ray tracer caches both the bent vertices and the topology.
         self.bent.retain(|b| b.of[0] != shape);
     }
@@ -1228,7 +1246,9 @@ impl Crowd {
             "a shape has at most {LEVELS} levels of detail"
         );
         let finer = model.levels.into_iter();
-        let finer: Vec<_> = finer.map(|l| layer(gpu, &mut self.pages, l)).collect();
+        let finer: Vec<_> = finer
+            .map(|l| write_layer(gpu, &mut self.pages, l, None))
+            .collect();
         own.levels.splice(..0, finer);
         own.radius = own
             .radius
@@ -1246,25 +1266,8 @@ impl Crowd {
         }
     }
     fn keep(&mut self, gpu: &Gpu, model: Model) -> usize {
-        let Model {
-            levels,
-            middle,
-            radius,
-            high,
-            motion,
-        } = model;
-        let levels = levels
-            .into_iter()
-            .map(|l| layer(gpu, &mut self.pages, l))
-            .collect();
-        self.shapes.push(Shape {
-            shoots: Vec::new(),
-            levels,
-            middle,
-            radius,
-            high,
-            motion,
-        });
+        let shape = Shape::of(model, |(_, l)| write_layer(gpu, &mut self.pages, l, None));
+        self.shapes.push(shape);
         self.shapes.len() - 1
     }
     /// Space taken up by shapes on the card, and total buffer capacity, in bytes.
@@ -1279,24 +1282,25 @@ impl Crowd {
     }
     /// Triangles of the last frame in the picture and in the shadow maps.
     pub fn triangles(&self) -> [usize; 2] {
-        let count = |d: &Draw| {
-            let (level, shape, cut) = unkey(d.0);
-            let parts = self.shapes[shape].levels[level].cuts;
-            parts.iter().map(|p| p[cut] as usize / 3).sum::<usize>() * d.1.len()
-        };
         let [view, light @ ..] = &self.draws;
-        [
-            view.iter().map(count).sum(),
-            light.iter().flatten().map(count).sum(),
-        ]
+        [self.tally(view)[1], self.tally(light.iter().flatten())[1]]
+    }
+    /// Pieces and triangles that these draws show.
+    fn tally<'a>(&self, draws: impl IntoIterator<Item = &'a Draw>) -> [usize; 2] {
+        let mut sum = [0; 2];
+        for (key, range) in draws {
+            let (level, shape, cut) = unkey(*key);
+            for part in &self.shapes[shape].levels[level].cuts {
+                sum[0] += range.len() * usize::from(part[cut] != 0);
+                sum[1] += range.len() * part[cut] as usize / 3;
+            }
+        }
+        sum
     }
     pub(crate) fn filter_edges(&mut self, eye: Vec3) {
         self.filter = true;
-        // Gathering groups copies by model. With alpha blending the back
-        // of the wood must not paint over the pine in front just because
-        // its model has a higher number. Split out near crowns, where the
-        // shader distinguishes the sides of individual leaves. Farther
-        // away keep batches together, ordered by the nearest trunk.
+        // Blending needs far before near. Near crowns are drawn one by one, farther ones in
+        // batches ordered by their nearest trunk.
         let layers = &mut self.layers;
         layers.clear();
         for (key, range) in &self.draws[0] {
@@ -1306,47 +1310,37 @@ impl Crowd {
                 layers.push((f32::INFINITY, (*key, range.clone())));
                 continue;
             }
-            let mut start = range.start;
-            let mut nearest = f32::INFINITY;
-            let mut i = range.start;
+            let (mut start, mut nearest, mut i) = (range.start, f32::INFINITY, range.start);
             while i < range.end {
                 let instance = &self.ready[i as usize];
-                if instance.shoot.foot[3] > 0. {
-                    // Keep shoots of one parent tree batched together so alpha
-                    // sorting does not split a crown into one draw per twig.
-                    let mut end = i + 1;
-                    while end < range.end
-                        && self.ready[end as usize].offset == instance.offset
-                        && self.ready[end as usize].shoot.foot[3] > 0.
-                    {
-                        end += 1;
-                    }
-                    let high = 1. / instance.sway[2].max(1e-4);
-                    let centre = Vec3::from_slice(&instance.offset) + Vec3::Y * (0.5 * high);
-                    let distance = centre.distance_squared(eye);
+                let shoot = instance.shoot.foot[3] > 0.;
+                let up = if shoot {
+                    0.5 * (1. / instance.sway[2].max(1e-4))
+                } else {
+                    shape.middle * instance.offset[3]
+                };
+                let mut end = i + 1;
+                // Keep shoots of one parent tree batched together so alpha
+                // sorting does not split a crown into one draw per twig.
+                while shoot
+                    && end < range.end
+                    && self.ready[end as usize].offset == instance.offset
+                    && self.ready[end as usize].shoot.foot[3] > 0.
+                {
+                    end += 1;
+                }
+                let distance =
+                    (Vec3::from_slice(&instance.offset) + Vec3::Y * up).distance_squared(eye);
+                if shoot || distance < 40. * 40. {
                     if start < i {
                         layers.push((nearest, (*key, start..i)));
                     }
                     layers.push((distance, (*key, i..end)));
-                    start = end;
-                    nearest = f32::INFINITY;
-                    i = end;
-                    continue;
-                }
-                let centre = Vec3::from_slice(&instance.offset)
-                    + Vec3::Y * (shape.middle * instance.offset[3]);
-                let distance = centre.distance_squared(eye);
-                if distance < 40. * 40. {
-                    if start < i {
-                        layers.push((nearest, (*key, start..i)));
-                    }
-                    layers.push((distance, (*key, i..i + 1)));
-                    start = i + 1;
-                    nearest = f32::INFINITY;
+                    (start, nearest) = (end, f32::INFINITY);
                 } else {
                     nearest = nearest.min(distance);
                 }
-                i += 1;
+                i = end;
             }
             if start < range.end {
                 layers.push((nearest, (*key, start..range.end)));
@@ -1361,7 +1355,7 @@ impl Crowd {
     pub(crate) fn has_edges(&self) -> bool {
         self.filter
             && self.group.is_some()
-            && (self.far.drawn()
+            && (self.far.ready
                 || self.draws[0].iter().any(|(key, _)| {
                     let (level, shape, cut) = unkey(*key);
                     self.shapes[shape].levels[level].cuts[1][cut] != 0
@@ -1371,7 +1365,7 @@ impl Crowd {
         if self
             .cover
             .as_ref()
-            .is_none_or(|c| c.size != size || (c.far_motion.is_none() && self.far.drawn()))
+            .is_none_or(|c| c.size != size || (c.far_motion.is_none() && self.far.ready))
         {
             let texture = crate::gpu::texture(
                 device,
@@ -1383,26 +1377,21 @@ impl Crowd {
             let view = texture.create_view(&TextureViewDescriptor::default());
             // The leaf-only motion pass never reads bark. Use its colour slot
             // for the mask to keep the device limit of 26 sampled textures.
-            let mask = texture.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            });
+            let mask = make::array_view(&texture);
             let look = self.look.as_ref().expect("a prepared crowd");
-            let pages = self.pictures.as_ref().expect("a prepared crowd");
-            let mut entries: Vec<_> = self
+            let [_, colours, page, relief] =
+                &self.pictures.as_ref().expect("a prepared crowd").views;
+            let pages = [&mask, colours, page, relief];
+            let mut tables = self
                 .tables
                 .as_ref()
                 .expect("tables for the prepared crowd")
-                .iter()
-                .map(|t| t.buffer.as_entire_binding())
-                .chain(std::iter::once(BindingResource::TextureView(&mask)))
-                .chain(pages.views[1..].iter().map(BindingResource::TextureView))
-                .chain([BindingResource::Sampler(&look.sampler)])
-                .collect();
-            let motion = crate::gpu::group(device, &look.layout, &entries);
-            let far_motion = self.far.previous().map(|prev| {
-                entries[2] = prev.as_entire_binding();
-                crate::gpu::group(device, &look.layout, &entries)
+                .each_ref()
+                .map(|t| t.buffer.as_entire_binding());
+            let motion = look.coats(device, tables.clone(), pages);
+            let far_motion = self.far.gpu.as_ref().map(|gpu| {
+                tables[2] = gpu.prev_instances.as_entire_binding();
+                look.coats(device, tables, pages)
             });
             self.cover = Some(Cover {
                 size,
@@ -1552,9 +1541,7 @@ impl Crowd {
                 if count == 0 {
                     continue;
                 }
-                // Each cut-out in the confirmed list belongs to just one
-                // of the two passes. Keep the indirect cursor over all
-                // candidates even when this group goes in the other pass.
+                // The other pass draws it. The indirect cursor still moves past it.
                 if self.distant_light
                     && which == 0
                     && *cut_out
@@ -1637,12 +1624,8 @@ impl Crowd {
             // The record of a shape for rays knows how tall it is.
             let alike = |b: &Bent| b.of == of && b.copy.offset[3] == copy.offset[3];
             let mut bent = still.or_else(|| same(&alike)).unwrap_or_else(|| {
-                let places = gpu.device.create_buffer(&BufferDescriptor {
-                    label: Some("Bent copy"),
-                    size: 16 * u64::from(layer.corners),
-                    usage: gpu.traced(),
-                    mapped_at_creation: false,
-                });
+                let size = 16 * u64::from(layer.corners);
+                let places = make::buffer(&gpu.device, "Bent copy", size, gpu.traced());
                 let corners = Corners {
                     buffer: &places,
                     stride: 16,
@@ -1668,11 +1651,12 @@ impl Crowd {
                 bent.copy = copy;
                 bent.joints.clear();
                 bent.joints.extend_from_slice(held);
-                let table = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                    label: Some("Bent copy"),
-                    contents: bytemuck::bytes_of(&copy),
-                    usage: BufferUsages::UNIFORM,
-                });
+                let table = make::filled(
+                    &gpu.device,
+                    "Bent copy",
+                    bytemuck::bytes_of(&copy),
+                    BufferUsages::UNIFORM,
+                );
                 let own = crate::gpu::group(
                     &gpu.device,
                     layout,
@@ -1682,10 +1666,7 @@ impl Crowd {
                         table.as_entire_binding(),
                     ],
                 );
-                let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-                    label: Some("Bent copies for rays"),
-                    timestamp_writes: None,
-                });
+                let mut pass = make::compute_pass(cmd, "Bent copies for rays", None);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, casters.scene(), &[]);
                 pass.set_bind_group(1, group, &[]);
@@ -1732,23 +1713,16 @@ impl Crowd {
         let mut used = vec![];
         let mut first = 0;
         let jointed_only = which == CASCADES + 1;
-        // No copy of any shape goes farther from its foot, not even a fallen one.
-        let reach = self
-            .shapes
-            .iter()
-            .map(|s| s.radius + s.middle + s.high)
-            .fold(0., f32::max);
+        let reach = self.farthest();
         for plot in &self.plots {
             let joints = first;
             first += plot.joints.len() as u32;
             if jointed_only && plot.joints.is_empty() {
                 continue;
             }
-            let from = plot.at.relative_to(anchor);
-            if !from.iter().all(|v| v.abs() < FAR) {
+            let Some(from) = near(plot.at, anchor) else {
                 continue;
-            }
-            let from = Vec3::from(from.map(|v| v as f32));
+            };
             let (middle, around) = plot.feet;
             if sees(from + middle, around + reach * plot.size, &|_| {
                 from + middle
@@ -1813,10 +1787,8 @@ impl Crowd {
                         cut.next_multiple_of(CUTS / 2)
                     };
                     let high = shape.high * up;
-                    // A ridge can still be in the regular forest. Once
-                    // a pixel spans a whole spray, use the same coverage
-                    // as the far band. Cuts are even, so the preceding
-                    // slot is free for those copies of the same shape.
+                    // Once a pixel spans a whole spray, cover as the far band does. Cuts are
+                    // even, so the slot before is free for these.
                     let distant = which == 0
                         && ridge
                         && cut > 0
@@ -1824,13 +1796,10 @@ impl Crowd {
                         && shape.levels[level].crowned;
                     let place =
                         (LEVELS * copy.shape + level) * (CUTS + 1) + cut - usize::from(distant);
-                    if bins.len() <= place {
-                        bins.resize_with(place + 1, Vec::new);
+                    if emit_prev {
+                        bin(&mut prev_bins, place);
                     }
-                    if emit_prev && prev_bins.len() <= place {
-                        prev_bins.resize_with(place + 1, Vec::new);
-                    }
-                    if bins[place].is_empty() {
+                    if bin(&mut bins, place).is_empty() {
                         used.push((key(level, copy.shape, cut), place));
                     }
                     let blades = if which == 0
@@ -1941,12 +1910,9 @@ impl Crowd {
                             if shoot.rank >= blades {
                                 continue;
                             }
-                            let bin = LEVELS * shoot.shape * (CUTS + 1) + CUTS;
-                            if bins.len() <= bin {
-                                bins.resize_with(bin + 1, Vec::new);
-                            }
-                            if bins[bin].is_empty() {
-                                used.push((key(0, shoot.shape, CUTS), bin));
+                            let at = LEVELS * shoot.shape * (CUTS + 1) + CUTS;
+                            if bin(&mut bins, at).is_empty() {
+                                used.push((key(0, shoot.shape, CUTS), at));
                             }
                             let mut child = inst;
                             child.shoot = ShootPose {
@@ -1954,16 +1920,13 @@ impl Crowd {
                                 turn: shoot.turn,
                                 limb: [shoot.hangs, shoot.limb, shoot.open, shoot.rank],
                             };
-                            bins[bin].push(child);
+                            bins[at].push(child);
                             if let Some(prev) = previous {
-                                if prev_bins.len() <= bin {
-                                    prev_bins.resize_with(bin + 1, Vec::new);
-                                }
-                                let sidx = prev_bins[bin].len();
-                                prev_bins[bin].push(prev);
+                                let behind = bin(&mut prev_bins, at);
                                 if copy_key_for_shoots.is_some() {
-                                    self.prev_shoot_slots.push((bin, sidx));
+                                    self.prev_shoot_slots.push((at, behind.len()));
                                 }
+                                behind.push(prev);
                             }
                         }
                         if let Some(k) = copy_key_for_shoots
@@ -1989,6 +1952,13 @@ impl Crowd {
         self.bins = bins;
         self.prev_bins = prev_bins;
     }
+}
+/// The list of one draw, made when it is first asked for.
+fn bin<T>(bins: &mut Vec<Vec<T>>, place: usize) -> &mut Vec<T> {
+    if bins.len() <= place {
+        bins.resize_with(place + 1, Vec::new);
+    }
+    &mut bins[place]
 }
 /// Level, shape and cut.
 fn key(level: usize, shape: usize, cut: usize) -> u32 {
@@ -2081,29 +2051,28 @@ fn ready(level: &Level, plant: bool, rays: bool) -> Ready {
         }
     }
     Ready {
-        cuts: [below(solids), below(cuts)],
-        until: level.until,
-        whole: level.whole,
-        least: level.least,
-        faces: counts,
-        crowned: level.corners.iter().any(|c| !solid(c)),
+        layer: Layer {
+            page: 0,
+            first: [0; 2],
+            room: [0; 2],
+            cuts: [below(solids), below(cuts)],
+            until: level.until,
+            whole: level.whole,
+            least: level.least,
+            corners: corners.len() as u32,
+            faces: counts,
+            crowned: level.corners.iter().any(|c| !solid(c)),
+            casters: None,
+        },
         corners,
         triangles: faces,
     }
-}
-fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready) -> Layer {
-    write_layer(gpu, pages, level, None)
 }
 fn write_layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready, old: Option<&Layer>) -> Layer {
     let Ready {
         corners,
         triangles,
-        cuts,
-        until,
-        whole,
-        least,
-        faces,
-        crowned,
+        mut layer,
     } = level;
     let more = [corners.len() as u64, 3 * triangles.len() as u64];
     let fits = |l: &&Layer| more[0] <= l.room[0] && more[1] <= l.room[1];
@@ -2141,19 +2110,9 @@ fn write_layer(gpu: &Gpu, pages: &mut Vec<Page>, level: Ready, old: Option<&Laye
     );
     gpu.queue
         .write_buffer(&place.indices, index * 4, bytemuck::cast_slice(&triangles));
-    Layer {
-        page,
-        room,
-        first: [corner as u32, index as u32],
-        cuts,
-        until,
-        whole,
-        least,
-        corners: corners.len() as u32,
-        faces,
-        crowned,
-        casters: None,
-    }
+    (layer.page, layer.room) = (page, room);
+    layer.first = [corner as u32, index as u32];
+    layer
 }
 
 impl Actors for Crowd {
@@ -2162,20 +2121,15 @@ impl Actors for Crowd {
         let numbers = constants();
         let code = [kit.prelude, &numbers, include_str!("../shaders/crowd.wgsl")].join("\n");
         let module = checked(kit.gpu, "Crowd", || Gpu::shader(device, "Crowd", &[&code]))?;
-        let table = |binding| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
+        let table = |binding| {
+            let seen = ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE;
+            buffer_entry(binding, seen, READ)
         };
         let picture = |binding| texture_entry(binding, FLOAT, TextureViewDimension::D2Array);
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Coats and joints"),
-            entries: &[
+        let layout = make::layout(
+            device,
+            "Coats and joints",
+            &[
                 table(0),
                 table(1),
                 table(2),
@@ -2186,72 +2140,35 @@ impl Actors for Crowd {
                 picture(7),
                 sampler_entry(8, SamplerBindingType::Filtering),
             ],
-        });
-        let make = |label,
-                    group,
-                    vertex,
+        );
+        let corners = vertex_attr_array![0=>Float32x3,1=>Float16x4,2=>Snorm8x4,3=>Float32x2,4=>Float32,5=>Unorm8x4,6=>Uint32];
+        let places = vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4,12=>Float32x2,13=>Float32x4,14=>Float32x4,15=>Float32x4];
+        let buffers = [
+            make::vertices(size_of::<Packed>(), VertexStepMode::Vertex, &corners),
+            make::vertices(size_of::<Instance>(), VertexStepMode::Instance, &places),
+        ];
+        let make = |label: &str,
+                    group: &BindGroupLayout,
+                    vertex: &str,
                     fragment: Option<&str>,
                     targets: &[Option<ColorTargetState>],
                     samples,
-                    compare: CompareFunction,
-                    bias| {
-            Gpu::render_pipeline(
-                device,
-                &RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(group), Some(&layout)],
-                        immediate_size: 0,
-                    })),
-                    vertex: VertexState {
-                        module: &module,
-                        entry_point: Some(vertex),
-                        buffers: &[
-                            Some(VertexBufferLayout {
-                                array_stride: size_of::<Packed>() as u64,
-                                step_mode: VertexStepMode::Vertex,
-                                attributes: &vertex_attr_array![0=>Float32x3,1=>Float16x4,2=>Snorm8x4,3=>Float32x2,4=>Float32,5=>Unorm8x4,6=>Uint32],
-                            }),
-                            Some(VertexBufferLayout {
-                                array_stride: size_of::<Instance>() as u64,
-                                step_mode: VertexStepMode::Instance,
-                                attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4,12=>Float32x2,13=>Float32x4,14=>Float32x4,15=>Float32x4],
-                            }),
-                        ],
-                        compilation_options: Default::default(),
-                    },
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(DepthStencilState {
-                        format: DEPTH,
-                        // What is there already keeps its place.
-                        depth_write_enabled: Some(!matches!(
-                            compare,
-                            CompareFunction::Equal | CompareFunction::Greater
-                        )),
-                        depth_compare: Some(compare),
-                        stencil: Default::default(),
-                        bias,
-                    }),
-                    multisample: MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: fragment.map(|entry| FragmentState {
-                        module: &module,
-                        entry_point: Some(entry),
-                        targets,
-                        compilation_options: Default::default(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                },
-            )
-        };
-        let raised = DepthBiasState {
-            constant: 2,
-            slope_scale: 1.6,
-            clamp: 0.,
+                    compare| {
+            Raster {
+                module: &module,
+                label,
+                layouts: &[Some(group), Some(&layout)],
+                vertex,
+                buffers: &buffers,
+                fragment,
+                targets,
+                samples,
+                compare,
+                // What is there already keeps its place.
+                writes: !matches!(compare, CompareFunction::Equal | CompareFunction::Greater),
+                cull: None,
+            }
+            .create(device)
         };
         use CompareFunction::{Equal, GreaterEqual, LessEqual};
         let shades = |whole, cut| {
@@ -2260,16 +2177,11 @@ impl Actors for Crowd {
                 (true, "Shade of leaves", cut, Some("crowd_shade_fs")),
             ]
             .map(|(cut_out, label, vertex, fragment)| {
-                let of = kit.cascade;
-                let made = make(label, of, vertex, fragment, &[], 1, LessEqual, raised);
+                let made = make(label, kit.cascade, vertex, fragment, &[], 1, LessEqual);
                 (cut_out, made)
             })
         };
-        let light = [Some(ColorTargetState {
-            format: HDR,
-            blend: None,
-            write_mask: ColorWrites::ALL,
-        })];
+        let light = [make::target(HDR, None, ColorWrites::ALL)];
         let shown =
             |vertex, fragments: [&str; 3], targets: &[Option<ColorTargetState>], samples| {
                 let dark: Vec<_> = targets
@@ -2288,9 +2200,10 @@ impl Actors for Crowd {
                     (true, "Leaves of a crowd", leaves, targets, Equal),
                 ]
                 .map(|(cut_out, label, fragment, targets, compare)| {
-                    let (of, flat) = (kit.scene, DepthBiasState::default());
                     let fragment = Some(fragment);
-                    let made = make(label, of, vertex, fragment, targets, samples, compare, flat);
+                    let made = make(
+                        label, kit.scene, vertex, fragment, targets, samples, compare,
+                    );
                     (cut_out, made)
                 })
             };
@@ -2308,14 +2221,13 @@ impl Actors for Crowd {
                     kit.scene,
                     "crowd_vs",
                     Some("crowd_distant_fs"),
-                    &[Some(ColorTargetState {
-                        format: HDR,
-                        blend: Some(BlendState::ALPHA_BLENDING),
-                        write_mask: ColorWrites::COLOR,
-                    })],
+                    &[make::target(
+                        HDR,
+                        Some(BlendState::ALPHA_BLENDING),
+                        ColorWrites::COLOR,
+                    )],
                     SAMPLES,
                     CompareFunction::Greater,
-                    DepthBiasState::default(),
                 ),
             )],
             gbuffer: shown(
@@ -2330,45 +2242,33 @@ impl Actors for Crowd {
                 &GBUFFER_TARGETS,
                 1,
             ),
-            edges: [
-                ("Leaf light", "crowd_edge_fs", CompareFunction::Greater),
-                ("Leaf motion", "crowd_edge_gbuf_fs", GreaterEqual),
-            ]
-            .map(|(label, entry, compare)| {
+            edges: {
                 let mut motion = GBUFFER_TARGETS;
                 motion[0].as_mut().expect("the lit target").write_mask = ColorWrites::empty();
+                // Alpha also carries the brush and light reserved for rays.
                 let light = [
-                    Some(ColorTargetState {
-                        format: HDR,
-                        // Alpha also carries the brush and light reserved for rays.
-                        write_mask: ColorWrites::COLOR,
-                        blend: Some(BlendState::ALPHA_BLENDING),
-                    }),
-                    Some(ColorTargetState {
-                        format: TextureFormat::R8Unorm,
-                        write_mask: ColorWrites::RED,
-                        blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    }),
-                ];
-                let targets = if compare == CompareFunction::Greater {
-                    &light[..]
-                } else {
-                    &motion[..]
-                };
-                (
-                    true,
-                    make(
-                        label,
-                        kit.scene,
-                        "crowd_gbuf_vs",
-                        Some(entry),
-                        targets,
-                        1,
-                        compare,
-                        DepthBiasState::default(),
+                    make::target(HDR, Some(BlendState::ALPHA_BLENDING), ColorWrites::COLOR),
+                    make::target(
+                        TextureFormat::R8Unorm,
+                        Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        ColorWrites::RED,
                     ),
-                )
-            }),
+                ];
+                let edge = |label, entry, targets: &[_], compare| {
+                    let vertex = "crowd_gbuf_vs";
+                    let made = make(label, kit.scene, vertex, Some(entry), targets, 1, compare);
+                    (true, made)
+                };
+                [
+                    edge(
+                        "Leaf light",
+                        "crowd_edge_fs",
+                        &light,
+                        CompareFunction::Greater,
+                    ),
+                    edge("Leaf motion", "crowd_edge_gbuf_fs", &motion, GreaterEqual),
+                ]
+            },
             shadow: shades("crowd_shadow", "crowd_shadow_cut"),
             crowns: kit
                 .rays
@@ -2376,52 +2276,33 @@ impl Actors for Crowd {
             layout: layout.clone(),
             sampler: crate::pack::sampler(device),
             bent: kit.rays.then(|| {
-                let entry = |binding, ty| BindGroupLayoutEntry {
-                    binding,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Buffer {
-                        ty,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                };
-                let own = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                    label: Some("Bent copy"),
-                    entries: &[
-                        entry(0, BufferBindingType::Storage { read_only: true }),
-                        entry(1, BufferBindingType::Storage { read_only: false }),
-                        entry(2, BufferBindingType::Uniform),
-                    ],
-                });
-                (
-                    crate::gpu::compute(
-                        device,
-                        &module,
-                        "Bent copies for rays",
-                        "crowd_bent_cs",
-                        &[Some(kit.scene), Some(&layout), Some(&own)],
-                    ),
-                    own,
-                )
+                let own = make::buffers(
+                    device,
+                    "Bent copy",
+                    ShaderStages::COMPUTE,
+                    &[READ, WRITE, UNIFORM],
+                );
+                let pipeline = crate::gpu::compute(
+                    device,
+                    &module,
+                    "Bent copies for rays",
+                    "crowd_bent_cs",
+                    &[Some(kit.scene), Some(&layout), Some(&own)],
+                );
+                (pipeline, own)
             }),
         })?);
         if !kit.rays {
-            self.path = false;
-            self.bent = Vec::new();
-            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
-                layer.casters = None;
-            }
+            self.forget_rays(false);
         }
-        if !self.far.has_pipelines()
+        if self.far.pipelines.is_none()
             && device
                 .features()
                 .contains(Features::INDIRECT_FIRST_INSTANCE)
         {
-            self.far.set_pipelines(Some(far::FarPipelines::new(device)));
+            self.far.pipelines = Some(far::FarPipelines::new(device));
         }
-        self.group = None;
-        self.far.invalidate_draw_group();
+        self.regroup();
         Ok(())
     }
 
@@ -2497,13 +2378,8 @@ impl Actors for Crowd {
             && let Some(look) = &self.look
         {
             let pictures = self.pictures.get_or_insert_with(|| Pictures::blank(gpu));
-            let entries: Vec<_> = tables
-                .iter()
-                .map(|t| t.buffer.as_entire_binding())
-                .chain(pictures.views.iter().map(BindingResource::TextureView))
-                .chain([BindingResource::Sampler(&look.sampler)])
-                .collect();
-            self.group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
+            let bound = tables.each_ref().map(|t| t.buffer.as_entire_binding());
+            self.group = Some(look.coats(&gpu.device, bound, pictures.views.each_ref()));
             self.cover = None;
             self.far.invalidate_draw_group();
         }
@@ -2570,11 +2446,7 @@ impl Actors for Crowd {
         casters: &mut Casters,
     ) {
         if self.path != casters.path {
-            self.path = casters.path;
-            self.bent.clear();
-            for layer in self.shapes.iter_mut().flat_map(|s| &mut s.levels) {
-                layer.casters = None;
-            }
+            self.forget_rays(casters.path);
         }
         if casters.path
             && let (Some(tables), Some(pictures)) = (&self.tables, &self.pictures)
@@ -2597,19 +2469,13 @@ impl Actors for Crowd {
         let mut hanging = Vec::new();
         let mut first_joint = 0;
         let sides = sides(lens);
-        let reach = self
-            .shapes
-            .iter()
-            .map(|s| s.radius + s.middle + s.high)
-            .fold(0., f32::max);
+        let reach = self.farthest();
         for plot in &self.plots {
             let joints = first_joint;
             first_joint += plot.joints.len();
-            let from = plot.at.relative_to(lens.anchor);
-            if !from.iter().all(|v| v.abs() < FAR) {
+            let Some(from) = near(plot.at, lens.anchor) else {
                 continue;
-            }
-            let from = Vec3::from(from.map(|v| v as f32));
+            };
             let (middle, around) = (from + plot.feet.0, plot.feet.1 + reach * plot.size);
             let ends = middle + falls(down, around);
             let distance = nearest(lens.eye, [middle, ends]).distance(lens.eye);
@@ -2781,19 +2647,11 @@ impl Actors for Crowd {
     }
     fn counts(&self) -> crate::Visibility {
         let mut count = crate::Visibility::default();
-        let [eye, shadow] = self.triangles();
         let [main, maps @ ..] = &self.draws;
-        let pieces = |d: &Draw| {
-            let (level, k, cut) = unkey(d.0);
-            let parts = &self.shapes[k].levels[level].cuts;
-            d.1.len() as u64 * parts.iter().filter(|p| p[cut] != 0).count() as u64
-        };
-        count
-            .eye
-            .record(true, main.iter().map(pieces).sum(), eye as u64);
-        count
-            .shadow
-            .record(true, maps.iter().flatten().map(pieces).sum(), shadow as u64);
+        let [pieces, triangles] = self.tally(main);
+        count.eye.record(true, pieces as u64, triangles as u64);
+        let [pieces, triangles] = self.tally(maps.iter().flatten());
+        count.shadow.record(true, pieces as u64, triangles as u64);
         count
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {

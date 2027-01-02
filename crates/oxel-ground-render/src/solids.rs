@@ -1,15 +1,18 @@
 //! Coloured rigid shapes: hulls, crates, props, and whatever else needs no
 //! texture. They stand in the light and the shadows of the active style.
 use crate::{
-    Actors, Caster, Casters, Corners, DEPTH, GBUFFER, Gpu, HDR, Kit, MIRROR, MOTION, SAMPLES,
-    Scene, camera::FAR, checked,
+    Actors, Caster, Casters, Corners, GBUFFER_TARGETS, Gpu, HDR, Kit, MOTION, SAMPLES, Scene,
+    checked,
+    crowd::near,
+    gpu::Stream,
+    make::{self, Raster},
 };
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3};
 use oxel_ground::Location;
 use std::{collections::HashMap, ops::Range};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 /// A corner of a shape, in metres in the shape's own axes.
 #[repr(C)]
@@ -74,8 +77,6 @@ impl WheelPress {
     }
 }
 
-type Previous = (usize, Location, [f64; 4], WheelPress);
-
 /// What of a shape one sees.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort {
@@ -120,15 +121,11 @@ struct PrevInstance {
 
 #[derive(Clone)]
 struct Pipelines {
-    opaque: RenderPipeline,
-    opaque_gbuf: RenderPipeline,
-    shell: RenderPipeline,
-    shell_gbuf: RenderPipeline,
-    lid: RenderPipeline,
-    lid_gbuf: RenderPipeline,
+    /// For each [`Sort`], without the G-buffer and with it, where glass only says how it moves.
+    sorts: [[RenderPipeline; 2]; 3],
+    /// For solids that have no inside to show.
+    shell: [RenderPipeline; 2],
     shadow: RenderPipeline,
-    glass: RenderPipeline,
-    glass_motion: RenderPipeline,
 }
 
 /// Upload shapes once, then say before each frame where they are. As
@@ -140,13 +137,13 @@ pub struct Solids {
     path: bool,
     shapes: Vec<Shape>,
     parts: Vec<Part>,
-    next_parts: HashMap<u64, Previous>,
-    prev_parts: HashMap<u64, Previous>,
+    next_parts: HashMap<u64, (Part, WheelPress)>,
+    prev_parts: HashMap<u64, (Part, WheelPress)>,
     loads: HashMap<u64, WheelPress>,
     /// What of them is near enough, in the order of `draws`.
     placed: Vec<Instance>,
-    instances: Option<Buffer>,
-    prev_instances: Option<Buffer>,
+    instances: Option<Stream>,
+    prev_instances: Option<Stream>,
     /// Shapes in view and their instances.
     draws: Vec<(usize, Range<u32>)>,
     // Slice the instance buffer without renumbering rays or motion history.
@@ -179,43 +176,21 @@ impl Solids {
     pub fn follow_style(&mut self, model: &Self, rays: bool) {
         self.look = model.look.clone();
         if !rays {
-            self.path = false;
-            for shape in &mut self.shapes {
-                shape.caster = None;
-            }
+            self.forget_rays(false);
         }
     }
-    /// Upload coloured primitives as one rigid shape. Each mesh has a local
-    /// translation in metres and a colour in linear RGB. For other materials
-    /// or different normals use [Self::shape] directly.
-    pub fn compound(
-        &mut self,
-        gpu: &Gpu,
-        rough: f32,
-        pieces: impl IntoIterator<Item = (crate::Shape, [f32; 3], [f32; 3])>,
-    ) -> usize {
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        for (mesh, offset, colour) in pieces {
-            let first = vertices.len() as u32;
-            indices.extend(mesh.triangles.into_iter().flatten().map(|i| i + first));
-            for (point, normal) in mesh.corners.into_iter().zip(mesh.normals) {
-                let position = (Vec3::from(point) + Vec3::from(offset)).to_array();
-                vertices.push(SolidVertex {
-                    position,
-                    normal,
-                    colour,
-                    rough,
-                    ..SolidVertex::default()
-                });
-            }
+    fn forget_rays(&mut self, path: bool) {
+        self.path = path;
+        for shape in &mut self.shapes {
+            shape.caster = None;
         }
-        self.shape(gpu, &vertices, &indices)
     }
-
     /// Keeps the triangles on the graphics card. Both sides of them show.
     pub fn shape(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
-        self.shapes
-            .push(upload(gpu, vertices, indices, Sort::Solid, None));
+        self.add(gpu, vertices, indices, Sort::Solid)
+    }
+    fn add(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32], sort: Sort) -> usize {
+        self.shapes.push(upload(gpu, vertices, indices, sort, None));
         self.shapes.len() - 1
     }
     /// A shell whose triangles wind outwards. Looking through an opening
@@ -228,16 +203,12 @@ impl Solids {
     /// A shape that is not seen itself but hides the ground and the water behind
     /// it, though no solid. Laid over an open hull, it keeps the lake out.
     pub fn lid(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
-        self.shapes
-            .push(upload(gpu, vertices, indices, Sort::Lid, None));
-        self.shapes.len() - 1
+        self.add(gpu, vertices, indices, Sort::Lid)
     }
     /// Panes that one looks through from both sides, a single sheet each. The mean of their
     /// colour is the share of the light behind them that they let through. They throw no shadow.
     pub fn glass(&mut self, gpu: &Gpu, vertices: &[SolidVertex], indices: &[u32]) -> usize {
-        self.shapes
-            .push(upload(gpu, vertices, indices, Sort::Glass, None));
-        self.shapes.len() - 1
+        self.add(gpu, vertices, indices, Sort::Glass)
     }
     /// Gives a shape other triangles, for one that changes now and then.
     pub fn reshape(&mut self, gpu: &Gpu, shape: usize, vertices: &[SolidVertex], indices: &[u32]) {
@@ -281,7 +252,6 @@ impl Solids {
         list: &[Draw],
         camera: Option<Sort>,
         gbuf: bool,
-        pipeline: impl Fn(&Pipelines) -> &RenderPipeline,
     ) {
         let (Some(look), Some(instances)) = (&self.look, &self.instances) else {
             return;
@@ -300,20 +270,19 @@ impl Solids {
         // Keep the order of the indirect commands. Only change pipeline
         // between batches with different winding requirements.
         let mut shell = None;
-        pass.set_vertex_buffer(1, instances.slice(..));
+        pass.set_vertex_buffer(1, instances.buffer.slice(..));
         if gbuf && let Some(prev) = &self.prev_instances {
-            pass.set_vertex_buffer(3, prev.slice(..));
+            pass.set_vertex_buffer(3, prev.buffer.slice(..));
         }
         for (shape, range) in wanted {
             let shape = &self.shapes[*shape];
             let outside = camera.is_some() && shape.single_sided;
             if shell != Some(outside) {
-                pass.set_pipeline(if !outside {
-                    pipeline(look)
-                } else if gbuf {
-                    &look.shell_gbuf
-                } else {
-                    &look.shell
+                let on = usize::from(gbuf);
+                pass.set_pipeline(match camera {
+                    None => &look.shadow,
+                    Some(_) if outside => &look.shell[on],
+                    Some(sort) => &look.sorts[sort as usize][on],
                 });
                 shell = Some(outside);
             }
@@ -334,6 +303,12 @@ impl Solids {
             }
         }
     }
+    /// What hides what lies behind it.
+    fn hulls(&self, pass: &mut RenderPass<'_>, gbuf: bool) {
+        for sort in [Sort::Solid, Sort::Lid] {
+            self.draw(pass, None, self.eye(), Some(sort), gbuf);
+        }
+    }
 }
 
 fn upload(
@@ -343,13 +318,7 @@ fn upload(
     sort: Sort,
     prev: Option<&[[f32; 3]]>,
 ) -> Shape {
-    let make = |label, usage, contents: &[u8]| {
-        gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some(label),
-            usage,
-            contents,
-        })
-    };
+    let make = |label, usage, contents: &[u8]| make::filled(&gpu.device, label, contents, usage);
     let curr_positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
     let prev_positions = make(
         "Previous solid corners",
@@ -402,6 +371,11 @@ fn upload(
     }
 }
 
+fn turned(turn: [f64; 4]) -> [f32; 4] {
+    let turn = Quat::from_array(turn.map(|v| v as f32));
+    turn.normalize().to_array()
+}
+
 impl Instance {
     fn ball(&self, mesh: &Shape) -> crate::Ball {
         mesh.bounds
@@ -428,7 +402,7 @@ impl Actors for Solids {
     }
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
-        let occluders = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let occluders = crate::crowd::constants();
         let code = [
             kit.prelude,
             &occluders,
@@ -439,212 +413,102 @@ impl Actors for Solids {
         let module = checked(kit.gpu, "Solids", || {
             Gpu::shader(device, "Solids", &[&code])
         })?;
-        let make = |label,
-                    group,
-                    vertex,
-                    fragment: Option<&str>,
-                    mask,
-                    samples,
-                    compare,
-                    bias,
-                    gbuf: bool,
-                    cull_mode| {
-            // Glass covers a part of what is behind it and does not hide what comes after it.
-            let glass = fragment == Some("solid_glass_fs");
-            let motion = fragment == Some("solid_motion_fs");
-            let one = [Some(ColorTargetState {
-                format: if motion { MOTION } else { HDR },
-                blend: glass.then_some(crate::TRANSLUCENT),
-                write_mask: mask,
-            })];
-            let five = [
-                Some(ColorTargetState {
-                    format: HDR,
-                    blend: None,
-                    write_mask: mask,
-                }),
-                Some(ColorTargetState {
-                    format: MOTION,
-                    blend: None,
-                    write_mask: mask,
-                }),
-                Some(ColorTargetState {
-                    format: GBUFFER,
-                    blend: None,
-                    write_mask: mask,
-                }),
-                Some(ColorTargetState {
-                    format: GBUFFER,
-                    blend: None,
-                    write_mask: mask,
-                }),
-                Some(ColorTargetState {
-                    format: MIRROR,
-                    blend: None,
-                    write_mask: mask,
-                }),
-            ];
-            let base_buffers = [
-                Some(VertexBufferLayout {
-                    array_stride: size_of::<SolidVertex>() as u64,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x4],
-                }),
-                Some(VertexBufferLayout {
-                    array_stride: size_of::<Instance>() as u64,
-                    step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![4=>Float32x4,5=>Float32x3,9=>Uint32x4],
-                }),
-            ];
-            let gbuf_buffers = [
-                base_buffers[0].clone(),
-                base_buffers[1].clone(),
-                Some(VertexBufferLayout {
-                    array_stride: 12,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![6=>Float32x3],
-                }),
-                Some(VertexBufferLayout {
-                    array_stride: size_of::<PrevInstance>() as u64,
-                    step_mode: VertexStepMode::Instance,
-                    attributes: &vertex_attr_array![7=>Float32x4,8=>Float32x4,10=>Uint32x4],
-                }),
-            ];
-            Gpu::render_pipeline(
-                device,
-                &RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(group)],
-                        immediate_size: 0,
-                    })),
-                    vertex: VertexState {
-                        module: &module,
-                        entry_point: Some(vertex),
-                        buffers: if gbuf { &gbuf_buffers } else { &base_buffers },
-                        compilation_options: Default::default(),
-                    },
-                    primitive: PrimitiveState {
-                        cull_mode,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(!glass),
-                        depth_compare: Some(compare),
-                        stencil: Default::default(),
-                        bias,
-                    }),
-                    multisample: MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: fragment.map(|entry| FragmentState {
-                        module: &module,
-                        entry_point: Some(entry),
-                        targets: if gbuf && !motion { &five } else { &one },
-                        compilation_options: Default::default(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                },
-            )
-        };
-        let raised = DepthBiasState {
-            constant: 2,
-            slope_scale: 1.6,
-            clamp: 0.,
-        };
-        let level = DepthBiasState::default();
-        let shade = Some("solid_fs");
-        let shade_gbuf = Some("solid_gbuf_fs");
-        use CompareFunction::{GreaterEqual, LessEqual};
-        let opaque = |label, gbuf: bool, cull| {
-            make(
+        let one = |format, write_mask, blend| [make::target(format, blend, write_mask)];
+        let five =
+            |write_mask| GBUFFER_TARGETS.map(|t| t.map(|t| ColorTargetState { write_mask, ..t }));
+        let (all, none) = (ColorWrites::ALL, ColorWrites::empty());
+        let (lit, lit_five) = (one(HDR, all, None), five(all));
+        let (unlit, unlit_five) = (one(HDR, none, None), five(none));
+        let pane = one(HDR, all, Some(crate::TRANSLUCENT));
+        let moved = one(MOTION, all, None);
+        let corners = vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3,3=>Float32x4];
+        let places = vertex_attr_array![4=>Float32x4,5=>Float32x3,9=>Uint32x4];
+        let old_corners = vertex_attr_array![6=>Float32x3];
+        let old_places = vertex_attr_array![7=>Float32x4,8=>Float32x4,10=>Uint32x4];
+        let buffers = [
+            make::vertices(size_of::<SolidVertex>(), VertexStepMode::Vertex, &corners),
+            make::vertices(size_of::<Instance>(), VertexStepMode::Instance, &places),
+            make::vertices(12, VertexStepMode::Vertex, &old_corners),
+            make::vertices(
+                size_of::<PrevInstance>(),
+                VertexStepMode::Instance,
+                &old_places,
+            ),
+        ];
+        self.look = Some(checked(kit.gpu, "Solids", || {
+            let (scene, cascade) = ([Some(kit.scene)], [Some(kit.cascade)]);
+            let base = Raster {
+                module: &module,
+                label: "Solids",
+                layouts: &scene,
+                vertex: "solid_vs",
+                buffers: &buffers[..2],
+                fragment: Some("solid_fs"),
+                targets: &lit,
+                samples: SAMPLES,
+                compare: CompareFunction::GreaterEqual,
+                writes: true,
+                cull: None,
+            };
+            let behind = Raster {
+                label: "Solids (G-buffer)",
+                vertex: "solid_gbuf_vs",
+                buffers: &buffers,
+                fragment: Some("solid_gbuf_fs"),
+                targets: &lit_five,
+                samples: 1,
+                ..base
+            };
+            let both = |a: Raster, b: Raster| [a.create(device), b.create(device)];
+            let shell = |label, of| Raster {
                 label,
-                kit.scene,
-                if gbuf { "solid_gbuf_vs" } else { "solid_vs" },
-                if gbuf { shade_gbuf } else { shade },
-                ColorWrites::ALL,
-                if gbuf { 1 } else { SAMPLES },
-                GreaterEqual,
-                level,
-                gbuf,
-                cull,
-            )
-        };
-        self.look = Some(checked(kit.gpu, "Solids", || Pipelines {
-            opaque: opaque("Solids", false, None),
-            opaque_gbuf: opaque("Solids (G-buffer)", true, None),
-            shell: opaque("Shells", false, Some(Face::Back)),
-            shell_gbuf: opaque("Shells (G-buffer)", true, Some(Face::Back)),
-            lid: make(
-                "Lids",
-                kit.scene,
-                "solid_vs",
-                shade,
-                ColorWrites::empty(),
-                SAMPLES,
-                GreaterEqual,
-                level,
-                false,
-                None,
-            ),
-            lid_gbuf: make(
-                "Lids (G-buffer)",
-                kit.scene,
-                "solid_gbuf_vs",
-                shade_gbuf,
-                ColorWrites::empty(),
-                1,
-                GreaterEqual,
-                level,
-                true,
-                None,
-            ),
-            shadow: make(
-                "Shadows of solids",
-                kit.cascade,
-                "solid_shadow",
-                None,
-                ColorWrites::empty(),
-                1,
-                LessEqual,
-                raised,
-                false,
-                None,
-            ),
-            glass_motion: make(
-                "Pane motion",
-                kit.scene,
-                "solid_gbuf_vs",
-                Some("solid_motion_fs"),
-                ColorWrites::ALL,
-                1,
-                GreaterEqual,
-                level,
-                true,
-                None,
-            ),
-            glass: make(
-                "Panes",
-                kit.scene,
-                "solid_vs",
-                Some("solid_glass_fs"),
-                ColorWrites::ALL,
-                1,
-                GreaterEqual,
-                level,
-                false,
-                None,
-            ),
+                cull: Some(Face::Back),
+                ..of
+            };
+            let lid = |label, targets, of| Raster {
+                label,
+                targets,
+                ..of
+            };
+            Pipelines {
+                sorts: [
+                    both(base, behind),
+                    both(
+                        lid("Lids", &unlit, base),
+                        lid("Lids (G-buffer)", &unlit_five, behind),
+                    ),
+                    both(
+                        Raster {
+                            label: "Panes",
+                            fragment: Some("solid_glass_fs"),
+                            targets: &pane,
+                            samples: 1,
+                            writes: false,
+                            ..base
+                        },
+                        Raster {
+                            label: "Pane motion",
+                            fragment: Some("solid_motion_fs"),
+                            targets: &moved,
+                            ..behind
+                        },
+                    ),
+                ],
+                shell: both(shell("Shells", base), shell("Shells (G-buffer)", behind)),
+                shadow: Raster {
+                    label: "Shadows of solids",
+                    layouts: &cascade,
+                    vertex: "solid_shadow",
+                    fragment: None,
+                    samples: 1,
+                    compare: CompareFunction::LessEqual,
+                    ..base
+                }
+                .create(device),
+            }
         })?);
         if !kit.rays {
-            self.path = false;
-            for shape in &mut self.shapes {
-                shape.caster = None;
-            }
+            self.forget_rays(false);
         }
         Ok(())
     }
@@ -678,19 +542,14 @@ impl Actors for Solids {
         let wants_targets = scene.settings.wants_targets();
         let mut instances = std::mem::take(&mut self.placed);
         instances.clear();
-        let mut prev_out = if wants_targets {
-            Vec::with_capacity(self.parts.len())
-        } else {
-            Vec::new()
-        };
+        let mut prev_out = Vec::with_capacity(if wants_targets { self.parts.len() } else { 0 });
         self.next_parts.clear();
         let view = crate::View::new(&scene.lens.view_proj);
         self.draws.clear();
         for part in &self.parts {
-            let at = part.at.relative_to(scene.mesh.anchor);
-            if !at.into_iter().all(|v| v.abs() < FAR) {
+            let Some(at) = near(part.at, scene.mesh.anchor) else {
                 continue;
-            }
+            };
             let i = instances.len() as u32;
             match self.draws.last_mut() {
                 Some((shape, range)) if *shape == part.shape => range.end = i + 1,
@@ -702,60 +561,42 @@ impl Actors for Solids {
                 WheelPress::default()
             };
             instances.push(Instance {
-                turn: Quat::from_array(part.turn.map(|v| v as f32))
-                    .normalize()
-                    .to_array(),
-                offset: at.map(|v| v as f32),
+                turn: turned(part.turn),
+                offset: at.to_array(),
                 load,
             });
             if wants_targets {
-                let prev = if part.key != 0
-                    && self.shapes[part.shape].prev_vert_valid
-                    && let Some(&(prev_shape, prev_at, prev_turn, prev_load)) =
-                        self.prev_parts.get(&part.key)
-                    && prev_shape == part.shape
-                {
-                    let p = prev_at.relative_to(scene.mesh.anchor);
-                    PrevInstance {
-                        turn: Quat::from_array(prev_turn.map(|v| v as f32))
-                            .normalize()
-                            .to_array(),
-                        offset: [p[0] as f32, p[1] as f32, p[2] as f32, 1.],
-                        load: prev_load,
-                    }
-                } else {
-                    PrevInstance {
-                        turn: [0., 0., 0., 1.],
-                        offset: [0., 0., 0., 0.],
-                        load: WheelPress::default(),
-                    }
+                let was = self.prev_parts.get(&part.key).filter(|(was, _)| {
+                    part.key != 0
+                        && self.shapes[part.shape].prev_vert_valid
+                        && was.shape == part.shape
+                });
+                let unknown = || PrevInstance {
+                    turn: [0., 0., 0., 1.],
+                    ..PrevInstance::zeroed()
                 };
-                prev_out.push(prev);
+                prev_out.push(was.map_or_else(unknown, |&(was, load)| {
+                    let [x, y, z] = was.at.relative_to(scene.mesh.anchor).map(|v| v as f32);
+                    PrevInstance {
+                        turn: turned(was.turn),
+                        offset: [x, y, z, 1.],
+                        load,
+                    }
+                }));
             }
             if part.key != 0
                 && (!scene.settings.culling.view
                     || view.sees(instances[i as usize].ball(&self.shapes[part.shape])))
             {
-                self.next_parts
-                    .insert(part.key, (part.shape, part.at, part.turn, load));
+                self.next_parts.insert(part.key, (*part, load));
             }
         }
-        let bytes: &[u8] = bytemuck::cast_slice(&instances);
-        if self
-            .instances
-            .as_ref()
-            .is_none_or(|b| b.size() < bytes.len() as u64)
-        {
-            self.instances = Some(gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("Places of solids"),
-                size: (bytes.len() as u64).next_power_of_two().max(1024),
-                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-        if let Some(buffer) = &self.instances {
-            gpu.queue.write_buffer(buffer, 0, bytes);
-        }
+        let send = |kept: &mut Option<Stream>, label, bytes: &[u8]| {
+            let new = || Stream::new(&gpu.device, label, BufferUsages::VERTEX);
+            kept.get_or_insert_with(new).write(gpu, bytes);
+        };
+        let bytes = bytemuck::cast_slice(&instances);
+        send(&mut self.instances, "Places of solids", bytes);
         self.placed = instances;
         self.counts = crate::Visibility::default();
         // Keep the interior for every copy sharing a draw if the near plane
@@ -825,22 +666,11 @@ impl Actors for Solids {
             self.counts.eye.drawn.triangles -= enclosed;
         }
         if wants_targets {
-            let pbytes: &[u8] = bytemuck::cast_slice(&prev_out);
-            if self
-                .prev_instances
-                .as_ref()
-                .is_none_or(|b| b.size() < pbytes.len() as u64)
-            {
-                self.prev_instances = Some(gpu.device.create_buffer(&BufferDescriptor {
-                    label: Some("Previous places of solids"),
-                    size: (pbytes.len() as u64).next_power_of_two().max(1024),
-                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-            }
-            if let Some(buffer) = &self.prev_instances {
-                gpu.queue.write_buffer(buffer, 0, pbytes);
-            }
+            send(
+                &mut self.prev_instances,
+                "Previous places of solids",
+                bytemuck::cast_slice(&prev_out),
+            );
         }
     }
 
@@ -886,10 +716,7 @@ impl Actors for Solids {
 
     fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
         if self.path != casters.path {
-            self.path = casters.path;
-            for shape in &mut self.shapes {
-                shape.caster = None;
-            }
+            self.forget_rays(casters.path);
         }
         for (shape, range) in &self.draws {
             let shape = &mut self.shapes[*shape];
@@ -921,7 +748,7 @@ impl Actors for Solids {
     }
 
     fn touch(&self, pass: &mut RenderPass<'_>, _: bool) {
-        self.draw(pass, None, &self.draws, None, false, |look| &look.shadow);
+        self.draw(pass, None, &self.draws, None, false);
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         let list = self
@@ -929,25 +756,15 @@ impl Actors for Solids {
             .as_ref()
             .filter(|v| v.mapped)
             .map_or(&self.draws, |v| &v.shadows[cascade]);
-        self.draw(pass, None, list, None, false, |look| &look.shadow);
+        self.draw(pass, None, list, None, false);
     }
 
     fn opaque(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Some(Sort::Solid), false, |look| {
-            &look.opaque
-        });
-        self.draw(pass, None, self.eye(), Some(Sort::Lid), false, |look| {
-            &look.lid
-        });
+        self.hulls(pass, false);
     }
 
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Some(Sort::Solid), true, |look| {
-            &look.opaque_gbuf
-        });
-        self.draw(pass, None, self.eye(), Some(Sort::Lid), true, |look| {
-            &look.lid_gbuf
-        });
+        self.hulls(pass, true);
     }
 
     fn candidates(&self, list: &mut crate::Candidates) {
@@ -965,35 +782,16 @@ impl Actors for Solids {
         }
     }
     fn selected(&self, pass: &mut RenderPass<'_>, draws: &mut crate::Indirect<'_>, gbuf: bool) {
-        if self.lidded() {
-            if !draws.late {
-                if gbuf {
-                    self.opaque_gbuffer(pass)
-                } else {
-                    self.opaque(pass)
-                }
-            }
-            return;
+        if !self.lidded() {
+            self.draw(pass, Some(draws), self.eye(), Some(Sort::Solid), gbuf);
+        } else if !draws.late {
+            self.hulls(pass, gbuf);
         }
-        self.draw(
-            pass,
-            Some(draws),
-            self.eye(),
-            Some(Sort::Solid),
-            gbuf,
-            |l| {
-                if gbuf { &l.opaque_gbuf } else { &l.opaque }
-            },
-        );
     }
     fn transparent_motion(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Some(Sort::Glass), true, |look| {
-            &look.glass_motion
-        });
+        self.draw(pass, None, self.eye(), Some(Sort::Glass), true);
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
-        self.draw(pass, None, self.eye(), Some(Sort::Glass), false, |look| {
-            &look.glass
-        });
+        self.draw(pass, None, self.eye(), Some(Sort::Glass), false);
     }
 }

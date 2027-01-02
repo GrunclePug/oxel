@@ -1,7 +1,13 @@
 //! GPU-culled distant wood band beyond `woods.far` (up to `woods.horizon`), reusing `Crowd`'s
 //! pipelines, textures, and `Detail::Distant` meshes with zero per-tree CPU work per frame.
-use super::{CUTS, Instance, Page, Pictures, Pipelines, PrevInstance, Shape, coarser, sides};
-use crate::{Gpu, Scene, gpu::Stream};
+use super::{
+    CUTS, Instance, Page, Pictures, Pipelines, PrevInstance, Shape, Space, coarser, sides,
+};
+use crate::{
+    Gpu, Scene,
+    gpu::Stream,
+    make::{self, READ, UNIFORM, WRITE},
+};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec4;
 use half::f16;
@@ -101,11 +107,10 @@ struct PickedFar {
     grows: f32,
 }
 
-struct TileSlot {
+pub(super) struct TileSlot {
     origin: Location,
     first: u32,
     count: u32,
-    cap: u32,
     bounds: [f32; 4],
     motion: Vec4,
 }
@@ -121,39 +126,12 @@ pub(super) struct FarPipelines {
 impl FarPipelines {
     pub(super) fn new(device: &Device) -> Self {
         let module = crate::gpu::shader(device, "Distant wood compute", &[FAR_WGSL]);
-        let storage = |binding, read_only| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::COMPUTE,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Distant wood"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                storage(1, true),
-                storage(2, true),
-                storage(3, true),
-                storage(4, false),
-                storage(5, false),
-                storage(6, false),
-                storage(7, false),
-                storage(8, false),
-            ],
-        });
+        let layout = make::buffers(
+            device,
+            "Distant wood",
+            ShaderStages::COMPUTE,
+            &[UNIFORM, READ, READ, READ, WRITE, WRITE, WRITE, WRITE, WRITE],
+        );
         let pipe =
             |label, entry| crate::gpu::compute(device, &module, label, entry, &[Some(&layout)]);
         Self {
@@ -165,11 +143,8 @@ impl FarPipelines {
     }
 }
 
-struct FarGpu {
-    pick: ComputePipeline,
-    offsets: ComputePipeline,
-    sort: ComputePipeline,
-    layout: BindGroupLayout,
+pub(super) struct FarGpu {
+    pipelines: FarPipelines,
     view: Buffer,
     chunks: Stream,
     trees: Buffer,
@@ -179,15 +154,13 @@ struct FarGpu {
     picked: Buffer,
     indirect: Buffer,
     instances: Buffer,
-    prev_instances: Buffer,
+    pub(super) prev_instances: Buffer,
     compute_group: Option<BindGroup>,
     draw_group: Option<BindGroup>,
 }
 
-/// Extra reach in `crowd_place_at` for a standing tree. Its bend has power
-/// two. Factor the same bounds as `MotionBounds::around` by the quantities
-/// that change each frame so a gust never requires another tile upload.
-/// Returns `None` when motion is unbounded and frustum planes must be skipped.
+/// The bounds of `MotionBounds::around` for a standing tree, factored by what changes each
+/// frame so a gust uploads no tile. None when unbounded.
 fn motion(shape: &Shape, scale: f32, up: f32) -> Option<Vec4> {
     let level = shape.levels.last().expect("a distant level");
     let arm = if shape.motion.arm == 0. {
@@ -212,46 +185,27 @@ fn motion(shape: &Shape, scale: f32, up: f32) -> Option<Vec4> {
 /// Distant wood store and GPU indirect pipeline owned by [`super::Crowd`].
 #[derive(Default)]
 pub(super) struct FarBand {
-    tiles: HashMap<[i128; 2], TileSlot>,
-    free: Vec<(u32, u32)>,
-    used: u32,
-    tile_side: f32,
-    wind: [f32; 4],
+    pub(super) tiles: HashMap<[i128; 2], TileSlot>,
+    /// Room for their trees.
+    space: Space,
+    pub(super) tile_side: f32,
+    pub(super) wind: [f32; 4],
     prev_wind: [f32; 4],
-    laden: f32,
+    pub(super) laden: f32,
     has_prev: bool,
-    chunks_dirty: bool,
+    /// Of the chunks on the card, None when the tiles changed since.
     last_anchor: Option<Location>,
     prev_anchor: Option<Location>,
     next_anchor: Option<Location>,
     chunk_count: u32,
     num_shapes: usize,
-    ready: bool,
+    pub(super) ready: bool,
     pending: bool,
-    pipelines: Option<FarPipelines>,
-    gpu: Option<FarGpu>,
+    pub(super) pipelines: Option<FarPipelines>,
+    pub(super) gpu: Option<FarGpu>,
 }
 
 impl FarBand {
-    pub(super) fn set_pipelines(&mut self, pipelines: Option<FarPipelines>) {
-        self.pipelines = pipelines;
-    }
-    pub(super) fn has_pipelines(&self) -> bool {
-        self.pipelines.is_some()
-    }
-    pub(super) fn pipelines(&self) -> Option<FarPipelines> {
-        self.pipelines.clone()
-    }
-    pub(super) fn is_empty(&self) -> bool {
-        self.tiles.is_empty()
-    }
-    pub(super) fn set_tile_side(&mut self, side: f32) {
-        self.tile_side = side;
-    }
-    pub(super) fn set_wind(&mut self, bend: [f32; 2], breeze: [f32; 2], laden: f32) {
-        self.wind = [bend[0], bend[1], breeze[0], breeze[1]];
-        self.laden = laden;
-    }
     pub(super) fn invalidate_draw_group(&mut self) {
         if let Some(gpu) = &mut self.gpu {
             gpu.draw_group = None;
@@ -262,24 +216,20 @@ impl FarBand {
         self.prev_anchor = None;
     }
     pub(super) fn clear(&mut self) {
-        self.tiles.clear();
-        self.free.clear();
-        self.used = 0;
-        self.chunks_dirty = true;
-        self.chunk_count = 0;
-        self.ready = false;
-        self.pending = false;
-        self.has_prev = false;
-        self.last_anchor = None;
-        self.prev_anchor = None;
-        self.next_anchor = None;
+        *self = Self {
+            tile_side: self.tile_side,
+            wind: self.wind,
+            prev_wind: self.prev_wind,
+            laden: self.laden,
+            pipelines: self.pipelines.take(),
+            gpu: self.gpu.take(),
+            ..Default::default()
+        };
     }
     pub(super) fn remove_tile(&mut self, tile: [i128; 2]) {
         if let Some(slot) = self.tiles.remove(&tile) {
-            if slot.cap > 0 {
-                release_span(&mut self.free, &mut self.used, slot.first, slot.cap);
-            }
-            self.chunks_dirty = true;
+            self.space.give(slot.first.into(), slot.count.into());
+            self.last_anchor = None;
         }
     }
     pub(super) fn set_tile(
@@ -306,7 +256,8 @@ impl FarBand {
             .get_or_insert_with(|| FarPipelines::new(&gpu.device));
         let state = self.gpu.get_or_insert_with(|| FarGpu::new(gpu, pipelines));
         let count = trees.len() as u32;
-        let (first, cap) = alloc_span(&mut self.free, &mut self.used, count);
+        let first = self.space.alloc(count.into(), u64::MAX);
+        let first = first.expect("room without an end") as u32;
         let needed = (first + count) as usize;
         if needed > state.trees_cap {
             state.grow_trees(gpu, needed);
@@ -354,12 +305,11 @@ impl FarBand {
                 origin,
                 first,
                 count,
-                cap,
                 bounds,
                 motion,
             },
         );
-        self.chunks_dirty = true;
+        self.last_anchor = None;
     }
 
     pub(super) fn prepare(
@@ -382,8 +332,7 @@ impl FarBand {
             return;
         };
         let lens = scene.lens;
-        let anchor_changed = self.last_anchor != Some(lens.anchor);
-        if self.chunks_dirty || anchor_changed {
+        if self.last_anchor != Some(lens.anchor) {
             let mut chunks = Vec::with_capacity(self.tiles.len());
             for slot in self.tiles.values() {
                 let rel = slot.origin.relative_to(lens.anchor);
@@ -409,7 +358,6 @@ impl FarBand {
                 state.compute_group = None;
             }
             self.chunk_count = chunks.len() as u32;
-            self.chunks_dirty = false;
             self.last_anchor = Some(lens.anchor);
         }
         if self.chunk_count == 0 {
@@ -476,7 +424,7 @@ impl FarBand {
         let _ = state.compute_group.get_or_insert_with(|| {
             crate::gpu::group(
                 &gpu.device,
-                &state.layout,
+                &state.pipelines.layout,
                 &[
                     state.view.as_entire_binding(),
                     state.chunks.buffer.as_entire_binding(),
@@ -491,17 +439,13 @@ impl FarBand {
             )
         });
         if state.draw_group.is_none() {
-            let entries: Vec<_> = [
+            let tables = [
                 tables[0].buffer.as_entire_binding(),
                 tables[1].buffer.as_entire_binding(),
                 state.prev_instances.as_entire_binding(),
                 tables[3].buffer.as_entire_binding(),
-            ]
-            .into_iter()
-            .chain(pictures.views.iter().map(BindingResource::TextureView))
-            .chain([BindingResource::Sampler(&look.sampler)])
-            .collect();
-            state.draw_group = Some(crate::gpu::group(&gpu.device, &look.layout, &entries));
+            ];
+            state.draw_group = Some(look.coats(&gpu.device, tables, pictures.views.each_ref()));
         }
 
         self.num_shapes = num_shapes;
@@ -521,19 +465,18 @@ impl FarBand {
             return;
         };
         cmd.clear_buffer(&state.counts, 0, None);
-        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Distant wood cull"),
-            timestamp_writes: meter.compute("Distant wood cull"),
-        });
+        let timed = meter.compute("Distant wood cull");
+        let mut pass = make::compute_pass(cmd, "Distant wood cull", timed);
         pass.set_bind_group(0, compute_group, &[]);
-        pass.set_pipeline(&state.pick);
+        pass.set_pipeline(&state.pipelines.pick);
         const ROW: u32 = 32768;
         let count = self.chunk_count;
         pass.dispatch_workgroups(count.min(ROW), count.div_ceil(ROW), 1);
-        pass.set_pipeline(&state.offsets);
+        pass.set_pipeline(&state.pipelines.offsets);
         pass.dispatch_workgroups((self.num_shapes as u32).div_ceil(64), 1, 1);
-        pass.set_pipeline(&state.sort);
-        pass.dispatch_workgroups(self.used.min(MAX_VISIBLE as u32).div_ceil(64), 1, 1);
+        pass.set_pipeline(&state.pipelines.sort);
+        let trees = (self.space.end as u32).min(MAX_VISIBLE as u32);
+        pass.dispatch_workgroups(trees.div_ceil(64), 1, 1);
     }
 
     pub(super) fn finish_picture(&mut self) {
@@ -542,12 +485,6 @@ impl FarBand {
         self.has_prev = self.ready;
     }
 
-    pub(super) fn previous(&self) -> Option<&Buffer> {
-        self.gpu.as_ref().map(|gpu| &gpu.prev_instances)
-    }
-    pub(super) fn drawn(&self) -> bool {
-        self.ready
-    }
     pub(super) fn draw(
         &self,
         pass: &mut RenderPass<'_>,
@@ -594,60 +531,46 @@ impl FarBand {
 impl FarGpu {
     fn new(gpu: &Gpu, pipelines: &FarPipelines) -> Self {
         let device = &gpu.device;
-        let buf = |label, size: u64, usage| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size: size.max(16),
-                usage,
-                mapped_at_creation: false,
-            })
-        };
+        let buf = |label, size: usize, usage| make::buffer(device, label, size as u64, usage);
         let counts_size = (2 + 2 * MAX_SHAPES) * size_of::<u32>();
         Self {
-            pick: pipelines.pick.clone(),
-            offsets: pipelines.offsets.clone(),
-            sort: pipelines.sort.clone(),
-            layout: pipelines.layout.clone(),
+            pipelines: pipelines.clone(),
             view: buf(
                 "Distant wood view",
-                size_of::<FarView>() as u64,
+                size_of::<FarView>(),
                 BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             ),
             chunks: Stream::new(device, "Distant wood chunks", BufferUsages::STORAGE),
-            trees: buf(
-                "Distant wood trees",
-                (INITIAL_TREES * size_of::<FarTree>()) as u64,
-                BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-            ),
+            trees: tree_buffer(device, INITIAL_TREES),
             trees_cap: INITIAL_TREES,
             shapes: buf(
                 "Distant wood shapes",
-                (MAX_SHAPES * size_of::<FarShape>()) as u64,
+                MAX_SHAPES * size_of::<FarShape>(),
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             counts: buf(
                 "Distant wood counts",
-                counts_size as u64,
+                counts_size,
                 BufferUsages::STORAGE | BufferUsages::COPY_DST,
             ),
             picked: buf(
                 "Distant wood picked",
-                (MAX_VISIBLE * size_of::<PickedFar>()) as u64,
+                MAX_VISIBLE * size_of::<PickedFar>(),
                 BufferUsages::STORAGE,
             ),
             indirect: buf(
                 "Distant wood indirect",
-                (2 * MAX_SHAPES) as u64 * DRAW_BYTES,
+                2 * MAX_SHAPES * DRAW_BYTES as usize,
                 BufferUsages::STORAGE | BufferUsages::INDIRECT,
             ),
             instances: buf(
                 "Distant wood instances",
-                (MAX_VISIBLE * size_of::<Instance>()) as u64,
+                MAX_VISIBLE * size_of::<Instance>(),
                 BufferUsages::STORAGE | BufferUsages::VERTEX,
             ),
             prev_instances: buf(
                 "Distant wood prev instances",
-                (MAX_VISIBLE * size_of::<PrevInstance>()) as u64,
+                MAX_VISIBLE * size_of::<PrevInstance>(),
                 BufferUsages::STORAGE,
             ),
             compute_group: None,
@@ -657,12 +580,7 @@ impl FarGpu {
 
     fn grow_trees(&mut self, gpu: &Gpu, needed: usize) {
         let cap = needed.next_power_of_two().max(self.trees_cap * 2);
-        let next = gpu.device.create_buffer(&BufferDescriptor {
-            label: Some("Distant wood trees"),
-            size: (cap * size_of::<FarTree>()) as u64,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let next = tree_buffer(&gpu.device, cap);
         let mut cmd = gpu
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
@@ -682,56 +600,10 @@ impl FarGpu {
     }
 }
 
-/// Allocate `count` contiguous tree slots from a sorted, coalesced free-span list.
-fn alloc_span(free: &mut Vec<(u32, u32)>, used: &mut u32, count: u32) -> (u32, u32) {
-    if let Some(pos) = free.iter().position(|&(_, c)| c >= count) {
-        let (f, c) = free[pos];
-        if c == count {
-            free.remove(pos);
-        } else {
-            free[pos] = (f + count, c - count);
-        }
-        (f, count)
-    } else {
-        let f = *used;
-        *used += count;
-        (f, count)
-    }
-}
-
-/// Return `[first, first + cap)` to the free list, coalescing neighbours and shrinking `used`.
-fn release_span(free: &mut Vec<(u32, u32)>, used: &mut u32, mut first: u32, mut cap: u32) {
-    let idx = free.partition_point(|&(f, _)| f < first);
-    if idx > 0 {
-        let (pf, pc) = free[idx - 1];
-        if pf + pc == first {
-            first = pf;
-            cap += pc;
-            free.remove(idx - 1);
-            let next_idx = idx - 1;
-            if next_idx < free.len() && first + cap == free[next_idx].0 {
-                cap += free[next_idx].1;
-                free.remove(next_idx);
-            }
-            free.insert(next_idx, (first, cap));
-        } else if idx < free.len() && first + cap == free[idx].0 {
-            free[idx] = (first, cap + free[idx].1);
-        } else {
-            free.insert(idx, (first, cap));
-        }
-    } else if !free.is_empty() && first + cap == free[0].0 {
-        free[0] = (first, cap + free[0].1);
-    } else {
-        free.insert(0, (first, cap));
-    }
-    while let Some(&(f, c)) = free.last() {
-        if f + c == *used {
-            *used = f;
-            free.pop();
-        } else {
-            break;
-        }
-    }
+fn tree_buffer(device: &Device, cap: usize) -> Buffer {
+    let usage = BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC;
+    let size = (cap * size_of::<FarTree>()) as u64;
+    make::buffer(device, "Distant wood trees", size, usage)
 }
 
 #[cfg(test)]
@@ -740,26 +612,26 @@ mod tests {
 
     #[test]
     fn free_spans_coalesce_and_reclaim_high_water_mark() {
-        let mut free = Vec::new();
-        let mut used = 0u32;
+        let mut space = Space::default();
         let mut live = Vec::new();
         for round in 0..200u32 {
             for k in 0..12u32 {
                 let n = 17 + ((round * 7 + k * 13) % 97);
-                live.push(alloc_span(&mut free, &mut used, n));
+                let first = space.alloc(n.into(), u64::MAX).unwrap();
+                live.push((first, u64::from(n)));
             }
             // Free half in mixed order to exercise left, right, and double-sided coalescing.
             let mut i = 0;
             while i < live.len() {
                 let (f, c) = live.swap_remove(i);
-                release_span(&mut free, &mut used, f, c);
+                space.give(f, c);
                 i += 1;
             }
         }
         for (f, c) in live {
-            release_span(&mut free, &mut used, f, c);
+            space.give(f, c);
         }
-        assert_eq!(used, 0);
-        assert!(free.is_empty());
+        assert_eq!(space.end, 0);
+        assert!(space.holes.is_empty());
     }
 }
