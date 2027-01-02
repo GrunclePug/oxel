@@ -1,36 +1,28 @@
-//! A standing tree in the wind, for whoever draws it. Its top is a mass on a
-//! spring that the wind pushes, so no change of the wind moves it at once. A tree
-//! that something shook or that a gust may throw is a [`Moving`](crate::Moving)
-//! body instead.
+//! A standing tree in the wind, for whoever draws it: its top is a mass on a spring that the wind
+//! pushes. What shook or may fall is a [`Moving`](crate::Moving) body instead.
 use crate::{beam::Chain, math::*, moving::DAMPING, species::Tree};
 
 /// Wind for which the way is worked out, m/s.
 const WIND: f64 = 10.;
-/// Stiffness of roots in loam over DBH to the power 2.5. The pull of `strength`
-/// finds 0.4 to 1.5 of it for stems of 0.1 to 0.7 m.
+/// Stiffness of roots in loam over DBH to the power 2.5, from the pull of `strength`.
 const ROOTS: f64 = 6.5e7;
 
-/// In a wind stronger than its wood bears a crown gives way: twigs stream, fold up and
-/// lose leaves. After such a gust it opens again little by little, in about so many
-/// seconds. A guess, as no measurement was found. It has to be longer than any tree
-/// sways, or the push would change with each swing.
+/// Time in which a crown opens that a wind stronger than its wood folded up, s. A guess, longer
+/// than any tree sways.
 const FOLDS: f64 = 20.;
-/// No tree is drawn with its top farther aside than this share of its height. A
-/// stem that bears more slips out of the wind.
+/// No tree is drawn with its top farther aside than this share of its height.
 const LOW: f64 = 0.5;
 
-/// Five numbers for each tree and one for its species.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sway {
     /// Time of its slowest sway, s.
     pub period: f64,
     /// How far a steady wind of 10 m/s bends its top, m.
     pub top: f64,
-    /// A place on the stem goes with the top by its share of the height to this
-    /// power.
+    /// A place on the stem goes with the top by its share of the height to this power.
     pub power: f64,
-    /// Its way grows with the speed of the wind to this power above 10 m/s, where
-    /// crowns fold up, and with the square below.
+    /// Its way grows with the wind to this power above 10 m/s, where crowns fold, and squared
+    /// below.
     pub grows: f64,
     /// Share of the way of the top that the middle of the push goes.
     pub middle: f64,
@@ -47,12 +39,9 @@ impl Sway {
         let (high, long) = (tree.height, tree.crown_length());
         let [force, arm] = tree.wind(WIND, AIR);
         // The crown is a cone, so most of the push is low in it.
-        let moment = |z: f64| {
-            if high - z < long {
-                force * (high - z).powi(3) / (3. * long * long)
-            } else {
-                force * (arm - z)
-            }
+        let moment = |z: f64| match high - z {
+            up if up < long => force * up.powi(3) / (3. * long * long),
+            _ => force * (arm - z),
         };
         let joints = chain.joints.iter().zip(&chain.spring);
         let turns: Vec<_> = joints.map(|(&z, k)| (z, more * moment(z) / k)).collect();
@@ -60,10 +49,11 @@ impl Sway {
         let top = way(high);
         // Its way goes with the push, and so does the load of its wood.
         let low = 0.3f64.min(0.1 * high);
-        let loads = (0..40).map(|i| low + (0.97 * high - low) * f64::from(i) / 39.);
-        let load = loads
-            .map(|z| more * moment(z) / tree.breaks_at(z))
-            .fold(0., f64::max);
+        let loads = (0..40).map(|i| {
+            let z = low + (0.97 * high - low) * f64::from(i) / 39.;
+            more * moment(z) / tree.breaks_at(z)
+        });
+        let load = loads.fold(0., f64::max);
         Self {
             period,
             top,
@@ -79,23 +69,15 @@ impl Sway {
     fn way(&self, speed: f64) -> f64 {
         self.top * (speed / WIND).powf(self.power_at(speed))
     }
-    /// What is left of a way that its wood does not bear. In a stronger wind a tree
-    /// breaks or uproots, and that is up to a body. Until then gusts bend it as far as
-    /// it bears.
-    fn bears(&self, way: f64) -> f64 {
-        self.within(way, 4)
-    }
     /// A way that stays below the largest, and is itself until close to it if `sharp` is high.
     fn within(&self, way: f64, sharp: i32) -> f64 {
         way / (1. + (way / self.most).powi(sharp)).powf(1. / f64::from(sharp))
     }
-    /// Where a steady wind at its crown holds the top, from where it stands in
-    /// still air, m.
+    /// Where a steady wind at its crown holds the top, from where it stands in still air, m.
     pub fn rests(&self, wind: DVec3) -> DVec3 {
         let way = self.way(wind.with_y(0.).length());
         self.holds(wind, self.takes(way))
     }
-    /// The same if its crown takes only a share of that wind's push.
     fn holds(&self, wind: DVec3, takes: f64) -> DVec3 {
         let speed = wind.with_y(0.).length();
         if speed < 1e-3 {
@@ -106,20 +88,16 @@ impl Sway {
     /// Share of the push that is left on a crown once a gust has bent it by such a way.
     fn takes(&self, most: f64) -> f64 {
         if most > 0. {
-            self.bears(most) / most
+            self.within(most, 4) / most
         } else {
             1.
         }
     }
-    /// Share of the critical damping in such a wind. A crown that swings feels
-    /// more wind on its way against it and less with it: the push falls by
-    /// `power F / v` for each m/s of the middle of the crown. Over the mass that
-    /// goes along, which follows from the period and the way, the push itself
-    /// cancels. The wood adds its own.
+    /// Share of the critical damping in such a wind: the push falls by `power F / v` for each m/s
+    /// of the crown. Over the mass, which follows from period and way, the push cancels.
     pub fn damping(&self, speed: f64) -> f64 {
         self.damps(speed, self.takes(self.way(speed)))
     }
-    /// The same if its crown takes only a share of the push.
     fn damps(&self, speed: f64, takes: f64) -> f64 {
         let turns = 2. * PI / self.period;
         let way = takes * self.way(speed);
@@ -139,9 +117,8 @@ const TONE: [f64; 2] = [0.15, 1.5];
 const CARRIED: f64 = 58.;
 /// Swing of the wind over its mean above open land at 20 m.
 const TURBULENCE: f64 = 0.2;
-/// Speed at which the pattern of the tones passes, m/s, and the narrowest gust, m.
-/// Gusts over a spruce stand are about as wide as its trees are high (Gardiner
-/// 1995, Wind and Trees), so what one tree does its neighbours do as well.
+/// Speed at which the tones pass, m/s, and the narrowest gust, m: about as wide as the trees are
+/// high (Gardiner 1995), so neighbours move together.
 const PASSES: f64 = 15.;
 const NARROW: f64 = 40.;
 
@@ -149,15 +126,12 @@ fn tone(k: usize) -> f64 {
     TONE[0] * (TONE[1] / TONE[0]).powf(k as f64 / (TONES - 1) as f64)
 }
 
-/// The gusts of a moment that are too short for the wind of a world, but not for a
-/// tree. The same for all trees around that feel about the same wind.
+/// The gusts of a moment that are too short for the wind of a world, but not for a tree.
 #[derive(Clone, Copy, Debug)]
 pub struct Gusts([[f64; 2]; TONES]);
 impl Gusts {
-    /// A wind without any.
     pub const NONE: Self = Self([[0.; 2]; TONES]);
-    /// At a time in s, in a mean wind over the crowns of so many m/s. Energy by
-    /// frequency as in Eurocode 1-4, annex B, at 15 m.
+    /// At a time in s, in a mean wind over the crowns, m/s (Eurocode 1-4, annex B, at 15 m).
     pub fn new(time: f64, speed: f64) -> Self {
         let speed = speed.max(0.1);
         let long = 300. * (15f64 / 200.).powf(0.67);
@@ -189,12 +163,12 @@ pub struct Swing {
     meets: [[f32; 2]; TONES],
 }
 impl Swing {
-    /// Held by a wind that has blown for long. The place is in metres from any
-    /// origin that its neighbours share.
+    /// Held by a wind that has blown for long. The place counts from an origin that neighbours
+    /// share.
     pub fn new(sway: &Sway, wind: DVec3, place: [f64; 2]) -> Self {
         let meets = std::array::from_fn(|k| {
-            // The tones come from all around, by the golden angle, so that they meet
-            // in the same way nowhere else.
+            // The tones come from all around, by the golden angle, and so meet the same way nowhere
+            // else.
             let (z, x) = (k as f64 * 2.399_963).sin_cos();
             let per_m = (tone(k) / PASSES).min(1. / NARROW);
             let phase = 1.7 * k as f64 - 2. * PI * (per_m * (x * place[0] + z * place[1])).fract();
@@ -209,15 +183,12 @@ impl Swing {
             meets,
         }
     }
-    /// Where a picture has the top, from where it stands in still air, m. One that
-    /// swings on past where the wind holds it still bends no farther than it bears. All
-    /// below is as it swings, or a storm would hold it still there.
+    /// Where a picture has the top, from where it stands in still air, m, no farther than it bears.
     pub fn top(&self, sway: &Sway) -> DVec3 {
-        let way = self.at.length();
-        if way < 1e-6 {
-            return self.at;
+        match self.at.length() {
+            way if way < 1e-6 => self.at,
+            way => sway.within(way, 12) / way * self.at,
         }
-        sway.within(way, 12) / way * self.at
     }
     /// The wind at its crown with the gusts of this moment.
     pub fn feels(&self, wind: DVec3, gusts: &Gusts) -> DVec3 {
@@ -230,8 +201,7 @@ impl Swing {
         }
         (1. + along) * wind + 0.75 * across * dvec3(-wind.z, 0., wind.x)
     }
-    /// Go on for so many seconds in which the wind became what it is now. One long
-    /// step ends where many short ones do, as far as the wind changed evenly.
+    /// Go on for so many seconds in which the wind became what it is now, in a step of any length.
     pub fn go_on(&mut self, sway: &Sway, wind: DVec3, gusts: &Gusts, dt: f64) {
         if dt <= 0. {
             return;
@@ -244,9 +214,8 @@ impl Swing {
         let calm = sway.damps(speed, takes);
         let own = 2. * PI / sway.period;
         let next = sway.holds(felt, takes);
-        // `x'' + 2 calm own x' + own² (x - rests) = 0`, where `rests` goes evenly from
-        // the last place to the next. The top follows it with a lag and swings about
-        // that.
+        // `x'' + 2 calm own x' + own² (x - rests) = 0`, where `rests` goes evenly to the next
+        // place: the top follows it with a lag and swings about that.
         let slides = (next - self.rests) / dt;
         let lag = 2. * calm / own * slides;
         let (y, v) = (self.at - self.rests + lag, self.speed - slides);

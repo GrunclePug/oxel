@@ -1,7 +1,6 @@
 //! Shorthands. SI units, Y up.
 pub use glam::{DAffine3, DMat3, DQuat, DVec3, dvec3};
-/// One g by definition, for what grew or was measured on Earth. Nothing falls by it: that
-/// comes from the place, by `Around::gravity` and `Ground::gravity`.
+/// One g by definition, for what grew or was measured on Earth. Nothing falls by it.
 pub use oxel_systems::STANDARD_GRAVITY;
 pub const PI: f64 = std::f64::consts::PI;
 /// Mass of water, kg/m³.
@@ -11,6 +10,13 @@ pub const AIR: f64 = 1.22;
 /// Linear, then angular.
 pub type Six = [f64; 6];
 
+/// Halves a stretch so many times. `above` says whether what is sought lies beyond a place.
+pub fn halve(low: f64, high: f64, times: usize, mut above: impl FnMut(f64) -> bool) -> [f64; 2] {
+    (0..times).fold([low, high], |[low, high], _| {
+        let mid = 0.5 * (low + high);
+        if above(mid) { [mid, high] } else { [low, mid] }
+    })
+}
 /// Leaning by `angle` towards +X.
 pub fn lean(angle: f64) -> DMat3 {
     DMat3::from_rotation_z(-angle)
@@ -38,7 +44,7 @@ pub fn halves(v: &Six) -> [DVec3; 2] {
 }
 
 /// Numbers from 0 to 1 that are the same on every machine (SplitMix64).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Draw(pub u64);
 impl Draw {
     #[expect(

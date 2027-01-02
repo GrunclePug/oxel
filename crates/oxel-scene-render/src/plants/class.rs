@@ -798,7 +798,7 @@ mod tests {
         use oxel_plants::{
             forest::looks,
             grove::{Name, Stem},
-            stand::{StandTree, State},
+            stand::StandTile,
         };
         for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &HAZEL] {
             for years in [15., 55.] {
@@ -813,7 +813,7 @@ mod tests {
                     leans: [0.; 2],
                     seed: 4242,
                 };
-                let rec = StandTree::from_stem(&stem, [0, 0], 10., State::Standing);
+                let rec = StandTile::from_stems(|_| 10., [0, 0], &[stem]).trees[0];
                 let direct = Class::of(&stem.tree, looks(stem.seed), false);
                 let from_rec = Class::of_stand(&rec, false);
                 assert_eq!(

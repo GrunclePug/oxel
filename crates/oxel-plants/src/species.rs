@@ -17,14 +17,13 @@ pub struct Species {
     /// Crown width over DBH and crown length over height, metres: a + b x.
     pub width: [f64; 2],
     pub length: [f64; 2],
-    /// Thickness of a limb over the one at which it buckles under its own
-    /// weight. That one grows with the length to the power 1.5, so limbs of all
-    /// sizes look alike (McMahon and Kronauer 1976). 0 is a single leader.
+    /// Thickness of a limb over the one at which it buckles under its own weight, which grows with
+    /// the length to the power 1.5 (McMahon and Kronauer 1976). 0 is a single leader.
     pub limb: f64,
     /// Drag coefficient `C v^-n` on the crown in still air, from 10 m/s up.
     pub drag: [f64; 2],
-    /// Shares of the roots that leave sideways, go down under the plate, and
-    /// go down in one taproot.
+    /// Shares of the roots that leave sideways, go down under the plate, and go down in one
+    /// taproot.
     pub roots: [f64; 3],
     /// `h = 1.3 + d / (a + b d)`.
     pub height: [f64; 2],
@@ -34,25 +33,17 @@ pub struct Species {
     pub taper: f64,
     /// Metres a year of a palm, whose stem does not thicken. 0 for others.
     pub palm: f64,
-    /// How far a green stem folds after it broke until its last fibres part, degrees.
-    /// By eye, from the order of the grain: long straight fibres of conifers splinter far,
-    /// birch hangs on by its bark, the ring pores of oak let go soon.
+    /// How far a green stem folds until its last fibres part, degrees. By eye, from its grain.
     pub folds: f64,
 }
 
 /// Fitted to the sway of 8 ash and 4 sycamore at Wytham (Jackson et al. 2019).
 pub const LIMB: f64 = 1.9;
 
-/// Wood and crowns from the parameter file of ForestGALES (fgr), basic density
-/// from the Wood Handbook, heights and ages of conifers fitted to Forestry Commission
-/// Booklet 34 (Hamilton and Christie 1971), of birch to Hynynen et al. 2010 (22 cm at 50
-/// years, 35 at 100), of oak to the same booklet and to Pretzsch et al. 2015 (height over
-/// thickness of 50 to 70 in a stand, 0.45 m at 100 years, 0.85 at 200), drag after Mayhead and
-/// Vollsinger as used in fgr. Stiffness was measured on whole live stems: Lundström 2008 (spruce), Krišāns 2022 (birch),
-/// DeSalvo (pine), Dargahi 2020 (Sitka). Wind models use half of that.
-///
-/// The rupture stress of spruce is not that of ForestGALES (32.4 and 34 MPa),
-/// which lies below what whole green stems bear when they are winched: about 45 MPa.
+/// Wood, crowns and drag from ForestGALES (fgr), density from the Wood Handbook, growth after
+/// Hamilton and Christie 1971, Hynynen 2010 (birch) and Pretzsch 2015 (oak), stiffness of live
+/// stems after Lundström 2008 (spruce), Krišāns 2022 (birch), DeSalvo (pine) and Dargahi 2020
+/// (Sitka). Spruce breaks at what winched stems bear, not at the 32.4 MPa of fgr.
 pub const SPRUCE: Species = Species {
     name: "Norway spruce",
     shape: "spruce",
@@ -84,21 +75,17 @@ pub const SITKA: Species = Species {
 pub const PINE: Species = Species {
     name: "Scots pine",
     shape: "pine",
-    green: 850.,
     basic: 420.,
     rupture: 39.1e6,
     stiffness: 8.6e9,
     crown: 0.30,
     width: [0.701, 11.98],
     length: [1.342, 0.3156],
-    limb: 0.,
     drag: [3.07, 0.75],
     roots: [0.40, 0.15, 0.45],
     height: [0.0097, 0.0192],
     growth: [0.55, 68.4, 1.4],
-    taper: 0.75,
-    palm: 0.,
-    folds: 45.,
+    ..SPRUCE
 };
 pub const BIRCH: Species = Species {
     name: "birch",
@@ -115,9 +102,8 @@ pub const BIRCH: Species = Species {
     roots: [0.5, 0.5, 0.],
     height: [0.0074, 0.0316],
     growth: [0.42, 62., 1.3],
-    taper: 0.75,
-    palm: 0.,
     folds: 60.,
+    ..SPRUCE
 };
 pub const OAK: Species = Species {
     name: "oak",
@@ -134,13 +120,11 @@ pub const OAK: Species = Species {
     roots: [0.5, 0.4, 0.1],
     height: [0.0098, 0.0344],
     growth: [1.3, 192., 1.25],
-    taper: 0.75,
-    palm: 0.,
     folds: 30.,
+    ..SPRUCE
 };
 
-/// Coconut. Stem after Killmann and Fink, green density after UNIDO. Drag and
-/// roots are guesses: no palm was found that somebody pulled over.
+/// Coconut, after Killmann and Fink, green density after UNIDO. Drag and roots are guesses.
 pub const PALM: Species = Species {
     name: "coconut palm",
     shape: "palm",
@@ -160,8 +144,7 @@ pub const PALM: Species = Species {
     palm: 0.45,
     folds: 60.,
 };
-/// A hazel of some twenty stems, as one stem of the same wood section that
-/// forks at the ground. Mass after Pajtik 2025: 26 kg dry at 5 m.
+/// A hazel of some twenty stems, as one of the same wood section. Mass after Pajtik 2025.
 pub const HAZEL: Species = Species {
     name: "hazel",
     shape: "hazel",
@@ -177,9 +160,8 @@ pub const HAZEL: Species = Species {
     roots: [0.7, 0.3, 0.],
     height: [0.03, 0.10],
     growth: [0.25, 12., 1.2],
-    taper: 0.75,
-    palm: 0.,
     folds: 60.,
+    ..SPRUCE
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -189,35 +171,28 @@ pub struct Tree {
     pub height: f64,
     /// Years since it died. 0 is alive.
     pub dead: f64,
-    /// How much light its sides had while it grew: 0 in a full stand, 1 without neighbours,
-    /// where the crown is wide and reaches nearly to the ground.
+    /// Light at its sides while it grew: 0 in a full stand, 1 without neighbours.
     pub open: f64,
 }
-/// A tall coconut grows a rosette first. The crown fills before there is much
-/// bare trunk. Leaf lengths are measured along the rib, in metres. See data/GROWTH.md.
+/// The crown of a palm. Lengths go along the rib, m. See data/GROWTH.md.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fronds {
     pub count: usize,
     pub length: f64,
     pub years: f64,
 }
-/// At the end of the rosette stage, m to the growing point.
+/// Height of the growing point at the end and at the beginning of the rosette stage, m.
 const BUD: f64 = 0.92;
 const ROSETTE: f64 = 0.12;
 
-/// Crown width of a tree in the open over one in a stand, and crown length over
-/// height. Norway spruce of 0.30 m is 6.5 m wide in the open (Hasenauer 1997,
-/// quoted from memory) and 4.3 m in a stand. Used for every species.
+/// Crown width in the open over that in a stand, and crown length over height (Hasenauer 1997).
 const OPEN: [f64; 2] = [1.5, 0.9];
-/// Height of a tree in the open over one of its thickness in a stand (Hasenauer 1997:
-/// spruce of 45 to 60 diameters against 75 to 90).
+/// Height of a tree in the open over one of its thickness in a stand (Hasenauer 1997).
 const SHORT: f64 = 0.7;
-/// A dead tree that has less than this share of the height that goes with its thickness has
-/// lost its top.
+/// A dead tree with less than this share of the height for its thickness has lost its top.
 const BROKEN: f64 = 0.62;
-/// Years in which dead roots and the foot of a dead stem lose half their
-/// strength. A guess: spruces stand 16 to 21 years after death (Storaunet and
-/// Rolstad 2004), and no strength against years was found.
+/// Years in which dead roots and stems lose half their strength. A guess from spruces that stand 16
+/// to 21 years after death (Storaunet and Rolstad 2004).
 const ROTS: f64 = 8.;
 /// Where the thickness of a tree is measured, m: at half of its height if it is small.
 fn breast(height: f64) -> f64 {
@@ -282,18 +257,15 @@ impl Tree {
     }
     /// The slope of one that rests on a neighbour, 11 degrees.
     pub(crate) const RESTS: f64 = 0.2;
-    /// Whether its roots have given way and it leans on another. It does years after its
-    /// death, if its top has not come down before.
+    /// Whether its roots have given way and it leans on another.
     pub fn rests(&self) -> bool {
         self.dead > 10.5 && !self.is_broken()
     }
-    /// Whether chance can make it a forked or a crooked one: palms have one bud, shrubs many
-    /// stems, and with small trees nobody sees it.
+    /// Whether chance can make it a forked or a crooked one.
     pub(crate) fn may_be_odd(&self) -> bool {
         self.kind.palm == 0. && self.kind.shape != "hazel" && self.grew() >= 6.
     }
-    /// How far its stem folds after it broke until both parts are free, rad. Dry wood snaps
-    /// like a carrot.
+    /// How far its stem folds after it broke until both parts are free, rad.
     pub fn folds(&self) -> f64 {
         let green = if self.dead > 0. { 0.1 } else { 1. };
         green * self.kind.folds.to_radians()
@@ -303,11 +275,8 @@ impl Tree {
         2.3 * self.folds() * thick
     }
     /// The same tree some years after its death.
-    pub fn died(self, years: f64) -> Self {
-        Self {
-            dead: years,
-            ..self
-        }
+    pub fn died(self, dead: f64) -> Self {
+        Self { dead, ..self }
     }
     /// Strength of its roots and foot over that of a live tree.
     pub fn sound(&self) -> f64 {
@@ -318,31 +287,24 @@ impl Tree {
         if kind.palm > 0. {
             // The leaf bases overlap at ground level before the trunk emerges.
             let bud = ROSETTE + (BUD - ROSETTE) * (years / slow).clamp(0., 1.);
-            return Self::new(
-                kind,
-                most,
-                (bud + kind.palm * (years - slow).max(0.)).min(25.),
-            );
+            let height = (bud + kind.palm * (years - slow).max(0.)).min(25.);
+            return Self::new(kind, most, height);
         }
         let tree = Self::thick(kind, most * -(-(years / slow).powf(shape)).exp_m1());
-        // Seedlings take some years to reach the height at which one measures a trunk: 0.7 m
-        // at 4 years, 2 at 8, 4 at 12. Broadleaves are faster.
+        // Seedlings take some years to reach the height at which one measures a trunk.
         let fast = if kind.limb > 0. { 1.5 } else { 1. };
         let height = tree.height.min(fast * 0.12 * years * (1. + years / 6.));
         Self { height, ..tree }
     }
-    /// The palm shared by a standing tree, its distant record and frond
-    /// contacts. Their stems are full width even in the shortest height class.
-    /// Snap to the centimetres of a stand record before choosing a class.
+    /// The palm shared by a standing tree, its distant record and frond contacts, in the steps of a
+    /// stand record.
     pub fn palm_form(&self, looks: u32) -> (Self, u32) {
         let height = (self.height * 100.).round().max(1.) * 0.01;
-        let step = 0.12;
-        let high = ((height.ln() / step).round() * step).exp();
+        let high = ((height.ln() / 0.12).round() * 0.12).exp();
         let tree = Self::new(self.kind, self.kind.growth[0], (high * 100.).round() * 0.01);
         (tree, looks % 2)
     }
-    /// Count of attached leaves and length of a full frond at this age of a palm.
-    /// Use height to recover age so a compact stand and a live tree agree.
+    /// The age follows from the height, so that a compact stand and a live tree agree.
     pub(crate) fn fronds(&self) -> Fronds {
         let early = self.kind.growth[1];
         let years = if self.height < BUD {
@@ -376,8 +338,7 @@ impl Tree {
             .max(0.)
             .powf(2. * self.kind.taper + 1.)
     }
-    /// Share of the crown that a whole tree has above a height. It is a cone, widest at
-    /// its base.
+    /// Share of the crown that a whole tree has above a height. It is a cone, widest at its base.
     fn above(&self, z: f64) -> f64 {
         let (base, h) = (self.crown_base(), self.grew());
         (1. - (z - base).max(0.) / (h - base).max(1e-6))
@@ -441,21 +402,21 @@ impl Tree {
         // Of one that lost all of its crown a little is left, stubs.
         (self.height - self.crown_base()).max(0.1 * self.height)
     }
-    /// Overall height used for visibility. The stem of a palm stops at
-    /// the growing point. Upright, unfolding leaves project above it.
+    /// Its height with the young leaves that stand up over the stem of a palm.
     pub fn crown_top(&self) -> f64 {
-        if self.kind.palm > 0. {
-            self.height + 0.87 * self.fronds().length
-        } else {
-            self.height
-        }
+        let palm = self.kind.palm > 0.;
+        self.height
+            + if palm {
+                0.87 * self.fronds().length
+            } else {
+                0.
+            }
     }
     pub fn crown_width(&self) -> f64 {
         if self.kind.palm > 0. {
             return self.kind.width[0] * self.fronds().length / 5.1;
         }
-        // The intercept of a fit to breast-height diameters cannot describe
-        // a seedling. Allow the many canes of a stool to spread farther.
+        // The fit cannot describe a seedling, and the many canes of a stool spread farther.
         let full = 1. + 0.35 * self.young();
         let width = full * self.wider() * (self.kind.width[0] + self.kind.width[1] * self.dbh);
         let spread = if self.kind.shape == "hazel" { 1.6 } else { 1.1 };
@@ -467,12 +428,9 @@ impl Tree {
             return 1.;
         }
         let long = self.crown_length();
-        // Greenhill 1881 for a uniform rod.
-        // It grew on Earth, and stays as it grew.
-        let least = 1.274
-            * (self.kind.green * STANDARD_GRAVITY / self.kind.stiffness).sqrt()
-            * long.powf(1.5);
-        let thick = self.kind.limb * least;
+        // Greenhill 1881 for a uniform rod, under the gravity in which it grew.
+        let heavy = (self.kind.green * STANDARD_GRAVITY / self.kind.stiffness).sqrt();
+        let thick = self.kind.limb * (1.274 * heavy * long.powf(1.5));
         (self.diameter(self.height - long) / thick).powi(2).max(1.)
     }
     /// Stem and crown mass between two heights.
@@ -490,30 +448,23 @@ impl Tree {
         }
         self.crown_mass() * (self.above(low) - self.above(high)) / all
     }
-    /// Height of the centre of the mass above a height.
-    pub fn centre_above(&self, low: f64) -> f64 {
-        let n = 200;
-        let dz = (self.height - low) / n as f64;
-        (0..n)
-            .map(|i| low + i as f64 * dz)
-            .map(|z| self.mass_between(z, z + dz) * (z + 0.5 * dz))
-            .sum::<f64>()
-            / self.mass_between(low, self.height)
-    }
+    /// Height of the centre of its mass.
     pub fn centre(&self) -> f64 {
-        self.centre_above(0.)
+        const PARTS: usize = 200;
+        let dz = self.height / PARTS as f64;
+        let one = |i| {
+            let z = i as f64 * dz;
+            self.mass_between(z, z + dz) * (z + 0.5 * dz)
+        };
+        (0..PARTS).map(one).sum::<f64>() / self.mass_between(0., self.height)
     }
     /// Moment that breaks the stem, or its limbs together, at a height.
     pub fn breaks_at(&self, z: f64) -> f64 {
-        let split = if z > self.height - self.crown_length() {
-            self.limbs()
-        } else {
-            1.
-        };
+        let forks = z > self.height - self.crown_length();
+        let split = if forks { self.limbs() } else { 1. };
         PI / 32. * self.kind.rupture * self.sound() * self.diameter(z).powi(3) / split.sqrt()
     }
-    /// Reach for waking and finding guests. Fronds rise and fall from a
-    /// short collar at the top. A cone ending at the bud misses them.
+    /// How far the fronds of a palm reach beyond the cone that ends at its bud.
     pub(crate) fn frond_reach(&self, high: f64) -> f64 {
         if self.kind.palm > 0. && high >= self.height - 0.55 {
             1.12 * self.fronds().length + 0.15
@@ -535,8 +486,7 @@ impl Tree {
         let above = |z: f64| (self.height - z).clamp(0., long).powi(2);
         0.5 * self.crown_width() / long * (above(low) - above(high))
     }
-    /// Drag coefficient of the crown in a fluid. Twigs fold with the pressure on
-    /// them, so water does to them at 0.35 m/s what air does at 10.
+    /// Drag coefficient of the crown in a fluid. Twigs fold with the pressure on them.
     pub fn drag(&self, speed: f64, density: f64) -> f64 {
         let [c, n] = self.kind.drag;
         // Bare trees keep 0.2 of their area (HWIND, birch in winter).

@@ -1,5 +1,4 @@
-//! A tree that something moved, or a part of one, between its body and the
-//! ground.
+//! A tree that something moved, or a part of one, between its body and the ground.
 use super::{
     Cuts,
     drawn::{Bow, Break, Edge},
@@ -10,64 +9,54 @@ use crate::{
     around::{Around, Bed, Form, Shape},
     grove::{Name, Stem},
     math::*,
-    moving::{Books, Link, Moving, Touch},
+    moving::{AT_CUT, Books, Link, Moving, Touch},
     species::Tree,
 };
 use oxel_ground::{CELL, Clod, Contact, Land, Location, Plate};
 use oxel_systems::{Air, Field, Slot, Time};
 
-/// The edge of a plate has risen by this share of its radius once its soil begins to come
-/// out of the ground for good.
+/// Share of its radius by which the edge of a plate has risen once its soil comes out for good.
 const LIFTS: f64 = 0.12;
-/// Soil that a plate has raised by this has come loose from the ground below, m. It cracks at
-/// 5 mm at the edge (Coutts 1986), and until here it falls back.
+/// Soil raised by this has come loose, m. Before it falls back, though it cracks at 5 mm (Coutts
+/// 1986).
 const LOOSE: f64 = 0.08;
-/// And this long, s. A stump that a wheel or an axle tips over sinks back as soon as that has
-/// passed, with all of its soil.
+/// And this long, s. A stump that a wheel tips over sinks back sooner, with all of its soil.
 const HANGS: f64 = 0.3;
 /// Of the plate at least this much more comes out at a time, m, which is a cell of the ground.
 const SLICE: f64 = CELL;
 /// What sinks into the ground by less leaves no mark on it, m.
 const MARKS: f64 = 0.002;
-/// A stem that is no higher above the ground than this asks for its finest cells, m. Its limbs
-/// do not need them.
+/// A stem that is no higher above the ground than this asks for its finest cells, m.
 const NEARS: f64 = 1.;
 /// Longest time for which a contact waits until it presses the ground, s.
 const WAITS: f64 = 0.25;
-/// Way on the ground, and through water, on which a plate loses 63 % of its
-/// soil, m. Guesses: nobody has measured either.
+/// Way on the ground, and through water, on which a plate loses 63 % of its soil, m. Guesses.
 const RUBS_OFF: f64 = 8.;
 const WASHES_OFF: f64 = 60.;
-/// A sleeper wakes where the ground, the water or its flow differ by this from the
-/// middle of what it has lain through, m and m/s.
+/// A sleeper wakes where ground, water or flow differ by this from the middle of their past.
 const STIR: f64 = 0.03;
 const FLOWS: f64 = 0.15;
 /// Time in which the wind gets hold of a tree that was only a stem, s.
 const RAMP: f64 = 3.;
-/// The same for one that a gust woke, and has bent already, and its damping meanwhile over
-/// its own: 0.7 of the critical one, with which nothing swings past its place.
+/// The same for one that a gust woke and has bent already, and its damping meanwhile over its own,
+/// with which nothing swings past its place.
 const SEIZES: f64 = 1.;
 const SEIZED: f64 = 23.;
 /// Time in which the drawn sway of a stem leaves a tree that no longer stands, s.
 const FADES: f64 = 0.5;
 /// A tree that still stands this long after the last touch is left alone, s.
 const HOLDS: f64 = 12.;
-/// Damping of a tree that has stood through, over its own. It brings the tree to
-/// rest in a few seconds, so that it can be a stem again. What it did before
-/// that is untouched.
+/// Damping over its own that brings a tree to rest once it has stood through.
 const CALM: f64 = 8.;
-/// What lies and is slower than this for so long has come to rest, m/s and s: a crown that
-/// only trembles in the wind. A jolt sets that time back, not to its beginning.
+/// What lies and is slower than this for so long has come to rest, m/s and s. A jolt costs time.
 const LIES: [f64; 2] = [0.05, 1.5];
 const JOLTS: f64 = 4.;
-/// So has what trembles in place: none of its joints has gone farther than this for so long,
-/// m and s.
+/// So has what trembles: none of its joints has gone farther than this for so long, m and s.
 const DRIFTS: [f64; 2] = [0.06, 2.];
 
-/// A place under a sleeper, and the least and the most of what it has lain through
-/// there: height of the ground, depth of the water and its flow. A pond swings for
-/// minutes. A trunk that fell asleep on a crest woke in each trough.
-struct Seen {
+/// A place under a sleeper, and the least and the most of its ground, water and flow so far: a pond
+/// swings for minutes, and a trunk must not wake in each trough.
+pub(super) struct Seen {
     at: Location,
     past: [[f64; 4]; 2],
 }
@@ -103,19 +92,16 @@ fn beyond([ground, water, x, z]: [f64; 4]) -> bool {
 pub struct Canopy {
     /// Height of its tallest trees, m.
     pub(super) top: f64,
-    /// How fast the wind falls below that: by a factor of e over the height of
-    /// the canopy at 1. A lone tree has 0.
+    /// How fast the wind falls below that, by a factor of e over its height at 1. A lone tree has
+    /// 0.
     pub(super) thick: f64,
 }
 impl Canopy {
     /// All trees of an area in m².
     pub fn of<'a>(trees: impl Iterator<Item = &'a Tree>, area: f64) -> Self {
-        // The crowns take the wind's push out of it layer by layer, which leaves
-        // an exponential profile (Inoue 1963). Friction speed over the speed at
-        // the top is 0.3 in dense stands of any kind (Raupach 1996). That is the
-        // mean. Gusts sweep deeper: the largest moment on a stem within a forest
-        // is 5 times its mean (Gardiner 1997), where the gusts of open land make
-        // 2 of it. Half the exponent leaves that much more.
+        // Crowns leave an exponential profile (Inoue 1963) with a friction speed of 0.3 over that
+        // at the top (Raupach 1996). Gusts sweep deeper (Gardiner 1997), for which half the
+        // exponent stands.
         const RUBS: f64 = 0.3;
         const SWEEPS: f64 = 0.5;
         let mut stand = Self::default();
@@ -151,6 +137,30 @@ impl Canopy {
     }
 }
 
+/// What a saved tree keeps of what it went through.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+pub struct Past {
+    pub draw: Draw,
+    /// Share of the wind that it feels, and of the sway of a stem that pictures add to its own.
+    pub gust: f64,
+    pub sways: f64,
+    /// Fastest wind that it has stood, m/s.
+    pub stood: f64,
+    /// The wind woke it.
+    pub blown: bool,
+    /// What the stem had stored as it broke last, J.
+    pub tears: f64,
+    /// What came out of its pit, which began on this side and has come so far, m from the middle.
+    pub pit: (DVec3, f64),
+    pub clod: Option<Clod>,
+    /// Time for which its plate has been up, s, and the volume of all that came out.
+    pub up: f64,
+    pub dug: f64,
+    /// What [`crate::Roots::gave`] said last, while it had roots in the ground.
+    pub gave: [f64; 2],
+    /// Share of the clod that is due to fall off.
+    pub loose: f64,
+}
 pub struct Piece {
     pub name: Name,
     pub seed: u64,
@@ -160,56 +170,34 @@ pub struct Piece {
     pub body: Moving,
     /// Its metres count from here. Heights are elevations.
     pub origin: Location,
-    /// What it took out of its pit, which began on this side and has come so far, m from the
-    /// middle against that way, and the volume of all that came out.
-    pub clod: Option<Clod>,
-    pub(super) pit: (DVec3, f64),
-    /// Time for which its plate has been up, s.
-    pub(super) up: f64,
-    pub(super) dug: f64,
-    /// What [`crate::Roots::gave`] said last, while it had roots in the ground.
-    pub(super) gave: [f64; 2],
-    /// What the stem had stored as it broke last, J.
-    pub tears: f64,
-    /// Share of the clod that is due to fall off.
-    pub(super) loose: f64,
+    pub past: Past,
     /// The piece on whose end this one still stands.
     pub perch: Option<Slot>,
-    /// Pieces of other trees that it touched when it moved last, and the largest push of others
-    /// that it slept under, N.
+    /// Pieces of other trees that it touched last, and the largest push that it slept under, N.
     pub mates: Vec<Slot>,
     pub bears: f64,
     /// The stand in which it grew.
     pub canopy: Canopy,
-    /// Share of the wind that it feels, and of the sway of a stem that pictures
-    /// add to what it does itself.
-    pub gust: f64,
-    pub(super) sways: f64,
-    /// Seconds since anything but wind and water touched it, and since it was
-    /// last seen moving.
+    /// Seconds since anything but wind and water touched it, and since it was last seen moving.
     pub alone: f64,
     /// Where its joints were when it last went on, and the time since, s.
-    stays: (Vec<DVec3>, f64),
+    pub(super) stays: (Vec<DVec3>, f64),
     pub still: f64,
-    /// Fastest wind that it has stood, m/s.
-    pub stood: f64,
     /// The bed below each of its spots that was close to the ground.
-    under: Vec<Option<Felt>>,
+    pub(super) under: Vec<Option<Felt>>,
     pub asleep: bool,
     /// What a sleeper has to know of the ground, or the last one had.
-    seen: Vec<Seen>,
+    pub(super) seen: Vec<Seen>,
     /// Time for which it owes the ground its loads, s.
     pub due: f64,
     /// Time by which it lags behind the world, s.
     pub owes: f64,
-    /// What it will be at the end of a step that is longer than a tick, and how
-    /// long that is, s. Pictures show it on its way there.
+    /// What it will be at the end of a step longer than a tick, and how long that is, s.
     pub next: Option<(Box<Moving>, f64)>,
     /// Ground below its roots when they last looked, and the time since, s.
     pub stamp: u64,
-    looked: f64,
-    roots_dirty: bool,
-    pub draw: Draw,
+    pub(super) looked: f64,
+    pub(super) roots_dirty: bool,
     /// Its lower and its upper end.
     pub ends: [Edge; 2],
     /// Only a stem that has met a saw pays for keeping its profile.
@@ -218,8 +206,6 @@ pub struct Piece {
     pub worked: Option<Time>,
     pub breaks: [Option<Break>; 2],
     pub bow: Bow,
-    /// The wind woke it.
-    pub blown: bool,
 }
 impl Piece {
     pub fn new(stem: &Stem, body: Moving, origin: Location) -> Self {
@@ -231,23 +217,27 @@ impl Piece {
             leans: stem.leans,
             body,
             origin,
-            clod: None,
-            pit: (DVec3::X, f64::INFINITY),
-            up: 0.,
-            dug: 0.,
-            gave: [0.; 2],
-            tears: 0.,
-            loose: 0.,
+            past: Past {
+                draw: Draw(seed),
+                gust: 0.,
+                sways: 1.,
+                stood: 0.,
+                blown: false,
+                tears: 0.,
+                pit: (DVec3::X, f64::INFINITY),
+                clod: None,
+                up: 0.,
+                dug: 0.,
+                gave: [0.; 2],
+                loose: 0.,
+            },
             perch: None,
             mates: vec![],
             bears: 0.,
             canopy: Canopy::default(),
-            gust: 0.,
-            sways: 1.,
             alone: 0.,
             stays: (vec![], 0.),
             still: 0.,
-            stood: 0.,
             under: vec![],
             asleep: false,
             seen: vec![],
@@ -257,13 +247,11 @@ impl Piece {
             stamp: 0,
             looked: 0.,
             roots_dirty: false,
-            draw: Draw(seed),
             ends: Default::default(),
             sawing: None,
             end_cuts: Default::default(),
             worked: None,
             breaks: [None; 2],
-            blown: false,
             bow: Bow::new(&tree, super::looks(seed)),
         }
     }
@@ -282,37 +270,41 @@ impl Piece {
         self.next = None;
         let last = std::mem::replace(&mut self.ends[1], cut);
         let broke = (cut == Edge::Torn).then(|| Break {
-            energy: self.tears,
+            energy: self.past.tears,
             long: self.body.splits[1],
             age: 0.,
         });
         let breaks = [broke, std::mem::replace(&mut self.breaks[1], broke)];
         let high = top.span()[0];
-        let profile = self
-            .sawing
-            .take_if(|w| (w.height() - high).abs() < 1e-5)
-            .map(|w| Box::new(w.cuts));
+        let done = self.sawing.take_if(|w| (w.height() - high).abs() < AT_CUT);
+        let profile = done.map(|w| Box::new(w.cuts));
         let sawing = self.sawing.take_if(|w| w.height() > high);
         let end_cuts = [
             profile.clone(),
             std::mem::replace(&mut self.end_cuts[1], profile),
         ];
-        let seed = self.draw.next().to_bits();
+        let new = Self::new(&self.grew(), top, self.origin);
         Self {
             perch: Some(own),
             canopy: self.canopy,
-            gust: self.gust,
-            sways: self.sways,
-            stood: self.stood,
+            past: Past {
+                draw: Draw(self.past.draw.next().to_bits()),
+                gust: self.past.gust,
+                sways: self.past.sways,
+                stood: self.past.stood,
+                ..new.past
+            },
             owes: self.owes,
-            draw: Draw(seed),
             ends: [cut, last],
             sawing,
             end_cuts,
             breaks,
-            blown: self.blown,
-            ..Self::new(&self.grew(), top, self.origin)
+            ..new
         }
+    }
+    /// Whether no part of its stem is missing.
+    pub fn is_whole(&self) -> bool {
+        self.body.span() == [0., self.body.tree.height]
     }
     /// The tree that it was before anything happened to it.
     pub(super) fn grew(&self) -> Stem {
@@ -328,7 +320,7 @@ impl Piece {
     pub fn wake(&mut self) {
         (self.asleep, self.still, self.alone) = (false, 0., 0.);
         self.stays = (vec![], 0.);
-        self.blown = false;
+        self.past.blown = false;
         self.body.calm(1.);
     }
     /// Stands on its own roots, however crooked.
@@ -336,8 +328,8 @@ impl Piece {
         self.body.is_rooted() && self.body.strayed() < 0.25 && self.body.lean() < 0.5
     }
 
-    /// Everything around it at the start of a tick. `perch` is the end on which
-    /// it stands and the radius of that.
+    /// Everything around it at the start of a tick. `perch` is the end on which it stands, and its
+    /// radius.
     pub fn look(
         &mut self,
         land: &mut Land,
@@ -349,9 +341,8 @@ impl Piece {
         let links = self.body.links.len();
         let rim = 2 * links + 1;
         let held = self.body.is_rooted() && self.body.strayed() < 0.2;
-        let (middle, _) = self.middle();
-        let (origin, gust) = (self.origin, self.gust);
-        let mut stood = self.stood;
+        let middle = self.place(self.middle().0);
+        let (origin, past) = (self.origin, &mut self.past);
         let mut on_perch = false;
         let body = &self.body;
         let mut beds: Vec<Bed> = Vec::with_capacity(spots.len());
@@ -363,8 +354,8 @@ impl Piece {
             }
             let link = &body.links[(i / 2).min(links - 1)];
             let there = origin.translated(p.to_array());
-            // What flies over the ground needs no more than the lie of the land, and what lies
-            // on it has looked at its bed before.
+            // What flies needs no more than the lie of the land, and what lies has looked at its
+            // bed before.
             let mut seen = land.glance(there);
             let low = p.y - seen.height < NEARS;
             let stamp = land.stamp(there.cell.map(|c| c >> 4));
@@ -373,10 +364,8 @@ impl Piece {
             if low && known.is_none() {
                 seen = land.sample(there);
             }
-            let (mut bed, flow) = site::bed(&seen, p);
-            if let Some(known) = known {
-                bed = known.bed;
-            }
+            let (bed, flow) = site::bed(&seen, p);
+            let mut bed = known.map_or(bed, |f| f.bed);
             if let Some((end, radius)) = perch.filter(|_| i == 0)
                 && (p - end).with_y(0.).length() < radius
             {
@@ -393,15 +382,14 @@ impl Piece {
             if i < rim && i % 2 == 1 {
                 water.push(flow);
                 let blows = self.canopy.wind(air, there, (p.y - bed.at.y).max(0.1), t);
-                if gust >= 1. && 2 * i > rim {
-                    stood = stood.max(blows.length());
+                if past.gust >= 1. && 2 * i > rim {
+                    past.stood = past.stood.max(blows.length());
                 }
-                wind.push(gust * blows);
+                wind.push(past.gust * blows);
             }
             beds.push(bed);
         }
         if !close.is_empty() {
-            let middle = self.place(middle);
             let (felt, body) = (&mut self.under, &mut self.body);
             felt.resize(spots.len(), None);
             land.meet(middle, |ground, chart| {
@@ -412,31 +400,28 @@ impl Piece {
                     if let Some(rose) = felt[i].and_then(|f| f.rose(at, bed)) {
                         body.lies_on(i, rose);
                     }
-                    felt[i] = Some(Felt {
-                        at,
-                        stamp,
-                        bed: *bed,
-                    });
+                    let bed = *bed;
+                    felt[i] = Some(Felt { at, stamp, bed });
                 }
             });
         }
-        self.stood = stood;
-        if !on_perch {
-            self.perch = None;
+        self.perch = self.perch.filter(|_| on_perch);
+        Around {
+            beds,
+            water,
+            wind,
+            gravity: STANDARD_GRAVITY,
         }
-        Around::from(beds, water, wind)
     }
 
-    /// Give the ground and the water what they gave to it since the last time, the other way
-    /// round. Returns what the ground had given. Of the contacts that leave a mark only as many
-    /// as there is `room` for go into the ground now, and the others when they have waited for
-    /// a while.
+    /// Give ground and water what they gave to it, the other way round, and return what the ground
+    /// had given. Only as many contacts as there is `room` for leave a mark now, and the others
+    /// later.
     pub fn hand(&mut self, land: &mut Land, room: &mut usize) -> DVec3 {
         if std::mem::take(&mut self.due) == 0. {
             return DVec3::ZERO;
         }
-        let (middle, _) = self.middle();
-        let (origin, middle) = (self.origin, self.place(middle));
+        let (origin, middle) = (self.origin, self.place(self.middle().0));
         let ends = self.body.joints();
         // Roots pull at soil that they do not leave a mark on.
         let mut borne = self.body.books.roots;
@@ -449,12 +434,11 @@ impl Piece {
                 if *room == 0 && touch.long < WAITS {
                     continue;
                 }
-                match load(touch, shift, &*ground) {
-                    Some(contact) => {
-                        ground.apply(contact);
-                        *room = room.saturating_sub(1);
-                    }
-                    None => held -= touch.gave,
+                if let Some(contact) = load(touch, shift, &*ground) {
+                    ground.apply(contact);
+                    *room = room.saturating_sub(1);
+                } else {
+                    held -= touch.gave;
                 }
                 borne += touch.gave;
                 (touch.gave, touch.long) = (DVec3::ZERO, 0.);
@@ -464,8 +448,7 @@ impl Piece {
                 if wet == DVec3::ZERO {
                     continue;
                 }
-                // One cell of water takes only so much, so all along the stem
-                // get their share.
+                // One cell of water takes only so much, so all along the stem get their share.
                 let parts = ((link.long / CELL).ceil()).clamp(1., 16.);
                 let give = -wet.with_y(0.) / parts;
                 for k in 0..parts as usize {
@@ -480,8 +463,8 @@ impl Piece {
         borne
     }
 
-    /// Take the soil between the roots out of the ground as the plate rises, lay
-    /// it back where the tree sinks back, and lose it on the way.
+    /// Take the soil between the roots out of the ground as the plate rises, and lose it on the
+    /// way.
     pub fn carry(&mut self, land: &mut Land, dt: f64) {
         let Some(plate) = &self.body.plate else {
             return;
@@ -489,49 +472,45 @@ impl Piece {
         let (radius, depth, home) = (plate.radius, plate.depth, self.place(plate.home));
         let rooted = plate.roots.is_some();
         if let Some(roots) = &plate.roots {
-            self.gave = roots.gave();
+            self.past.gave = roots.gave();
         }
         // It springs back as long as most of its roots hold.
-        let gave = self.gave[0] + self.gave[1] > 0.5;
+        let gave = self.past.gave[0] + self.past.gave[1] > 0.5;
         let lifts = self.body.plate_lift() / radius;
-        self.up = if lifts > LIFTS { self.up + dt } else { 0. };
-        if self.pit.1 > -radius && self.body.tree.dbh > 0. {
+        self.past.up = if lifts > LIFTS { self.past.up + dt } else { 0. };
+        if self.past.pit.1 > -radius && self.body.tree.dbh > 0. {
             let raised = self.body.raised(LOOSE);
-            if self.clod.is_none()
-                && let Some((way, _)) = raised
-            {
-                self.pit.0 = way;
+            if let Some((way, _)) = raised.filter(|_| self.past.clod.is_none()) {
+                self.past.pit.0 = way;
             }
-            // All of it once it has left, and else from the side that rises to where it still
-            // lies in the ground. It never goes back, or a plate that rocks would close and
-            // open the pit with each swing.
-            let way = self.pit.0;
+            // All of it once it has left, and else from the side that rises. It never goes back, or
+            // a plate that rocks would close and open the pit with each swing.
+            let way = self.past.pit.0;
             let to = match raised {
                 _ if !rooted => -radius,
                 Some((up, from)) if up.dot(way) > 0.5 => from.max(-radius),
                 _ => f64::INFINITY,
             };
-            let begins = !rooted || self.clod.is_some() || (self.up > HANGS && gave);
-            let from = self.pit.1.min(radius);
+            let begins = !rooted || self.past.clod.is_some() || (self.past.up > HANGS && gave);
+            let from = self.past.pit.1.min(radius);
             if begins && (to < from - SLICE || (to <= -radius && from > to)) {
                 let part = land.lift_where(home, radius, depth, |x, z| {
                     let at = dvec3(x, 0., z).dot(way);
                     // The last slice has no end, for cells at the edge lie a little beyond.
                     (at < from || from >= radius) && (at >= to || to <= -radius)
                 });
-                self.pit.1 = to;
-                self.dug += part.soil.iter().sum::<f64>();
-                let clod = match self.clod.take() {
-                    Some(clod) => joined(clod, part),
-                    None => part,
-                };
+                self.past.pit.1 = to;
+                self.past.dug += part.soil.iter().sum::<f64>();
+                let clod = self.past.clod.map_or(part, |clod| joined(clod, part));
                 if to <= -radius {
                     self.body.weigh(clod.mass());
                 }
-                self.clod = Some(clod);
+                self.past.clod = Some(clod);
             }
         }
-        let Some(clod) = &mut self.clod else { return };
+        let Some(clod) = &mut self.past.clod else {
+            return;
+        };
         if rooted || clod.mass() < 1. {
             return;
         }
@@ -539,7 +518,7 @@ impl Piece {
         let speed = self.body.speed.length();
         let at = self.origin.translated(foot.to_array());
         let s = land.sample(at);
-        let past = if s.water > 0.5 * radius {
+        let wears = if s.water > 0.5 * radius {
             let [x, z] = s.flow;
             (dvec3(x, 0., z) - self.body.speed).length() / WASHES_OFF
         } else if foot.y - s.height < 1.2 * radius {
@@ -547,29 +526,26 @@ impl Piece {
         } else {
             0.
         };
-        if past * dt > 1e-5 {
-            self.loose += past * dt;
+        if wears * dt > 1e-5 {
+            self.past.loose += wears * dt;
         }
-        if self.loose > 0.05 {
-            let part = clod.split(1. - (-self.loose).exp());
-            self.loose = 0.;
+        if self.past.loose > 0.05 {
+            let part = clod.split(1. - (-std::mem::take(&mut self.past.loose)).exp());
             land.lay(part, at, radius);
-            let rest = clod.mass();
-            self.body.weigh(rest);
+            self.body.weigh(clod.mass());
         }
     }
 
-    /// Its plate has come to rest where it grew, so its soil fills the pit again. Not before,
-    /// or a plate that rocks would close and open the ground with each swing.
+    /// Its plate has come to rest where it grew, so its soil fills the pit again.
     pub fn fill(&mut self, land: &mut Land) {
         let back = |r: f64| self.body.plate_lift() / r < 0.3 * LIFTS;
         if let Some(plate) = &self.body.plate
             && plate.roots.is_some()
             && back(plate.radius)
-            && let Some(clod) = self.clod.take()
+            && let Some(clod) = self.past.clod.take()
         {
             land.lay_back(clod, self.place(plate.home), plate.radius);
-            (self.pit.1, self.dug) = (f64::INFINITY, 0.);
+            (self.past.pit.1, self.past.dug) = (f64::INFINITY, 0.);
         }
     }
 
@@ -579,28 +555,28 @@ impl Piece {
         self.looked = f64::INFINITY;
     }
 
-    /// Somebody digs at its roots, or water comes to them. Twice a second is
-    /// enough.
+    /// Somebody digs at its roots, or water comes to them. Twice a second is enough.
     pub fn regrow(&mut self, land: &Land, dt: f64, grip: f64) {
         self.looked += dt;
-        if (!self.roots_dirty && self.looked < 0.5) || self.clod.is_some() || !self.body.is_rooted()
-        {
+        let plate = self.body.plate.as_ref().filter(|p| p.roots.is_some());
+        let Some(plate) = plate.filter(|_| self.past.clod.is_none()) else {
+            return;
+        };
+        if !self.roots_dirty && self.looked < 0.5 {
             return;
         }
+        let at = self.place(plate.home);
         self.looked = 0.;
-        let home = self.body.plate.as_ref().expect("roots").home;
-        let at = self.place(home);
         if self.roots_dirty || land.stamp(at.cell.map(|c| c >> 4)) > self.stamp {
             self.roots_dirty = false;
             self.stamp = land.serial();
             let gravity = self.body.gravity();
-            self.body
-                .regrow(site::roots(land, &self.body.tree, at, gravity, grip));
+            let roots = site::roots(land, &self.body.tree, at, gravity, grip);
+            self.body.regrow(roots);
         }
     }
-    /// A stretch of a stem as another tree finds it, half as long as this, m. Wood that is
-    /// pressed across its grain gives 10 N/mm² times its thickness (Lundström 2009), and two of
-    /// them half of that.
+    /// A stretch of a stem as another tree finds it, half as long as this, m. Wood gives 10 N/mm²
+    /// across its grain (Lundström 2009), and two of them half of that.
     pub fn bar(half: f64, radius: f64, crushes: f64, springs: f64, grip: f64) -> Shape {
         let inner = (half - radius).max(0.);
         Shape {
@@ -617,7 +593,7 @@ impl Piece {
     }
     /// Something else pulls at it from now on, m/s².
     pub fn weighs(&mut self, land: &Land, gravity: f64, grip: f64) {
-        (self.next, self.stood) = (None, 0.);
+        (self.next, self.past.stood) = (None, 0.);
         self.body.feel(gravity);
         if let Some(plate) = self.body.plate.as_ref().filter(|p| p.roots.is_some()) {
             let roots = site::roots(land, &self.body.tree, self.place(plate.home), gravity, grip);
@@ -637,10 +613,10 @@ impl Piece {
     /// What `gust` and `sways` are after a time.
     pub(super) fn felt(&self, dt: f64) -> [f64; 2] {
         let to = if self.is_calm() { 0. } else { 1. };
-        let ramp = if self.blown { SEIZES } else { RAMP };
-        let gust = self.gust + (to - self.gust).clamp(-dt / RAMP, dt / ramp);
+        let ramp = if self.past.blown { SEIZES } else { RAMP };
+        let gust = self.past.gust + (to - self.past.gust).clamp(-dt / RAMP, dt / ramp);
         let to = if self.stands() { 1. - gust } else { 0. };
-        let sways = self.sways + (to - self.sways).clamp(-dt / FADES, dt / FADES);
+        let sways = self.past.sways + (to - self.past.sways).clamp(-dt / FADES, dt / FADES);
         [gust, sways]
     }
     /// Note how the tick went. True once it has lain or stood still for a second.
@@ -649,7 +625,7 @@ impl Piece {
         let lies = !self.stands() && self.body.lean() > 1.;
         // Where little pulls at it, it stops for longer before it goes on.
         let slower = (STANDARD_GRAVITY / self.body.gravity()).sqrt().max(1.);
-        let (slow, long) = if lies { (LIES[0], LIES[1]) } else { (0.01, 1.) };
+        let [slow, long] = if lies { LIES } else { [0.01, 1.] };
         let long = slower * long;
         self.still = match (self.body.slower(slow) && !held, lies) {
             (true, _) => self.still + dt,
@@ -657,18 +633,18 @@ impl Piece {
             _ => 0.,
         };
         self.alone = if held { 0. } else { self.alone + dt };
-        [self.gust, self.sways] = self.felt(dt);
+        [self.past.gust, self.past.sways] = self.felt(dt);
         for broke in self.breaks.iter_mut().flatten() {
             broke.age += dt;
         }
-        let calm = self.is_calm() && self.gust == 0.;
-        let seized = self.blown && self.gust < 1. && self.stands();
+        let calm = self.is_calm() && self.past.gust == 0.;
+        let seized = self.past.blown && self.past.gust < 1. && self.stands();
         self.body.calm(match (calm, seized) {
             (true, _) => CALM,
             (_, true) => SEIZED,
             _ => 1.,
         });
-        let settles = !self.stands() || !self.mates.is_empty() || self.gust == 0.;
+        let settles = !self.stands() || !self.mates.is_empty() || self.past.gust == 0.;
         let now = self.body.joints();
         let (was, stays) = &mut self.stays;
         let far = |(a, b): (&DVec3, &DVec3)| a.distance(*b) > DRIFTS[0];
@@ -679,7 +655,7 @@ impl Piece {
         }
         let trembles = settles && *stays > slower * DRIFTS[1];
         let bare = self.is_stump();
-        trembles || (self.still > long && (!self.stands() || bare || self.gust == 0.))
+        trembles || (self.still > long && (!self.stands() || bare || self.past.gust == 0.))
     }
     /// From now on only what changes around it wakes it.
     pub fn sleep(&mut self, land: &Land) {
@@ -698,8 +674,7 @@ impl Piece {
         // It has lain here before, and what came since did not move it.
         let near =
             |(s, at): (&Seen, &Location)| DVec3::from_array(at.relative_to(s.at)).length() < STIR;
-        let again = self.seen.len() == around.len() && self.seen.iter().zip(&around).all(near);
-        if again {
+        if self.seen.len() == around.len() && self.seen.iter().zip(&around).all(near) {
             self.seen.iter_mut().for_each(|s| s.see(state(land, s.at)));
         } else {
             self.seen = around.into_iter().map(|at| Seen::new(at, land)).collect();
@@ -717,7 +692,7 @@ impl Piece {
 }
 /// The bed below a spot, for as long as neither has moved.
 #[derive(Clone, Copy)]
-struct Felt {
+pub(super) struct Felt {
     at: DVec3,
     /// The last change of the ground there that it knows of.
     stamp: u64,
