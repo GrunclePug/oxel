@@ -8,7 +8,7 @@ use crate::{
     ground::{self, Ground, Seen, View},
     make::{self, READ, Raster, UNIFORM, WRITE, array_view, buffer_entry},
     meter::Meter,
-    targets::{CASCADES, Tables, pass},
+    targets::{CASCADES, Onto, Tables, pass},
 };
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -268,7 +268,7 @@ impl Under {
         Self {
             groups: frames
                 .each_ref()
-                .map(|frame| tables.below(device, cascade, frame)),
+                .map(|frame| tables.below(device, cascade, frame, 0)),
             layers: layers(&ground),
             press: pipelines.press.clone(),
             ground: ground_view,
@@ -375,7 +375,7 @@ impl Under {
             .into_iter()
             .enumerate()
         {
-            let mut p = pass(cmd, meter, label, Some(&self.layers[k]), None, true);
+            let mut p = pass(cmd, meter, label, &self.layers[k], true);
             p.set_bind_group(0, &self.groups[k], &[]);
             p.set_pipeline(&self.lies);
             ground.draw(&mut p, &around.0[k]);
@@ -386,7 +386,7 @@ impl Under {
             return;
         }
         for (k, label) in ["Undersides", "Farther undersides"].into_iter().enumerate() {
-            let mut p = pass(cmd, meter, label, None, Some(&self.sides[k]), true);
+            let mut p = pass(cmd, meter, label, Onto::depth(&self.sides[k]), true);
             p.set_bind_group(0, &self.groups[k], &[]);
             touch(&mut p, k == 1);
         }
@@ -1455,13 +1455,7 @@ impl Grass {
         meter: &mut Meter,
         clear: bool,
     ) -> RenderPass<'a> {
-        pass(
-            cmd,
-            meter,
-            "Grass in mirrors",
-            Some(&self.colour),
-            Some(&self.depth),
-            clear,
-        )
+        let onto = [&self.colour, &self.depth];
+        pass(cmd, meter, "Grass in mirrors", onto, clear)
     }
 }

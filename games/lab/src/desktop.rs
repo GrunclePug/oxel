@@ -361,14 +361,14 @@ impl Session {
         // The driver wakes up to the end, also when there is no window.
         let instance = instance.take().unwrap_or_else(|panic| resume_unwind(panic));
         let window = Arc::new(window?);
-        let surface = instance.instance().create_surface(window.clone())?;
+        let surface = instance.instance.create_surface(window.clone())?;
         let mut gpu = crate::memory::open(&instance, Some(&surface))?;
         if let Some(folder) = crate::tuning::config() {
             gpu = gpu.with_cache(folder);
         }
         let (mut screen, format) = Screen::linear(
             window.clone(),
-            instance.instance(),
+            &instance.instance,
             &gpu.adapter,
             &gpu.device,
             surface,

@@ -775,6 +775,7 @@ impl Layer {
                     kept,
                     format: 4,
                     tall,
+                    paint: &[],
                 };
                 casters.mesh_caster(gpu, "Level of a crowd", corners, triangles, build)
             })
@@ -907,12 +908,11 @@ impl Pipelines {
         tables: [BindingResource<'_>; 4],
         pictures: [&TextureView; 4],
     ) -> BindGroup {
-        let entries: Vec<_> = tables
-            .into_iter()
-            .chain(pictures.map(BindingResource::TextureView))
-            .chain([BindingResource::Sampler(&self.sampler)])
-            .collect();
-        crate::gpu::group(device, &self.layout, &entries)
+        let [a, b, c, d] = tables;
+        let [e, f, g, h] = pictures.map(BindingResource::TextureView);
+        let smooth = BindingResource::Sampler(&self.sampler);
+        let items = [a, b, c, d, e, f, g, h, smooth];
+        crate::gpu::group(device, &self.layout, &items)
     }
 }
 

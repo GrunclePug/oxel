@@ -1035,7 +1035,7 @@ impl Actors for Figure {
                             corners,
                             &wear.indices,
                             parts.map(|p| p.indices.clone()),
-                            true,
+                            None,
                         ),
                     ));
                 }

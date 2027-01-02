@@ -155,14 +155,7 @@ impl Murk {
         look: &Pipelines,
         lit: &BindGroup,
     ) {
-        let mut p = pass(
-            cmd,
-            meter,
-            "Clouds from above",
-            Some(&self.chart),
-            None,
-            true,
-        );
+        let mut p = pass(cmd, meter, "Clouds from above", &self.chart, true);
         p.set_bind_group(0, lit, &[]);
         if !self.is_empty() {
             p.set_vertex_buffer(0, self.clouds.buffer.slice(..));
@@ -211,7 +204,7 @@ impl Murk {
             p.draw(0..look.corners, 0..self.count);
         }
         drop(p);
-        let mut p = pass(cmd, meter, "Light on them", Some(picture), None, true);
+        let mut p = pass(cmd, meter, "Light on them", picture, true);
         p.set_bind_group(0, lit, &[]);
         p.set_bind_group(1, &gathered.group, &[]);
         p.set_pipeline(&look.light);

@@ -1,7 +1,11 @@
 //! Conservative, two-pass occlusion of indexed instances in reverse Z.
 //! Every instance keeps its number, including the one used for motion.
 //! The only data sent back to the host are optional diagnostic totals.
-use crate::{Amount, Ball, Gpu, Meter, Visibility, gpu::Stream};
+use crate::{
+    Amount, Ball, Gpu, Meter, Visibility,
+    gpu::Stream,
+    make::{at, bound, buffer, compute_pass},
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use std::{
@@ -79,13 +83,9 @@ pub struct Indirect<'a> {
 impl Indirect<'_> {
     pub fn draw(&mut self, p: &mut RenderPass<'_>, count: usize) {
         if count != 0 {
-            p.multi_draw_indexed_indirect(
-                self.commands,
-                u64::from(self.offset) * DRAW,
-                count as u32,
-            );
-            if let Some(late) = self.revealed {
-                p.multi_draw_indexed_indirect(late, u64::from(self.offset) * DRAW, count as u32);
+            for commands in std::iter::once(self.commands).chain(self.revealed) {
+                let at = u64::from(self.offset) * DRAW;
+                p.multi_draw_indexed_indirect(commands, at, count as u32);
             }
             self.offset += count as u32;
         }
@@ -109,11 +109,9 @@ pub(crate) struct Pyramid {
     pub totals: Buffer,
     input: Stream,
     output: [Stream; 2],
-    reduce: ComputePipeline,
+    look: Pipelines,
     tiles: BindGroup,
-    tests: [ComputePipeline; 2],
     groups: Option<[BindGroup; 2]>,
-    thin: ComputePipeline,
     bins: Option<([Buffer; 5], BindGroup)>,
 }
 
@@ -126,20 +124,10 @@ pub(crate) struct Counters {
 fn bindings(
     device: &Device,
     pipeline: &ComputePipeline,
-    items: &[(u32, BindingResource<'_>)],
+    items: &[BindGroupEntry<'_>],
 ) -> BindGroup {
-    let entries: Vec<_> = items
-        .iter()
-        .map(|(binding, v)| BindGroupEntry {
-            binding: *binding,
-            resource: v.clone(),
-        })
-        .collect();
-    device.create_bind_group(&BindGroupDescriptor {
-        label: Some("Occlusion"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &entries,
-    })
+    let layout = pipeline.get_bind_group_layout(0);
+    bound(device, Some("Occlusion"), &layout, items)
 }
 
 #[derive(Clone)]
@@ -152,10 +140,8 @@ pub(crate) struct Pipelines {
 impl Pipelines {
     pub fn new(device: &Device, samples: u32, bins: &str) -> Self {
         let code = include_str!("../shaders/occlusion.wgsl");
-        let single;
         let code = if samples == 1 {
-            single = code.replace("texture_depth_multisampled_2d", "texture_depth_2d");
-            &single
+            &code.replace("texture_depth_multisampled_2d", "texture_depth_2d")
         } else {
             code
         };
@@ -193,14 +179,7 @@ impl Pyramid {
         samples: u32,
         depth: &TextureView,
     ) -> Self {
-        let make = |label, usage, size| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                usage,
-                size,
-                mapped_at_creation: false,
-            })
-        };
+        let make = |label, usage, size| buffer(device, label, size, usage);
         use BufferUsages as U;
         let camera = make(
             "Occlusion camera",
@@ -209,14 +188,13 @@ impl Pyramid {
         );
         let [x, y] = size.map(|n| u64::from(n.div_ceil(32)));
         let depths = make("Farthest depths", U::STORAGE, x * y * (64 + 16 + 4 + 1) * 4);
-        let reduce = pipelines.reduce.clone();
         let tiles = bindings(
             device,
-            &reduce,
+            &pipelines.reduce,
             &[
-                (0, camera.as_entire_binding()),
-                (1, depths.as_entire_binding()),
-                (2, BindingResource::TextureView(depth)),
+                at(0, camera.as_entire_binding()),
+                at(1, depths.as_entire_binding()),
+                at(2, BindingResource::TextureView(depth)),
             ],
         );
         Self {
@@ -224,12 +202,10 @@ impl Pyramid {
             samples,
             camera,
             depths,
-            reduce,
+            look: pipelines.clone(),
             tiles,
             history: false,
-            thin: pipelines.thin.clone(),
             bins: None,
-            tests: pipelines.tests.clone(),
             input: Stream::new(device, "Occlusion boxes", U::STORAGE),
             output: ["First draws", "Revealed draws"]
                 .map(|name| Stream::new(device, name, U::STORAGE | U::INDIRECT)),
@@ -264,32 +240,31 @@ impl Pyramid {
         }
         if changed || self.groups.is_none() {
             let mut entries = vec![
-                (0, self.camera.as_entire_binding()),
-                (1, self.depths.as_entire_binding()),
-                (3, self.input.buffer.as_entire_binding()),
-                (4, self.output[0].buffer.as_entire_binding()),
+                at(0, self.camera.as_entire_binding()),
+                at(1, self.depths.as_entire_binding()),
+                at(3, self.input.buffer.as_entire_binding()),
+                at(4, self.output[0].buffer.as_entire_binding()),
             ];
-            let first = bindings(&gpu.device, &self.tests[0], &entries);
+            let first = bindings(&gpu.device, &self.look.tests[0], &entries);
             entries.extend([
-                (5, self.output[1].buffer.as_entire_binding()),
-                (6, self.totals.as_entire_binding()),
+                at(5, self.output[1].buffer.as_entire_binding()),
+                at(6, self.totals.as_entire_binding()),
             ]);
-            self.groups = Some([first, bindings(&gpu.device, &self.tests[1], &entries)]);
+            self.groups = Some([first, bindings(&gpu.device, &self.look.tests[1], &entries)]);
         }
         if let Some(buffers) = self.list.1.take() {
             if self.bins.as_ref().is_none_or(|(prev, _)| prev != &buffers) {
                 let mut entries = vec![
-                    (0, self.camera.as_entire_binding()),
-                    (1, self.depths.as_entire_binding()),
-                    (6, self.totals.as_entire_binding()),
+                    at(0, self.camera.as_entire_binding()),
+                    at(1, self.depths.as_entire_binding()),
+                    at(6, self.totals.as_entire_binding()),
                 ];
                 entries.extend(
-                    buffers
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| (7 + i as u32, b.as_entire_binding())),
+                    (7..)
+                        .zip(&buffers)
+                        .map(|(i, b)| at(i, b.as_entire_binding())),
                 );
-                let group = bindings(&gpu.device, &self.thin, &entries);
+                let group = bindings(&gpu.device, &self.look.thin, &entries);
                 self.bins = Some((buffers, group));
             }
         } else {
@@ -300,20 +275,14 @@ impl Pyramid {
     }
     fn test(&self, cmd: &mut CommandEncoder, meter: &mut Meter, i: usize) {
         let label = ["Predict visibility", "Confirm visibility"][i];
-        let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some(label),
-            timestamp_writes: meter.compute(label),
-        });
-        p.set_pipeline(&self.tests[i]);
+        let mut p = compute_pass(cmd, label, meter.compute(label));
+        p.set_pipeline(&self.look.tests[i]);
         p.set_bind_group(0, &self.groups.as_ref().expect("prepared draws")[i], &[]);
         p.dispatch_workgroups(self.list.0.len().div_ceil(64) as u32, 1, 1);
     }
     pub fn confirm(&mut self, cmd: &mut CommandEncoder, meter: &mut Meter) {
-        let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Depth pyramid"),
-            timestamp_writes: meter.compute("Depth pyramid"),
-        });
-        p.set_pipeline(&self.reduce);
+        let mut p = compute_pass(cmd, "Depth pyramid", meter.compute("Depth pyramid"));
+        p.set_pipeline(&self.look.reduce);
         p.set_bind_group(0, &self.tiles, &[]);
         let [x, y] = self.size.map(|n| n.div_ceil(32));
         p.dispatch_workgroups(x, y, 1);
@@ -321,11 +290,8 @@ impl Pyramid {
         self.history = true;
         self.test(cmd, meter, 1);
         if let Some((_, group)) = &self.bins {
-            let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Filter plants"),
-                timestamp_writes: meter.compute("Filter plants"),
-            });
-            p.set_pipeline(&self.thin);
+            let mut p = compute_pass(cmd, "Filter plants", meter.compute("Filter plants"));
+            p.set_pipeline(&self.look.thin);
             p.set_bind_group(0, group, &[]);
             p.dispatch_workgroups(256, 1, 1);
         }
@@ -354,12 +320,12 @@ impl Pyramid {
 impl Counters {
     pub fn new(device: &Device) -> Self {
         Self {
-            read: device.create_buffer(&BufferDescriptor {
-                label: Some("Visibility totals"),
-                size: 24,
-                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
+            read: buffer(
+                device,
+                "Visibility totals",
+                24,
+                BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            ),
             busy: Default::default(),
             counts: Default::default(),
         }
@@ -391,22 +357,16 @@ impl Counters {
             if result.is_ok() {
                 if let Ok(data) = read.get_mapped_range(..) {
                     let values: &[u32] = bytemuck::cast_slice(&data);
-                    let hidden = Amount {
-                        pieces: u64::from(values[0]),
-                        triangles: u64::from(values[1]),
+                    let amount = |at: usize, times: u64| Amount {
+                        pieces: times * u64::from(values[at]),
+                        triangles: times * u64::from(values[at + 1]),
                     };
-                    counts.eye.drawn += Amount {
-                        pieces: u64::from(values[2]),
-                        triangles: u64::from(values[3]),
-                    };
-                    counts.shadow.drawn += Amount {
-                        pieces: maps * u64::from(values[4]),
-                        triangles: maps * u64::from(values[5]),
-                    };
+                    let (hidden, drawn) = (amount(0, 1), &mut counts.eye.drawn);
+                    *drawn += amount(2, 1);
+                    drawn.pieces = drawn.pieces.saturating_sub(hidden.pieces);
+                    drawn.triangles = drawn.triangles.saturating_sub(hidden.triangles);
                     counts.eye.hidden = hidden;
-                    counts.eye.drawn.pieces = counts.eye.drawn.pieces.saturating_sub(hidden.pieces);
-                    counts.eye.drawn.triangles =
-                        counts.eye.drawn.triangles.saturating_sub(hidden.triangles);
+                    counts.shadow.drawn += amount(4, maps);
                     *last.lock().expect("visibility counters") = Some(counts);
                 }
                 read.unmap();

@@ -1071,7 +1071,7 @@ impl Actors for Props {
                         corners,
                         &model.indices,
                         std::iter::once(own),
-                        false,
+                        Some(&[]),
                     )
                 });
                 let at = Affine3A::from_scale_rotation_translation(
