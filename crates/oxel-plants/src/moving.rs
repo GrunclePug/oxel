@@ -1009,6 +1009,11 @@ impl Moving {
     pub fn is_held(&self) -> bool {
         self.bumps.iter().any(|b| b.guest & Guest::TREE == 0)
     }
+    /// The bodywork can still be denting a stem as it comes free.
+    /// Let the blow finish on the same spring, with the same dent.
+    pub(crate) fn struck_by_vehicle(&self) -> bool {
+        self.bumps.iter().any(|b| b.guest & Guest::WHEELS != 0)
+    }
     /// The guests by their place that its stem or its limbs touch.
     pub fn touched<'a>(&'a self, guests: &'a [Guest]) -> impl Iterator<Item = usize> + 'a {
         let own = |g: &Guest| self.bumps.iter().any(|b| b.guest == g.name);
@@ -2255,25 +2260,35 @@ impl Moving {
         (force, deep)
     }
 
+    /// The ends of the sound wood on a link, in metres from its foot.
+    /// Splinters of a break give way to anything.
+    pub(crate) fn sound_span(&self, i: usize) -> [f64; 2] {
+        let [low, high] = self.splits.map(|s| FRAYS * s);
+        let long = self.links[i].long;
+        let from = if i == 0 { low.min(0.9 * long) } else { 0. };
+        let to = if i + 1 == self.links.len() {
+            long - high
+        } else {
+            long
+        };
+        if to - from > 0.02 {
+            [from, to]
+        } else {
+            [from, from]
+        }
+    }
     fn meets(&self, p: &Pose, dt: f64, g: &Guest, put: &mut impl FnMut(Force, DVec3, Bump)) {
         /// Speed at which a stem comes out of a shape in which it should not be, m/s.
         const EASES: f64 = 0.3;
-        if g.name & Guest::LIMBS != 0 || (g.name & Guest::WHEELS != 0 && !self.is_rooted()) {
+        if g.name & Guest::LIMBS != 0 {
             return;
         }
-        // Splinters of a break give way to anything.
-        let cut = |i: usize| {
-            let [low, high] = self.splits.map(|s| FRAYS * s);
-            let long = self.links[i].long;
-            let from = if i == 0 { low.min(0.9 * long) } else { 0. };
-            let last = i + 1 == self.links.len();
-            [from, if last { (long - high).max(from) } else { long }]
-        };
+        let cut = |i| self.sound_span(i);
         let ends = |i: usize| cut(i).map(|up| p.foot[i] + up / self.links[i].long * p.reach[i]);
         let near = |i: usize| {
             let mid = 0.5 * (p.foot[i] + p.foot[i + 1]);
             let [from, to] = cut(i);
-            to - from > 0.02 && (mid - g.at).length() <= 0.5 * self.links[i].long + g.size
+            to > from && (mid - g.at).length() <= 0.5 * self.links[i].long + g.size
         };
         for (index, shape) in g.shapes.iter().enumerate() {
             let same = |b: &&Bump| (b.guest, b.shape) == (g.name, index);

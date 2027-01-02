@@ -42,11 +42,14 @@ struct StemMotion {
     pushes: Vec<(f64, Vec<DVec3>)>,
 }
 struct Bar {
+    /// Fractions of the link between which the wood still bears a load.
+    solid: [f64; 2],
     reach: [DVec3; 2],
     roll: f64,
     radius: [f64; 2],
 }
 struct Part {
+    solid: [f64; 2],
     ends: [DVec3; 2],
     arm: DVec3,
     speed: DVec3,
@@ -62,6 +65,9 @@ impl Part {
         let way = b - a;
         let f = ((point - a).dot(way) / way.length_squared()).clamp(0., 1.);
         let across = point - a - f * way;
+        // The lever starts at the joint, even when that end has split.
+        let [low, high] = self.solid;
+        let f = low + f * (high - low);
         (
             f * self.arm + across,
             self.speed + f * self.delta + self.spin.cross(across),
@@ -89,33 +95,38 @@ impl StemMotion {
         }
         [d, v]
     }
-    fn parts(&self, origin: Location, t: f64, dt: f64) -> impl Iterator<Item = Part> + '_ {
+    fn parts(&self, origin: Location, t: f64, dt: f64) -> impl Iterator<Item = (usize, Part)> + '_ {
         let [d, v] = self.change(0, t, dt);
         let [a, b] = self.foot;
         let mut point = DVec3::from_array(self.origin.relative_to(origin)) + a.lerp(b, t) + d;
         let mut speed = (b - a) / dt + v;
-        self.links.iter().enumerate().map(move |(i, link)| {
-            // Interpolate the joints themselves. Even a bar rolling
-            // fast can have an end held still by a line.
-            let [a, b] = link.reach;
-            let [d, w] = self.change(i + 1, t, dt);
-            let drift = (b - a) / dt;
-            let arm = a.lerp(b, t) + d.cross(b);
-            let axis = b.normalize();
-            let spin = axis * link.roll + axis.cross(drift) / b.length() + w;
-            let delta = drift + w.cross(b);
-            let part = Part {
-                ends: [point, point + arm],
-                arm: b,
-                speed,
-                delta,
-                spin,
-                radius: link.radius,
-            };
-            point += arm;
-            speed += delta;
-            part
-        })
+        self.links
+            .iter()
+            .enumerate()
+            .map(move |(i, link)| {
+                // Interpolate the joints themselves. Even a bar rolling
+                // fast can have an end held still by a line.
+                let [a, b] = link.reach;
+                let [d, w] = self.change(i + 1, t, dt);
+                let drift = (b - a) / dt;
+                let arm = a.lerp(b, t) + d.cross(b);
+                let axis = b.normalize();
+                let spin = axis * link.roll + axis.cross(drift) / b.length() + w;
+                let delta = drift + w.cross(b);
+                let part = Part {
+                    ends: link.solid.map(|s| point + s * arm),
+                    solid: link.solid,
+                    arm: b,
+                    speed,
+                    delta,
+                    spin,
+                    radius: link.radius,
+                };
+                point += arm;
+                speed += delta;
+                (i, part)
+            })
+            .filter(|(_, part)| part.ends[0] != part.ends[1])
     }
 }
 
@@ -135,6 +146,7 @@ impl Woods {
                 let p = self.pieces.get(slot).expect("a piece");
                 let trunk = &p.body;
                 if trunk.is_rooted()
+                    || trunk.struck_by_vehicle()
                     || p.origin.chart != v.origin.chart
                     || start.contains_key(&slot)
                 {
@@ -180,10 +192,15 @@ impl Woods {
             let links = body
                 .links
                 .iter()
-                .map(|l| Bar {
-                    reach: [start.at(l.from).1, l.turn].map(|q| q * (l.long * DVec3::Y)),
-                    roll: l.spin.dot(l.axis()),
-                    radius: [l.from, l.from + l.long].map(|z| 0.5 * body.tree.diameter(z)),
+                .enumerate()
+                .map(|(i, l)| {
+                    let span = body.sound_span(i);
+                    Bar {
+                        solid: span.map(|s| s / l.long),
+                        reach: [start.at(l.from).1, l.turn].map(|q| q * (l.long * DVec3::Y)),
+                        roll: l.spin.dot(l.axis()),
+                        radius: span.map(|s| 0.5 * body.tree.diameter(l.from + s)),
+                    }
                 })
                 .collect();
             let at =
@@ -247,7 +264,6 @@ impl Wheels {
             if s.origin.chart == at.chart {
                 let contacts = s
                     .parts(at, *t, self.dt)
-                    .enumerate()
                     .filter_map(|(i, p)| Some((i, test(&p)?, p)));
                 // Adjacent links share a joint. A wheel bears on the most exposed one.
                 if let Some((i, (point, n, gap), part)) =
@@ -289,7 +305,7 @@ impl Obstacles for Wheels {
         let state = self.state.lock().expect("wheel pushes");
         state.1.iter().any(|s| {
             s.origin.chart == at.chart
-                && s.parts(at, state.0, self.dt).any(|p| {
+                && s.parts(at, state.0, self.dt).any(|(_, p)| {
                     p.near(DVec3::splat(reach).length() + p.travel(self.dt))
                         .is_some()
                 })
@@ -361,8 +377,9 @@ impl Obstacles for Wheels {
             }
             let (arm, _) = s
                 .parts(point, *t, self.dt)
-                .nth(body)
+                .find(|(i, _)| *i == body)
                 .expect("the link")
+                .1
                 .at(DVec3::ZERO);
             let du: Vec<_> = s
                 .answer

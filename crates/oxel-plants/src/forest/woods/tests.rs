@@ -75,6 +75,7 @@ fn pair(top: Moving, around: Around, guest: Guest, mut other: Guest) -> HitIslan
             near: vec![1, 0],
             ropes: vec![],
             hard: true,
+            wheels: false,
             since: 0.,
         }],
         bodies: BTreeMap::from([(slot, (top, Location::ZERO))]),
