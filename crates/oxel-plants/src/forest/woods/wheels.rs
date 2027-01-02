@@ -160,6 +160,9 @@ impl Woods {
             let mut cables = self.cables(slot, &ropes, &[], &[]);
             let p = self.pieces.get(slot).expect("a piece");
             let body = &p.body;
+            let Some(answer) = body.response(dt, &Met(&around, &mut [], &mut cables)) else {
+                continue;
+            };
             let bar = |(i, l): (usize, &Link)| {
                 let span = body.sound_span(i);
                 Bar {
@@ -174,7 +177,7 @@ impl Woods {
                 slot,
                 asleep: p.asleep,
                 origin: p.origin,
-                answer: body.response(dt, &Met(&around, &mut [], &mut cables)),
+                answer,
                 foot: [from + start.at(body.span()[0]).0, body.at],
                 links: body.links.iter().enumerate().map(bar).collect(),
                 pushes: vec![],

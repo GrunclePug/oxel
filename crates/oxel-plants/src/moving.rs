@@ -456,16 +456,15 @@ pub(crate) struct Response {
 }
 
 impl Moving {
-    pub(crate) fn response(&self, dt: f64, met: &Met) -> Response {
+    pub(crate) fn response(&self, dt: f64, met: &Met) -> Option<Response> {
         let (u, n) = (self.unknowns(), self.links.len());
         let p = Pose { dt, ..self.now() };
         let mut system = Box::new(System::new(n));
         self.masses(&p, &u, &u, &mut system);
         self.springs(&p, &mut system);
         self.outside(&p, met, &mut system);
-        assert!(system.factor(), "a free stem has positive inertia");
         let arms = p.reach[..n].to_vec();
-        Response { system, arms }
+        system.factor().then_some(Response { system, arms })
     }
 }
 impl Response {
