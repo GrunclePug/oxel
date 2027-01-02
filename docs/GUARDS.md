@@ -1069,6 +1069,18 @@ and independent tyre/rim clearance against the authored concrete profile.
   `obstacles::tests::mobile_mobility_matches_push_and_is_symmetric` and
   `multi_vehicle_advance_and_push_stays_causal` verify symmetry, impulse-response
   consistency, and multi-vehicle causality of constrained mobile obstacles.
+- `oxel-vehicle` → `rigid::contact::tests::a_rim_clears_a_face_that_came_to_rest`
+  checks that the rim clears the distance a surface travels during a tick.
+  Using only the final speed of a log that hit the ground let the rim
+  sink into the wood while the log came to rest.
+- `oxel-bodies` → `traffic::a_felled_pine_carries_the_wheel_at_any_rate` cuts a
+  pine in the forest and lets it settle. The motorcycle and pickup approach
+  under steady throttle, including a 60° approach from rest. A wheel must
+  bear on the stem and climb over it. The stem axis must stay outside the
+  frame and the wheels. The closest approaches at 30 and 240 Hz must agree
+  within the tyre's static deflection.
+  A fallen stem used to see each wheel as a ball fixed to the chassis at
+  ride height. The fork could move the real wheel right through the stem.
 - `vehicles_enter_water_and_banks_without_launching` checks pickup, buggy and
   motorcycle entering the flooded strip, Lake slipway and sandy bank (plus
   motorcycle on the flooded strip at 48 and 80 km/h across 30, 60 and 144 Hz)

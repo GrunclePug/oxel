@@ -61,6 +61,7 @@ pub(super) fn release_speed(aids: &Aids, forward: f64, w: &Wheel) -> f64 {
 #[derive(Clone, Copy)]
 pub(super) struct BodyNormal {
     pub(super) vn: f64,
+    pub(super) drift: f64,
     pub(super) extra_k: f64,
 }
 
@@ -100,8 +101,12 @@ impl<const W: usize> Guide<W> {
         let v = self.stop.speed(m) - c * self.stop.impulse - b * normal.impulse;
         let impulse = |speed: f64, k: f64| {
             let rel = speed - body.vn;
+            // A support can stop a moving obstacle before the end of the tick.
+            // The rubber feels its speed. The rim must clear the distance
+            // the surface actually sweeps, even if it ends the tick at rest.
+            let closing = body.drift - speed;
             ((target - rel) / (k + softness))
-                .max((rim_limit.min((-rel).max(0.)) - rel) / k)
+                .max((rim_limit.min(closing.max(0.)) + closing) / k)
                 .max(0.)
         };
         let mut j = impulse(u, a);

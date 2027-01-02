@@ -392,7 +392,7 @@ impl Press {
 
 /// The share of the way from `a` to `b` that is nearest to a box, or the middle
 /// of the stretch where all are.
-fn nearest(a: DVec3, b: DVec3, low: DVec3, high: DVec3) -> f64 {
+pub(crate) fn nearest(a: DVec3, b: DVec3, low: DVec3, high: DVec3) -> f64 {
     let way = b - a;
     // The distance squared falls and then rises. Its slope is a straight line
     // between the places where the way enters or leaves one of the three slabs.
@@ -451,6 +451,8 @@ impl Guest {
     pub const TREE: u64 = 1 << 63;
     /// And this where the other tree works out how the two stems meet, and only limbs are left.
     pub const LIMBS: u64 = 1 << 62;
+    /// This guest runs the wheel and chassis contact solver.
+    pub(crate) const WHEELS: u64 = 1 << 61;
     pub fn is_tree(&self) -> bool {
         self.name & Self::TREE != 0
     }
