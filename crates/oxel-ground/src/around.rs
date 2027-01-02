@@ -95,13 +95,8 @@ impl Land {
     }
     /// Whether the saved ground of a tile is still being read. Until it is here, a preview
     /// knows how much water a quarter of the tile has, but not in which cells.
-    pub fn previews(&self, _tile: Key) -> bool {
-        #[cfg(feature = "store")]
-        {
-            self.0.map.previews(_tile)
-        }
-        #[cfg(not(feature = "store"))]
-        false
+    pub fn previews(&self, tile: Key) -> bool {
+        self.0.map.previews(tile)
     }
     /// How the soil of a cell stands against something that digs into it.
     /// Nothing for rock, pavement and snow, and where the land is absent.

@@ -144,7 +144,6 @@
    3 crates/oxel-ground/src/atlas/climate/sampling.rs
    4 crates/oxel-ground/src/atlas/leaf.rs
    3 crates/oxel-ground/src/atlas/rubble.rs
-   3 crates/oxel-ground/src/atlas/store/prints.rs
   17 crates/oxel-ground/src/atlas/weathering.rs
    2 crates/oxel-ground/src/blend.rs
    5 crates/oxel-ground/src/blown.rs

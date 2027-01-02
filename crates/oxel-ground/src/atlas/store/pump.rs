@@ -1,10 +1,7 @@
 //! The writer and reader can each be inside a disk call. Neither owns the
 //! simulation's patches, nor holds the pending table during I/O.
 use super::*;
-use std::{
-    collections::VecDeque,
-    sync::{Condvar, OnceLock},
-};
+use std::sync::Condvar;
 
 /// Simulated seconds a waking tile stays on its step-8 preview before
 /// installing exact detail. Measured in elapsed simulation time (never a
@@ -18,157 +15,102 @@ use std::{
 /// continues on the preview without waiting, so the trajectory can differ.
 pub const REVEAL_S: f64 = 0.25;
 
-/// Deterministic stagger between coarser deferred rings at `open_store` (s),
-/// so opening a large saved world spreads outer-ring installs across waves
-/// instead of refining every deferred tile on a single tick.
+/// Time between coarser rings when a world opens (s), so that they are not
+/// all refined in a single tick.
 pub(super) const RING_STAGGER_S: f64 = REVEAL_S * 0.25;
 
-/// Small tolerance on elapsed simulated time comparisons so exact step
-/// multiples (e.g. 15 / 60 s or 36 / 144 s) do not slip one tick from
-/// floating-point rounding.
-const DUE_EPS_S: f64 = 1e-9;
+/// Tolerance on elapsed simulated time, so that exact multiples of a step
+/// do not slip one tick from rounding.
+pub(super) const DUE_EPS_S: f64 = 1e-9;
 
 /// Half-width in tiles of the immediate placement ring loaded synchronously
 /// outside the simulation step (matching `Resolution::default().fine`).
 const PLACE_RING: i128 = 3;
 
-type Reply = Arc<OnceLock<io::Result<Tile>>>;
+pub(super) type Reply = Arc<OnceLock<io::Result<Tile>>>;
 type Request = (Key, Reply);
 #[cfg(test)]
 pub(super) type Deliver = Arc<dyn Fn(Key, io::Result<Tile>, Reply) + Send + Sync>;
 
-struct QueueState {
-    active: VecDeque<Request>,
+/// Shortest queue of active reads that is searched for cancelled ones.
+pub(super) const SWEEP: usize = 256;
+/// Most reads that only look ahead.
+const PREFETCH: usize = 32;
+
+#[derive(Default)]
+pub(super) struct Waiting {
+    pub(super) active: VecDeque<Request>,
+    pub(super) ahead: VecDeque<Request>,
     /// Length at which requests that nobody waits for any more are thrown out.
     sweep_at: usize,
-    preview: VecDeque<Request>,
     closed: bool,
 }
 
-/// Shortest queue of active reads that is searched for cancelled ones.
-const SWEEP: usize = 256;
-
-impl QueueState {
-    /// Whoever drives to and fro past a slow disk cancels reads that have not begun.
-    /// They go here, so that the queue holds at most twice what is still wanted.
-    fn add_active(&mut self, req: Request) {
-        if self.active.len() >= self.sweep_at {
-            self.active
-                .retain(|(_, reply)| Arc::strong_count(reply) > 1);
-            self.sweep_at = SWEEP.max(2 * self.active.len());
-        }
-        self.active.push_back(req);
-    }
-}
-
-/// Priority queue for background disk reads: active reads that somebody waits for
-/// are never refused, and served before bounded `ahead()` prefetches.
-struct ReaderQueue {
-    state: Mutex<QueueState>,
+/// Background disk reads. Those that somebody waits for are never refused,
+/// and served before the bounded ones that look ahead.
+#[derive(Default)]
+pub(super) struct Queue {
+    pub(super) state: Mutex<Waiting>,
     wake: Condvar,
 }
 
-impl ReaderQueue {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(QueueState {
-                active: VecDeque::new(),
-                sweep_at: SWEEP,
-                preview: VecDeque::new(),
-                closed: false,
-            }),
-            wake: Condvar::new(),
-        })
+impl Queue {
+    fn state(&self) -> MutexGuard<'_, Waiting> {
+        self.state.lock().expect("reader queue")
     }
 
-    fn push_active(&self, req: Request) -> bool {
-        let mut s = self.state.lock().expect("reader queue");
-        if s.closed {
+    /// An active request takes the place of the same one that looked ahead.
+    pub(super) fn push(&self, req: Request, ahead: bool) -> bool {
+        let mut s = self.state();
+        if s.closed || ahead && s.ahead.len() == PREFETCH {
             return false;
         }
-        s.add_active(req);
-        self.wake.notify_one();
-        true
-    }
-
-    fn promote_active(&self, req: Request) -> bool {
-        let mut s = self.state.lock().expect("reader queue");
-        if s.closed {
-            return false;
-        }
-        s.preview.retain(|(_, reply)| !Arc::ptr_eq(reply, &req.1));
-        s.add_active(req);
-        self.wake.notify_one();
-        true
-    }
-
-    fn push_preview(&self, req: Request, limit: usize) -> bool {
-        let mut s = self.state.lock().expect("reader queue");
-        if s.closed || s.preview.len() >= limit {
-            return false;
-        }
-        s.preview.push_back(req);
-        self.wake.notify_one();
-        true
-    }
-
-    fn pop(&self) -> Option<Request> {
-        let mut s = self.state.lock().expect("reader queue");
-        loop {
-            if s.closed {
-                return None;
+        if ahead {
+            s.ahead.push_back(req);
+        } else {
+            s.ahead.retain(|(_, reply)| !Arc::ptr_eq(reply, &req.1));
+            // Whoever drives to and fro past a slow disk cancels reads that have not
+            // begun. So the queue holds at most twice what is still wanted.
+            if s.active.len() >= s.sweep_at.max(SWEEP) {
+                s.active.retain(|(_, reply)| Arc::strong_count(reply) > 1);
+                s.sweep_at = 2 * s.active.len();
             }
-            if let Some(req) = s.active.pop_front().or_else(|| s.preview.pop_front()) {
-                return Some(req);
-            }
-            s = self.wake.wait(s).expect("reader queue");
+            s.active.push_back(req);
         }
+        self.wake.notify_one();
+        true
     }
 
-    fn close(&self) {
-        let mut s = self.state.lock().expect("reader queue");
-        s.closed = true;
-        s.active.clear();
-        s.preview.clear();
+    pub(super) fn pop(&self) -> Option<Request> {
+        let empty = |s: &mut Waiting| !s.closed && s.active.is_empty() && s.ahead.is_empty();
+        let mut s = self.wake.wait_while(self.state(), empty).expect("reader");
+        s.active.pop_front().or_else(|| s.ahead.pop_front())
+    }
+
+    pub(super) fn close(&self) {
+        *self.state() = Waiting {
+            closed: true,
+            ..Default::default()
+        };
         self.wake.notify_all();
     }
 }
 
 #[derive(Default)]
 pub(in crate::atlas) struct Read {
-    sent: bool,
-    weather_joined: bool,
+    pub(super) sent: bool,
+    pub(super) weather_joined: bool,
     away: bool,
     late: bool,
     error_reported: bool,
     pub(super) blocked_save: bool,
-    due: f64,
+    pub(super) due: f64,
     replaced: CellMask,
     initial: Option<Arc<Archive>>,
-    reply: Reply,
+    pub(super) reply: Reply,
 }
+
 impl Read {
-    fn pending(due: f64) -> Self {
-        Self {
-            due,
-            ..Self::default()
-        }
-    }
-
-    fn ready(tile: Tile, due: f64) -> Self {
-        Self {
-            sent: true,
-            due,
-            reply: Arc::new(OnceLock::from(Ok(tile))),
-            ..Self::default()
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reply_pending(&self) -> bool {
-        self.sent && self.reply.get().is_none()
-    }
-
     pub(in crate::atlas) fn is_physical(&self) -> bool {
         self.initial.is_some()
     }
@@ -181,54 +123,40 @@ impl Read {
     }
 
     pub(super) fn report_error(&self, writer: &Writer) -> bool {
-        let Some(Err(error)) = self.reply.get() else {
-            return false;
-        };
-        writer.state.lock().expect("store lock").fail(error);
-        true
+        let error = self.reply.get().and_then(|reply| reply.as_ref().err());
+        error.map(|error| writer.state().fail(error)).is_some()
     }
 
     // Keep the initial columns, replacement mask and weather history.
     // A return or an explicit placement can retry just the failed request.
     fn reset_failed(&mut self, now: f64, writer: &Writer) -> bool {
-        if !self.report_error(writer) {
-            return false;
+        let failed = self.report_error(writer);
+        if failed {
+            *self = Self {
+                due: now + REVEAL_S,
+                weather_joined: self.weather_joined,
+                blocked_save: self.blocked_save,
+                replaced: self.replaced,
+                initial: self.initial.take(),
+                ..Default::default()
+            };
         }
-        self.away = false;
-        self.sent = false;
-        self.late = false;
-        self.error_reported = false;
-        self.due = now + REVEAL_S;
-        self.reply = Arc::default();
-        true
+        failed
     }
 
-    fn offer_active(&mut self, key: Key, queue: &ReaderQueue) {
-        if self.sent {
-            // The queue or worker owns the only other reference until
-            // publication. If it unwound, no result can still be coming.
-            if self.reply.get().is_none() && Arc::strong_count(&self.reply) == 1 {
-                let _ = self
-                    .reply
-                    .set(Err(io::Error::other("ground reader exited")));
-            }
-            return;
-        }
-        if queue.push_active((key, self.reply.clone())) {
-            self.sent = true;
+    /// Put it into the queue, or see whether an answer can still come.
+    pub(super) fn offer(&mut self, key: Key, queue: &Queue) {
+        // The queue or worker owns the only other reference until
+        // publication. If it unwound, no result can still be coming.
+        let lost = if self.sent {
+            self.reply.get().is_none() && Arc::strong_count(&self.reply) == 1
         } else {
-            let _ = self
-                .reply
-                .set(Err(io::Error::other("ground reader exited")));
-        }
-    }
-
-    fn offer_preview(&mut self, key: Key, queue: &ReaderQueue, limit: usize) {
-        if self.sent {
-            return;
-        }
-        if queue.push_preview((key, self.reply.clone()), limit) {
-            self.sent = true;
+            self.sent = queue.push((key, self.reply.clone()), false);
+            !self.sent
+        };
+        if lost {
+            let error = io::Error::other("ground reader exited");
+            let _ = self.reply.set(Err(error));
         }
     }
 }
@@ -236,7 +164,7 @@ impl Read {
 pub(super) struct Reads {
     pub(super) active: KeyMap<Read>,
     pub(super) preview: KeyMap<Read>,
-    queue: Arc<ReaderQueue>,
+    pub(super) queue: Arc<Queue>,
     task: Option<thread::JoinHandle<()>>,
 }
 
@@ -260,46 +188,45 @@ pub struct Loading {
     pub waits: u64,
     /// Elapsed time for lookup, scheduling and integrating arriving detail.
     /// Excludes the common simulation work of building and adapting patches.
-    pub load_time: std::time::Duration,
+    pub load_time: Duration,
     /// Elapsed time for preparing retiring sheets and handing stocks to the writer.
-    pub save_time: std::time::Duration,
+    pub save_time: Duration,
     /// Full atlas activation including common planning, generation, solver
     /// pitch changes, retirement and store work. Excludes the physics step.
-    pub activation_time: std::time::Duration,
+    pub activation_time: Duration,
 }
 
 impl Reads {
     pub(super) fn start(writer: Arc<Writer>) -> io::Result<Self> {
-        struct CloseOnExit(Arc<ReaderQueue>);
+        struct CloseOnExit(Arc<Queue>);
         impl Drop for CloseOnExit {
             fn drop(&mut self) {
                 self.0.close();
             }
         }
-        let queue = ReaderQueue::new();
-        let rx = queue.clone();
-        let task = thread::Builder::new()
-            .name("ground reads".into())
-            .spawn(move || {
-                let _guard = CloseOnExit(rx.clone());
-                while let Some((key, answer)) = rx.pop() {
-                    if Arc::strong_count(&answer) == 1 || answer.get().is_some() {
-                        continue;
-                    }
-                    #[cfg(test)]
-                    let _gate = writer.disk.lock().expect("disk gate");
-                    let result = writer.load(key);
-                    #[cfg(test)]
-                    if let Some(hook) = writer.deliver.lock().expect("deliver hook").clone() {
-                        hook(key, result, answer);
-                        continue;
-                    }
-                    let _ = answer.set(result);
+        let queue = Arc::new(Queue::default());
+        let rx = CloseOnExit(queue.clone());
+        let read = move || {
+            let CloseOnExit(queue) = &rx;
+            while let Some((key, answer)) = queue.pop() {
+                if Arc::strong_count(&answer) == 1 || answer.get().is_some() {
+                    continue;
                 }
-            })?;
+                #[cfg(test)]
+                let _gate = writer.disk.lock().expect("disk gate");
+                let result = writer.load(key);
+                #[cfg(test)]
+                if let Some(hook) = writer.deliver.lock().expect("deliver hook").clone() {
+                    hook(key, result, answer);
+                    continue;
+                }
+                let _ = answer.set(result);
+            }
+        };
+        let name = "ground reads".into();
         Ok(Self {
             queue,
-            task: Some(task),
+            task: Some(thread::Builder::new().name(name).spawn(read)?),
             active: KeyMap::default(),
             preview: KeyMap::default(),
         })
@@ -311,18 +238,9 @@ impl Drop for Reads {
         self.active.clear();
         self.preview.clear();
         self.queue.close();
-        if let Some(task) = self.task.take()
-            && task.join().is_err()
-        {
+        if self.task.take().is_some_and(|task| task.join().is_err()) {
             eprintln!("Ground reader failed");
         }
-    }
-}
-
-impl Writer {
-    fn load(&self, key: Key) -> io::Result<Tile> {
-        let data = self.db.read_head_cube(address(key))?;
-        bands::decode(&self.site, key, data)
     }
 }
 
@@ -333,8 +251,7 @@ impl Store {
         }
     }
 
-    /// Sweep the active window forward by half a second of travel at
-    /// this speed. Reserve half the reader queue for unpredicted turns.
+    /// Sweep the active window forward by half a second of travel at this speed.
     pub(in crate::atlas) fn ahead(
         &mut self,
         was: Key,
@@ -343,42 +260,33 @@ impl Store {
         radius: [i128; 2],
     ) {
         const LOOK: i128 = 30;
-        const RESERVE: usize = 32;
-        let start = std::time::Instant::now();
-        let along = |i: usize| {
-            now[i]
-                .saturating_sub(was[i])
-                .saturating_mul(LOOK)
-                .clamp(-72, 72)
-        };
-        let end = add(now, along(0), along(1));
+        const FARTHEST: i128 = 72;
+        let start = Instant::now();
+        let end: Key = std::array::from_fn(|i| {
+            let along = now[i].saturating_sub(was[i]).saturating_mul(LOOK);
+            now[i] + along.clamp(-FARTHEST, FARTHEST)
+        });
         let low = std::array::from_fn(|i| now[i].min(end[i]) - radius[i]);
         let high = std::array::from_fn(|i| now[i].max(end[i]) + radius[i]);
         let window = &mut self.reads.preview;
         window.retain(|k, _| {
             (0..2).all(|i| (low[i]..=high[i]).contains(&k[i])) && !live.contains_key(k)
         });
-        let mut wanted: Vec<_> = self
-            .far
-            .within(low, high)
-            .filter(|k| {
-                !live.contains_key(k) && !window.contains_key(k) && !self.staged.contains_key(k)
-            })
-            .collect();
+        let known = |k: &Key| {
+            live.contains_key(k) || window.contains_key(k) || self.staged.tiles.contains_key(k)
+        };
+        let keys = self.far.within(low, high).map(|(k, _)| k);
+        let mut wanted: Vec<_> = keys.filter(|k| !known(k)).collect();
         wanted.sort_unstable_by_key(|&k| (distance(k, now), k));
-        let queue = &self.reads.queue;
         for key in wanted {
-            if window.len() == RESERVE {
+            if window.len() == PREFETCH {
                 break;
             }
-            {
-                let state = self.writer.state.lock().expect("store lock");
-                if state.pending.contains_key(&key) || state.recent.iter().any(|(k, _)| *k == key) {
-                    continue;
-                }
+            if self.writer.state().find(key).is_some() {
+                continue;
             }
             let mut request = Read::default();
-            request.offer_preview(key, queue, RESERVE);
+            request.sent = self.reads.queue.push((key, request.reply.clone()), true);
             if !request.sent {
                 break;
             }
@@ -388,94 +296,7 @@ impl Store {
         self.stats.load_time += start.elapsed();
     }
 
-    pub(super) fn wake(&mut self, key: Key, now: f64) -> Option<Tile> {
-        match self.wake_plan(key, now) {
-            Wake::None => None,
-            Wake::Ready(tile) => Some(tile),
-            Wake::Preview(page) => {
-                let archive = self.overview(key, &page).preview(&self.writer.site, key);
-                self.set_preview_initial(key, archive.clone());
-                Some(Tile {
-                    archive: Some(archive),
-                    page,
-                    reliefs: Default::default(),
-                    fine: None,
-                    prints: None,
-                })
-            }
-        }
-    }
-
-    pub(super) fn wake_plan(&mut self, key: Key, now: f64) -> Wake {
-        let ahead = self.reads.preview.remove(&key);
-
-        // Retained thermal snow rows are held by deterministic climate state,
-        // never by disk or writer timing.
-        if let Some(tile) = self.held.remove(&key) {
-            return Wake::Ready(tile);
-        }
-        // Keep an already-in-flight detached print-only scuff read intact
-        // instead of queuing a duplicate request or resetting its `due`.
-        if self.reads.active.contains_key(&key) {
-            return Wake::None;
-        }
-        let page = self.far.get(key).cloned();
-        if page.is_none() && !self.scuffs.contains(&key) {
-            return Wake::None;
-        }
-        let cached = self.staged.get(&key).cloned().or_else(|| {
-            let state = self.writer.state.lock().expect("store lock");
-            state.pending.get(&key).cloned().or_else(|| {
-                state
-                    .recent
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, t)| t.clone())
-            })
-        });
-        let due = now + REVEAL_S;
-        // Reuse any in-memory copy (`staged`, `pending`, `recent`, or finished
-        // prefetch) without issuing a disk read, while keeping the same preview
-        // and elapsed-time reveal schedule as a cold disk read.
-        let request = if let Some(tile) = cached {
-            Read::ready(tile, due)
-        } else if let Some(mut request) = ahead {
-            request.due = due;
-            if request.reply.get().is_some() {
-                self.stats.prefetched += 1;
-            } else {
-                // Promote in-flight prefetch ahead of remaining preview work,
-                // removing any stale duplicate from `preview`.
-                let _ = self
-                    .reads
-                    .queue
-                    .promote_active((key, request.reply.clone()));
-            }
-            request
-        } else {
-            let mut request = Read::pending(due);
-            request.offer_active(key, &self.reads.queue);
-            self.stats.requests += 1;
-            request
-        };
-        request.report_error(&self.writer);
-        let Some(page) = page else {
-            // The generated terrain is already exact. Only the mark is in flight.
-            self.reads.active.insert(key, request);
-            return Wake::None;
-        };
-        // Ensure the overview is resolved before handing the page to parallel preview workers.
-        let _ = self.overview(key, &page);
-        self.reads.active.insert(key, request);
-        Wake::Preview(page)
-    }
-
-    pub(super) fn set_preview_initial(&mut self, key: Key, initial: Arc<Archive>) {
-        if let Some(request) = self.reads.active.get_mut(&key) {
-            request.initial = Some(initial);
-        }
-    }
-
+    /// Ask for a tile that stands on `initial` until then.
     pub(super) fn defer_attach(
         &mut self,
         key: Key,
@@ -486,21 +307,92 @@ impl Store {
         let mut request = Read {
             weather_joined,
             initial,
-            ..Read::pending(due)
+            due,
+            ..Default::default()
         };
-        request.offer_active(key, &self.reads.queue);
+        request.offer(key, &self.reads.queue);
         self.reads.active.insert(key, request);
         self.stats.requests += 1;
     }
 }
 
-pub(super) enum Wake {
-    None,
-    Ready(Tile),
-    Preview(far::Page),
-}
-
 impl Atlas {
+    pub(in crate::atlas) fn wake_tile(&mut self, key: Key) -> Option<Arc<Archive>> {
+        let (archive, page) = self.wake_tile_plan(key);
+        let Some(page) = page else { return archive };
+        let (preview, _) = preview_page(&page, &self.site, key);
+        self.finish_preview_wake(key, preview.clone());
+        Some(preview)
+    }
+
+    /// The ground of a tile, or the page for a preview of it while it is read.
+    pub(in crate::atlas) fn wake_tile_plan(
+        &mut self,
+        key: Key,
+    ) -> (Option<Arc<Archive>>, Option<PreviewPage>) {
+        if let Some(a) = self.dormant.remove(&key) {
+            return (Some(a), None);
+        }
+        let Some(store) = &mut self.store else {
+            return (None, None);
+        };
+        let start = Instant::now();
+        let ahead = store.reads.preview.remove(&key);
+        // Retained thermal snow rows are held by deterministic climate state,
+        // never by disk or writer timing.
+        if let Some(tile) = store.held.remove(&key) {
+            self.imprints.load(key, tile.prints, CellMask::default());
+            self.reliefs.extend(tile.reliefs.resolve());
+            return (tile.archive, None);
+        }
+        // Keep an already-in-flight detached print-only scuff read intact
+        // instead of queuing a duplicate request or resetting its `due`.
+        if !store.complete(key) || !store.knows(key) {
+            return (None, None);
+        }
+        // Reuse any in-memory copy (`staged`, `pending`, `recent`, or finished
+        // prefetch) without issuing a disk read, while keeping the same preview
+        // and elapsed-time reveal schedule as a cold disk read.
+        let mut request = if let Some(tile) = store.cached(key) {
+            Read {
+                sent: true,
+                reply: Arc::new(OnceLock::from(Ok(tile))),
+                ..Default::default()
+            }
+        } else if let Some(request) = ahead {
+            if request.reply.get().is_some() {
+                store.stats.prefetched += 1;
+            } else {
+                store.reads.queue.push((key, request.reply.clone()), false);
+            }
+            request
+        } else {
+            let mut request = Read::default();
+            request.offer(key, &store.reads.queue);
+            store.stats.requests += 1;
+            request
+        };
+        request.due = self.now + REVEAL_S;
+        request.report_error(&store.writer);
+        store.reads.active.insert(key, request);
+        // Without a page the generated terrain is already exact. Only the mark is in flight.
+        let page = store.far.get(key).cloned();
+        if let Some(page) = &page {
+            // Resolved before parallel workers make previews of it.
+            store.overview(key, page);
+        }
+        store.stats.load_time += start.elapsed();
+        (None, page)
+    }
+
+    pub(in crate::atlas) fn finish_preview_wake(&mut self, key: Key, initial: Arc<Archive>) {
+        let store = self.store.as_mut();
+        if let Some(request) = store.and_then(|s| s.reads.active.get_mut(&key)) {
+            request.initial = Some(initial);
+            self.imprints.preview(key);
+        }
+    }
+
     pub(in crate::atlas) fn retry_returns(&mut self) {
         let Some(store) = &mut self.store else { return };
         for (&k, read) in &mut store.reads.active {
@@ -508,7 +400,7 @@ impl Atlas {
             if self.ids.get(&k).is_none_or(|&i| !self.patches[i].near) {
                 read.away = true;
             } else if std::mem::take(&mut read.away) && read.reset_failed(self.now, &store.writer) {
-                read.offer_active(k, &store.reads.queue);
+                read.offer(k, &store.reads.queue);
                 store.stats.requests += 1;
             }
         }
@@ -530,38 +422,24 @@ impl Atlas {
         let Some(store) = &mut self.store else {
             return Ok(());
         };
-        if store.reads.active.is_empty() {
-            return Ok(());
-        }
-        let start = std::time::Instant::now();
-        let now = self.now;
-        if !flush {
-            for (&key, request) in &mut store.reads.active {
-                if request.error_reported {
-                    continue;
-                }
-                request.offer_active(key, &store.reads.queue);
+        let start = Instant::now();
+        let mut ready = Vec::new();
+        for (&key, r) in &mut store.reads.active {
+            if flush {
+                ready.push(key);
+            } else if !r.error_reported {
+                r.offer(key, &store.reads.queue);
                 // Only successful detail waits for the reveal time.
-                if request.report_error(&store.writer) {
-                    request.error_reported = true;
-                    continue;
-                }
-                if now + DUE_EPS_S >= request.due && request.reply.get().is_none() && !request.late
-                {
-                    request.late = true;
-                    store.stats.late_reads += 1;
+                r.error_reported = r.report_error(&store.writer);
+                if !r.error_reported && self.now + DUE_EPS_S >= r.due {
+                    if r.reply.get().is_some() {
+                        ready.push(key);
+                    } else if !std::mem::replace(&mut r.late, true) {
+                        store.stats.late_reads += 1;
+                    }
                 }
             }
         }
-        let ready: Vec<_> = store
-            .reads
-            .active
-            .iter()
-            .filter_map(|(&key, r)| {
-                (flush || (now + DUE_EPS_S >= r.due && r.reply.get().is_some_and(Result::is_ok)))
-                    .then_some(key)
-            })
-            .collect();
         if ready.is_empty() {
             store.stats.load_time += start.elapsed();
             return Ok(());
@@ -573,25 +451,16 @@ impl Atlas {
     /// its first tick, and with them come more tiles. No time has passed yet, so those in which
     /// something stood in the water are read in full here too, see `attach_store`.
     pub(in crate::atlas) fn finish_opening(&mut self) {
-        let Some(store) = (self.store.as_ref()).filter(|s| self.now <= s.opened) else {
+        let store = self.store.as_ref();
+        let Some(store) = store.filter(|s| self.now <= s.opened) else {
             return;
-        };
-        let stands = |key: &Key| {
-            let page = store.far.get(*key).and_then(|page| page.get());
-            page.is_some_and(|far| far.stands)
         };
         let reads = store.reads.active.iter();
-        let mut ready: Vec<_> = reads
-            .filter(|(key, read)| read.is_physical() && stands(key))
-            .map(|(key, _)| *key)
-            .collect();
-        if ready.is_empty() {
-            return;
-        }
-        ready.sort_unstable();
-        if let Err(error) = self.arrive_keys(ready, Instant::now()) {
-            let store = self.store.as_ref().expect("attached");
-            store.writer.state.lock().expect("store lock").fail(error);
+        let stand = reads.filter(|(key, read)| read.is_physical() && store.stands(**key));
+        let ready: Vec<_> = stand.map(|(key, _)| *key).collect();
+        if !ready.is_empty() {
+            let result = self.arrive_keys(ready, Instant::now());
+            self.note(result);
         }
     }
 
@@ -605,24 +474,18 @@ impl Atlas {
     /// ring around `at`. Called only outside the simulation step (e.g. Rescue,
     /// vehicle/person placement) so nothing spawns on a coarse preview.
     pub(crate) fn load_exact_at(&mut self, at: Location) -> io::Result<()> {
-        if self.store.is_none() {
-            return Ok(());
-        }
         let centre = tile(at.cell);
-        for z in -PLACE_RING..=PLACE_RING {
-            for x in -PLACE_RING..=PLACE_RING {
-                let key = add(centre, x, z);
-                let needs_wake = !self.ids.contains_key(&key)
-                    && self
-                        .store
-                        .as_ref()
-                        .is_some_and(|s| s.far.get(key).is_some() || s.scuffs.contains(&key));
-                if needs_wake {
-                    self.ensure(key, 0);
-                }
+        let side = 2 * PLACE_RING + 1;
+        for i in 0..side * side {
+            let key = add(centre, i % side - PLACE_RING, i / side - PLACE_RING);
+            let saved = self.store.as_ref().is_some_and(|s| s.knows(key));
+            if saved && !self.ids.contains_key(&key) {
+                self.ensure(key, 0);
             }
         }
-        let store = self.store.as_mut().expect("attached");
+        let Some(store) = &mut self.store else {
+            return Ok(());
+        };
         let mut ready = Vec::new();
         for (&key, read) in &mut store.reads.active {
             if distance(key, centre) <= PLACE_RING {
@@ -633,86 +496,59 @@ impl Atlas {
         if ready.is_empty() {
             return Ok(());
         }
-        self.arrive_keys(ready, std::time::Instant::now())
+        self.arrive_keys(ready, Instant::now())
     }
 
-    pub(super) fn arrive_keys(
-        &mut self,
-        mut ready: Vec<Key>,
-        start: std::time::Instant,
-    ) -> io::Result<()> {
+    pub(super) fn arrive_keys(&mut self, mut ready: Vec<Key>, start: Instant) -> io::Result<()> {
         ready.sort_unstable();
         let store = self.store.as_ref().expect("attached");
         // Only an explicit barrier or the hard memory limit can get here
         // without a reply. Never let a failed preview retire as an exact sheet.
         ready.retain(|key| {
             let read = &store.reads.active[key];
-            let _ = read.reply.get_or_init(|| {
-                store.waits.fetch_add(1, Ordering::Relaxed);
-                let began = Instant::now();
-                let result = store.writer.load(*key);
-                store.record_wait(began);
-                result
-            });
+            let load = || store.waited(|| store.writer.load(*key));
+            read.reply.get_or_init(load);
             !read.report_error(&store.writer)
         });
         // Activation also happens between ticks when observers move.
-        let physical = |key: &Key| store.reads.active[key].initial.is_some();
-        self.serial += u64::from(ready.iter().any(physical));
-        let refined = if self.leaves.is_empty() || ready.iter().all(physical) {
-            self.before_detail(&ready)
-        } else {
-            let ground: Vec<_> = ready.iter().copied().filter(physical).collect();
-            self.before_detail(&ground)
-        };
+        let physical = |key: &&Key| store.reads.active[*key].is_physical();
+        let ground: Vec<_> = ready.iter().filter(physical).copied().collect();
+        self.serial += u64::from(!ground.is_empty());
+        let refined = self.before_detail(&ground);
         let store = self.store.as_mut().expect("attached");
         for key in ready {
             let request = &store.reads.active[&key];
             store.deferred_live |= request.blocked_save;
-            let tile = request
-                .reply
-                .get()
-                .expect("ready")
-                .as_ref()
-                .expect("successful read");
-            let prints = tile.prints.clone();
-            let Some(archive) = &tile.archive else {
-                let replaced = request.replaced;
-                store.reads.active.remove(&key);
-                self.imprints.load(key, prints, replaced);
-                store.stats.completed += 1;
-                continue;
-            };
-            let Some(&slot) = self.ids.get(&key) else {
-                return Err(invalid("loading tile retired before arrival"));
-            };
-            let t = &mut self.patches[slot];
-            let coarse = request
-                .initial
-                .as_ref()
-                .ok_or_else(|| invalid("missing ground preview"))?;
-            let level = t.level;
-            t.adapt(0);
-            bands::refine(t, coarse, archive, request.replaced)?;
-            t.wet = t.data.iter().any(|c| c.env.water.depth > 0.);
-            t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
-            t.adapt(level);
-            t.touch(self.serial);
-            self.reliefs
-                .extend(tile.reliefs.resolve().iter().map(|(&k, v)| (k, v.clone())));
-            let replaced = request.replaced;
+            let tile = request.reply.get().and_then(|reply| reply.as_ref().ok());
+            let tile = tile.expect("successful read");
+            if let Some(archive) = &tile.archive {
+                let slot = self.ids.get(&key);
+                let slot = slot.ok_or_else(|| invalid("loading tile retired before arrival"))?;
+                let t = &mut self.patches[*slot];
+                let coarse = request.initial.as_ref();
+                let coarse = coarse.ok_or_else(|| invalid("missing ground preview"))?;
+                let level = t.level;
+                t.adapt(0);
+                bands::refine(t, coarse, archive, request.replaced)?;
+                t.wet = t.data.iter().any(|c| c.env.water.depth > 0.);
+                t.seeping = t.data.iter().any(|c| c.env.pore_water > 0.);
+                t.adapt(level);
+                t.touch(self.serial);
+                self.reliefs.extend(tile.reliefs.resolve());
+                self.geometry += 1;
+                self.replan = true;
+            }
+            let (prints, replaced) = (tile.prints.clone(), request.replaced);
             store.reads.active.remove(&key);
             self.imprints.load(key, prints, replaced);
             store.stats.completed += 1;
-            self.geometry += 1;
-            self.replan = true;
         }
         for (key, previous) in refined {
             self.restore_detail(key, previous);
         }
-        let store = self.store.as_mut().expect("attached");
+        let store = self.attached();
         store.stats.load_time += start.elapsed();
-        store.writer.state.lock().expect("store lock").check()
+        store.writer.state().check()
     }
 }
 
@@ -721,78 +557,11 @@ impl crate::Domain {
         let Some(s) = &self.bed.map.store else {
             return Loading::default();
         };
-        let state = s.writer.state.lock().expect("store lock");
         Loading {
-            waits: s.waits.load(std::sync::atomic::Ordering::Relaxed),
+            waits: s.waits.load(Relaxed),
             pending_reads: s.reads.active.len(),
-            pending_writes: state.pending.len() + s.staged.len(),
+            pending_writes: s.writer.state().pending.tiles.len() + s.staged.tiles.len(),
             ..s.stats
         }
     }
 }
-
-#[test]
-fn dropped_request_releases_the_waiter() {
-    let queue = ReaderQueue::new();
-    let mut read = Read::pending(0.);
-    read.offer_active([1, 2], &queue);
-    let taken = queue.pop().unwrap();
-    read.offer_active([1, 2], &queue);
-    assert!(read.reply.get().is_none());
-    drop(taken);
-    read.offer_active([1, 2], &queue);
-    assert!(read.reply.get().is_some_and(Result::is_err));
-}
-
-#[test]
-fn promote_active_deduplicates_preview_and_close_releases_waiters() {
-    let queue = ReaderQueue::new();
-    let mut read = Read::default();
-    read.offer_preview([3, 4], &queue, 1);
-    assert!(read.sent);
-    // Preview queue is full at limit 1; promoting removes it from preview and moves to active.
-    assert!(queue.promote_active(([3, 4], read.reply.clone())));
-    {
-        let s = queue.state.lock().unwrap();
-        assert!(s.preview.is_empty());
-        assert_eq!(s.active.len(), 1);
-    }
-    assert_eq!(Arc::strong_count(&read.reply), 2);
-    // Closing drains queued requests so callers see `strong_count == 1` and get an error.
-    queue.close();
-    assert!(queue.pop().is_none());
-    assert_eq!(Arc::strong_count(&read.reply), 1);
-    read.offer_active([3, 4], &queue);
-    assert!(read.reply.get().is_some_and(Result::is_err));
-}
-
-#[test]
-fn cancelled_reads_do_not_pile_up_behind_a_stopped_reader() {
-    let queue = ReaderQueue::new();
-    let mut wanted = Vec::new();
-    for i in 0..20 * SWEEP {
-        let mut read = Read::pending(0.);
-        read.offer_active([i as i128, 0], &queue);
-        if i % 40 == 0 {
-            wanted.push(read);
-        }
-    }
-    let queued = queue.state.lock().unwrap().active.len();
-    assert!(
-        queued <= SWEEP.max(2 * wanted.len()),
-        "{queued} requests wait for {} readers",
-        wanted.len()
-    );
-    // None of those that somebody waits for is lost, and they keep their order.
-    let mut left = std::iter::from_fn(|| {
-        let mut s = queue.state.lock().unwrap();
-        s.active.pop_front()
-    })
-    .filter(|(_, reply)| Arc::strong_count(reply) > 1)
-    .map(|(key, _)| key[0]);
-    assert!((0..wanted.len()).all(|n| left.next() == Some(40 * n as i128)));
-    assert!(left.next().is_none());
-}
-
-#[cfg(test)]
-mod tests;

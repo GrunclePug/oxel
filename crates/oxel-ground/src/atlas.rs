@@ -1742,10 +1742,7 @@ impl Atlas {
                     self.resolution.extent(),
                 );
             }
-            self.store
-                .as_mut()
-                .expect("attached")
-                .record_activation(start.elapsed());
+            self.store.as_mut().expect("attached").stats.activation_time += start.elapsed();
             return;
         }
         self.activate_tiles(centre);
@@ -2001,15 +1998,8 @@ impl Atlas {
         // leave the graph, and only until the first possible discharge.
         for (t, want) in self.patches.iter().zip(&mut plan.known) {
             if t.thermal {
-                #[cfg(feature = "store")]
-                let complete = self
-                    .store
-                    .as_ref()
-                    .is_none_or(|s| s.physical_complete(t.key));
-                #[cfg(not(feature = "store"))]
-                let complete = true;
                 if want.is_none()
-                    && complete
+                    && !self.previews(t.key)
                     && !self.restless
                     && self.weather.is_none()
                     && self.climate.hold(t)
@@ -2226,7 +2216,7 @@ impl Atlas {
         }
         #[cfg(feature = "store")]
         if let (Some(start), Some(store)) = (saving, &mut self.store) {
-            store.record_retirement(start.elapsed());
+            store.stats.save_time += start.elapsed();
         }
         #[cfg(feature = "store")]
         {
@@ -2268,16 +2258,6 @@ impl Atlas {
                 self.refreshed += (SIDE >> l).pow(2);
             }
         }
-        struct FreshTile {
-            key: Key,
-            level: usize,
-            active: bool,
-            cold: Option<Arc<Archive>>,
-            preview: Option<store::PreviewPage>,
-            initial: Option<Arc<Archive>>,
-            age: climate::Interval,
-            patch: Option<Patch>,
-        }
         let mut items = Vec::new();
         for (key, want) in new {
             let Some((level, active)) = want else {
@@ -2289,16 +2269,7 @@ impl Atlas {
                 climate::Interval::default()
             };
             let (cold, preview) = self.wake_tile_plan(key);
-            items.push(FreshTile {
-                key,
-                level,
-                active,
-                cold,
-                preview,
-                initial: None,
-                age,
-                patch: None,
-            });
+            items.push((key, level, active, cold, preview, age));
         }
         let serial = self.serial;
         crate::workers::each(&mut self.patches, 16, |i, t| {
@@ -2311,30 +2282,17 @@ impl Atlas {
         });
         let site = &self.site;
         let weather = self.weather.as_ref();
-        crate::workers::each(&mut items, 2, |_, item| {
-            let (cold, base) = if let Some(page) = item.preview.as_ref() {
-                let (archive, base) = store::preview_page(page, site, item.key);
-                item.initial = Some(archive.clone());
-                (Some(archive), Some(base))
-            } else {
-                (item.cold.take(), None)
-            };
-            item.patch = Some(Patch::load_with_base(
-                item.key,
-                site,
-                item.level,
-                (cold, base),
-                item.age,
-                weather,
-                item.active,
-            ));
-        });
-        for item in items {
-            if let Some(initial) = item.initial {
-                self.finish_preview_wake(item.key, initial);
+        let load = |(key, level, active, cold, page, age): (Key, _, _, _, Option<_>, _)| {
+            let preview = page.map(|page| store::preview_page(&page, site, key));
+            let (initial, base) = preview.unzip();
+            let cold = (initial.clone().or(cold), base);
+            let t = Patch::load_with_base(key, site, level, cold, age, weather, active);
+            (key, active, initial, t)
+        };
+        for (key, active, initial, mut t) in crate::workers::map(items, 2, load) {
+            if let Some(initial) = initial {
+                self.finish_preview_wake(key, initial);
             }
-            let (key, active) = (item.key, item.active);
-            let mut t = item.patch.expect("every fresh tile was loaded");
             if let Some(reach) = self.water_reach
                 && active
                 && t.wet

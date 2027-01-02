@@ -17,6 +17,10 @@ impl Atlas {
         false
     }
 
+    pub(crate) fn previews(&self, _: Key) -> bool {
+        false
+    }
+
     pub(crate) fn archived(&self, key: Key) -> Option<Arc<Archive>> {
         self.dormant.get(&key).cloned()
     }

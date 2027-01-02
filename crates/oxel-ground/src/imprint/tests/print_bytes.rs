@@ -193,8 +193,10 @@ fn two_kilometres_of_tread_in_a_world_slot() -> io::Result<()> {
         packed += tile.encode()?.len();
     }
     let dir = tempfile::tempdir()?;
-    let without = crate::atlas::store::prints::print_slot(dir.path().join("bare"), &rows, false)?;
-    let with = crate::atlas::store::prints::print_slot(dir.path().join("tread"), &rows, true)?;
+    let without =
+        crate::atlas::store::tests::prints::print_slot(dir.path().join("bare"), &rows, false)?;
+    let with =
+        crate::atlas::store::tests::prints::print_slot(dir.path().join("tread"), &rows, true)?;
     println!(
         "2 km buggy, {} tiles, {packed} B packed, slot {without} B without, {with} B with, {} B extra",
         rows.len(),
