@@ -163,7 +163,8 @@ struct Seen {
 pub(super) fn drawn_at(p: &Particle, lens: &Lens, lag: f64) -> Option<[f32; 3]> {
     let at = p.position.relative_to(lens.anchor);
     let place = std::array::from_fn(|k| (at[k] - f64::from(p.pace[k]) * lag) as f32);
-    at.iter().all(|x| x.abs() <= FAR).then_some(place)
+    let far = at.iter().any(|x| x.abs() > FAR);
+    (!far).then_some(place)
 }
 pub(super) fn with(v: [f32; 3], w: f32) -> [f32; 4] {
     [v[0], v[1], v[2], w]

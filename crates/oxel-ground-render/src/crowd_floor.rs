@@ -2,7 +2,7 @@
 //! the graphics card, which picks what shows, so a frame costs the processor next to nothing.
 use crate::{
     Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene, Style, checked,
-    crowd::{Pictures, Space, sides},
+    crowd::{Pictures, sides},
     frame::Frame,
     gpu::{FLOAT, Stream, compute, group, sampler_entry, shader, texture_entry},
     ground::{self, Ground, Seen, View},
@@ -614,7 +614,8 @@ pub struct Floor {
     groups: Option<Groups>,
     /// Where the plants of each tile are and which kinds are among them, and what lies free.
     tiles: HashMap<[i128; 2], ([u32; 2], u64)>,
-    room: Space,
+    /// The first place and the room of each span, in the order in which they are tried.
+    free: Vec<[u32; 2]>,
     /// Groups of plants of all tiles by their distance in tiles from the one that counts as 0.
     lists: Vec<[i32; 4]>,
     base: Option<[i128; 2]>,
@@ -731,10 +732,18 @@ impl Floor {
             return true;
         }
         let kept = self.kept.get_or_insert_with(|| Kept::new(gpu));
-        let Some(first) = self.room.alloc(count.into(), ROOM.into()) else {
+        if self.tiles.values().all(|t| t.0[1] == 0) {
+            self.free = vec![[0, ROOM]];
+        }
+        let Some(gap) = self.free.iter().position(|f| f[1] >= count) else {
             return false;
         };
-        let first = first as u32;
+        let [first, room] = self.free[gap];
+        if room == count {
+            self.free.swap_remove(gap);
+        } else {
+            self.free[gap] = [first + count, room - count];
+        }
         gpu.queue.write_buffer(
             &kept.plants,
             u64::from(first) * size_of::<Plant>() as u64,
@@ -759,7 +768,16 @@ impl Floor {
             return;
         };
         self.changed = true;
-        self.room.give(first.into(), count.into());
+        // Joined with what is free on either side.
+        let (mut first, mut end) = (first, first + count);
+        self.free.retain(|&[a, len]| {
+            let joins = a + len == first || a == end;
+            if joins {
+                (first, end) = (first.min(a), end.max(a + len));
+            }
+            !joins
+        });
+        self.free.push([first, end - first]);
     }
     pub fn clear(&mut self) {
         self.groups = None;
@@ -768,7 +786,6 @@ impl Floor {
         self.kept = None;
         self.chunks = None;
         self.tiles.clear();
-        self.room = Space::default();
         self.lists.clear();
         (self.changed, self.base, self.last) = (true, None, None);
     }
