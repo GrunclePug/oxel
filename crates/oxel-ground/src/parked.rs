@@ -6,7 +6,7 @@
 //! One that stands in water goes on holding it back and feels its push, but only once
 //! in a tick. The ground takes that push until it changes by more than it can hide.
 use crate::{
-    CELL, Location,
+    CELL, Location, Obstacles,
     atlas::{Key, SIDE, add, tile},
     contact::Coupling,
 };
@@ -323,6 +323,9 @@ impl Parked {
                 .same_resting(&Pose::of(bed, truck), self.limits.load_kg)
             && push_ok
             && rest.tick + 1 == bed.trace.tick
+            && !bed
+                .obstacles
+                .moving_near(bed.origin.translated(truck.position), rest.reach)
             && (untouched(bed, truck, rest.reach, rest.serial)
                 || ground_intact(bed, &self.cells, rest.wet, &self.limits));
         if !same {

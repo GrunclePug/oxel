@@ -1,5 +1,6 @@
 //! All trees of a world and their turn in its ticks.
 pub(super) mod saved;
+mod wheels;
 use super::{
     End, Found, Which,
     drawn::Edge,
@@ -258,6 +259,7 @@ pub enum Order {
 /// Shapes of a body, and how far they reach from its centre.
 #[derive(Clone)]
 pub struct Frame {
+    wheeled: bool,
     shapes: Vec<Shape>,
     size: f64,
 }
@@ -266,7 +268,14 @@ impl Frame {
         let met = pieces.iter().filter(|p| p.meets.trunks);
         let shapes: Vec<Shape> = met.map(Shape::of).collect();
         let size = shapes.iter().map(|s| s.form.reach()).reduce(f64::max)?;
-        Some(Self { shapes, size })
+        let wheeled = pieces
+            .iter()
+            .any(|p| p.meets.bodies && p.gives == oxel_systems::pieces::Gives::TYRE);
+        Some(Self {
+            shapes,
+            size,
+            wheeled,
+        })
     }
 }
 pub struct Rope {
@@ -328,8 +337,25 @@ struct Hit {
     ropes: Vec<Slot>,
     /// Its stem is about to be hit, and not only its limbs.
     hard: bool,
+    /// The vehicle will solve the contact with the stem in this tick.
+    wheels: bool,
     /// How much of the turn it had behind it when it was settled last, s.
     since: f64,
+}
+impl Hit {
+    /// One solver owns a pair for the whole tick, even if the trunk breaks.
+    /// In the other solver the branches can still brush the same guest.
+    fn lend(&self, v: &mut Visitor, origin: Location, active: &BTreeSet<Slot>) -> Guest {
+        let paired =
+            v.of.is_some_and(|(other, _)| other < self.slot && active.contains(&other));
+        let wheels = self.wheels && v.guest.name & Guest::WHEELS != 0;
+        Guest {
+            at: v.guest.at + DVec3::from_array(v.origin.relative_to(origin)),
+            shapes: std::mem::take(&mut v.guest.shapes),
+            name: v.guest.name | if paired || wheels { Guest::LIMBS } else { 0 },
+            ..v.guest.clone()
+        }
+    }
 }
 /// Impulses collected while stepping colliding trees during a tick.
 #[derive(Default)]
@@ -358,28 +384,15 @@ impl HitIsland {
         let mut gives: Vec<(Slot, f64, [DVec3; 2])> = vec![];
         for part in 1..=self.parts {
             self.touched_pairs.clear();
-            for Hit {
-                slot, around, near, ..
-            } in &self.hits
-            {
+            for h in &self.hits {
+                let Hit {
+                    slot, around, near, ..
+                } = h;
                 let (body, origin) = self.bodies.get_mut(slot).expect("island slot");
                 let origin = *origin;
                 guests.clear();
                 for &i in near {
-                    let v = &mut self.visitors[i];
-                    let shift = DVec3::from_array(v.origin.relative_to(origin));
-                    let shapes = std::mem::take(&mut v.guest.shapes);
-                    guests.push(Guest {
-                        at: v.guest.at + shift,
-                        shapes,
-                        name: match v.of {
-                            Some((other, _)) if other < *slot && active_slots.contains(&other) => {
-                                v.guest.name | Guest::LIMBS
-                            }
-                            _ => v.guest.name,
-                        },
-                        ..v.guest.clone()
-                    });
+                    guests.push(h.lend(&mut self.visitors[i], origin, &active_slots));
                 }
                 body.timed(step_dt, around, &mut guests, &mut [], |i, t, j| {
                     self.visitors[near[i]].later.push((t, j));
@@ -606,6 +619,8 @@ pub struct Woods {
     /// Sleepers by the tile of their middle.
     asleep: BTreeMap<Tile, BTreeSet<Slot>>,
     frames: Seen<Frame>,
+    starts: BTreeMap<Slot, wheels::Start>,
+    wheels: Option<Arc<wheels::Wheels>>,
     ropes: Store<Rope>,
     pub borne: DVec3,
     pub orders: Vec<Order>,
@@ -802,6 +817,7 @@ impl Woods {
             self.obey(out.land, out.over);
         }
         self.bump(&visitors, out);
+        self.starts = self.before_wheels(&visitors, dt);
         if self.exhaust.enabled && !self.blasts.is_empty() {
             self.blow_trees(out);
         }
@@ -842,6 +858,7 @@ impl Woods {
                 visitors.truncate(bodies);
             }
         }
+        self.offer(out);
         for v in &visitors {
             if let Some([mean, all]) = v.handoff(dt) {
                 out.pushes.blow(v.slot, 0, mean, all, out.over);
@@ -1009,7 +1026,7 @@ impl Woods {
             let [speed, spin] = halves(&twist);
             let moves = speed.length() + frame.size * spin.length() >= CREEPS;
             let guest = Guest {
-                name: u64::from(slot.index()),
+                name: u64::from(slot.index()) | if frame.wheeled { Guest::WHEELS } else { 0 },
                 at: DVec3::ZERO,
                 turn: DQuat::from_array(seen.turn),
                 speed,
@@ -1195,6 +1212,9 @@ impl Woods {
         let top = piece.parted(slot, top, cut);
         let new = self.pieces.add(top);
         self.awake.insert(new);
+        if let Some(start) = self.starts.get(&slot) {
+            self.starts.insert(new, start.clone());
+        }
         let ropes: Vec<Slot> = self.ropes.iter().map(|r| r.0).collect();
         for rope in ropes {
             let rope = self.ropes.get_mut(rope).expect("a rope");
@@ -1352,31 +1372,35 @@ impl Woods {
                 continue;
             }
             let mut hits = vec![];
-            for tile in tiles(v.origin, far + 30.) {
-                for &slot in self.asleep.get(&tile).into_iter().flatten() {
-                    let piece = self.pieces.get(slot).expect("a sleeper");
-                    let from = DVec3::from_array(piece.origin.relative_to(v.origin));
-                    let (middle, half) = piece.middle();
-                    if (middle + from).length() > half + far {
-                        continue;
-                    }
-                    let ends = piece.body.joints();
-                    let hit = ends.windows(2).zip(&piece.body.links).any(|(w, l)| {
-                        let limbs = l
-                            .limbs
-                            .longest()
-                            .max(piece.body.tree.frond_reach(l.from + l.long));
-                        let thick =
-                            |s: f64| limbs.max(0.5 * piece.body.tree.diameter(l.from + s * l.long));
-                        touches(g, w[0] + from, w[1] + from, ahead, thick).is_some()
-                    });
-                    if hit {
-                        hits.push(slot);
-                    }
+            for &slot in self.sleepers(v.origin, far) {
+                let piece = self.pieces.get(slot).expect("a sleeper");
+                let from = DVec3::from_array(piece.origin.relative_to(v.origin));
+                let (middle, half) = piece.middle();
+                if (middle + from).length() > half + far {
+                    continue;
+                }
+                let ends = piece.body.joints();
+                let hit = ends.windows(2).zip(&piece.body.links).any(|(w, l)| {
+                    let limbs = l
+                        .limbs
+                        .longest()
+                        .max(piece.body.tree.frond_reach(l.from + l.long));
+                    let thick =
+                        |s: f64| limbs.max(0.5 * piece.body.tree.diameter(l.from + s * l.long));
+                    touches(g, w[0] + from, w[1] + from, ahead, thick).is_some()
+                });
+                if hit {
+                    hits.push(slot);
                 }
             }
             hits.into_iter().for_each(|slot| self.wake(slot));
         }
+    }
+    /// Sleepers are filed by their middle. Let either end reach into the search.
+    fn sleepers(&self, at: Location, reach: f64) -> impl Iterator<Item = &Slot> {
+        tiles(at, reach + 30.)
+            .filter_map(|t| self.asleep.get(&t))
+            .flatten()
     }
     /// Wake the trees that a falling one is about to hit.
     fn meet_trees(&mut self, out: &Outside) {
@@ -1851,6 +1875,7 @@ impl Woods {
                 let hard = piece.body.is_touched()
                     || near.iter().any(|&i| strikes(&visitors[i], piece, dt));
                 hit.push(Hit {
+                    wheels: self.starts.contains_key(&slot),
                     hard,
                     slot,
                     around,
@@ -2071,32 +2096,18 @@ impl Woods {
                     }
                 }
             }
-            for Hit {
-                slot,
-                around,
-                near,
-                ropes,
-                ..
-            } in hit.iter()
-            {
+            for h in hit.iter() {
+                let Hit {
+                    slot,
+                    around,
+                    near,
+                    ropes,
+                    ..
+                } = h;
                 let mut cables = self.cables(*slot, ropes, near, visitors);
                 let piece = self.pieces.get_mut(*slot).expect("it is up");
                 let shift = |v: &Visitor| DVec3::from_array(v.origin.relative_to(piece.origin));
-                let lend = |&i: &usize| {
-                    let v = &mut visitors[i];
-                    let shapes = std::mem::take(&mut v.guest.shapes);
-                    Guest {
-                        at: v.guest.at + shift(v),
-                        shapes,
-                        name: match v.of {
-                            Some((other, _)) if other < *slot && active_slots.contains(&other) => {
-                                v.guest.name | Guest::LIMBS
-                            }
-                            _ => v.guest.name,
-                        },
-                        ..v.guest.clone()
-                    }
-                };
+                let lend = |&i: &usize| h.lend(&mut visitors[i], piece.origin, &active_slots);
                 let mut guests: Vec<Guest> = near.iter().map(lend).collect();
                 piece
                     .body
@@ -2221,6 +2232,7 @@ impl Woods {
             hit[i].ropes = below;
             hit[i].around = self.look(slot, out);
             hit.push(Hit {
+                wheels: hit[i].wheels,
                 hard: true,
                 slot: top,
                 around: self.look(top, out),

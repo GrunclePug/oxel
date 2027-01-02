@@ -105,11 +105,11 @@ fn rotate_frame(n: Vec3, f: Vec3, omega: Vec3, dt: f64) -> (Vec3, Vec3) {
 
 struct Patch<const W: usize> {
     hit: Hit,
-    /// A solid receives the reaction instead of the terrain under it.
-    solid: bool,
     /// Obstacle surface velocity along `(n, f, lat)` and symmetric mobility entries
     /// `[k_nn, k_ff, k_ll, k_fl, k_nf, k_nl]`.
     body_v: [f64; 3],
+    /// Normal speed of the surface from one pose to the next.
+    drift: f64,
     body_k: [f64; 6],
     /// Of the wheel that touches, and nothing of note for the body.
     tyre: Tyre,
@@ -172,7 +172,7 @@ struct Patch<const W: usize> {
 // one on. The bare shoe of 65 by 45 mm goes 10 cm into dirt, and the bike falls over it.
 pub(super) const SHOE_LENGTH: f64 = 0.1;
 pub(super) const SHOE_WIDTH: f64 = 0.08;
-/// Soil does not throw out what stands in it. It comes up no faster than this, m/s.
+/// How fast to come out of an overlap already there at the start, m/s.
 const REBOUNDS: f64 = 0.3;
 
 impl<const W: usize> Patch<W> {
@@ -225,7 +225,8 @@ impl<const W: usize> Patch<W> {
             mob(hit.n, lat),
         ];
         let swept = dot(patch, hit.n);
-        if hit.gap > 0. && hit.gap + h * (product(&row, &m.q) + swept - body_v[0]) > 0. {
+        let drift = dot(hit.body_drift, hit.n);
+        if hit.gap > 0. && hit.gap + h * (product(&row, &m.q) + swept - body_v[0].max(drift)) > 0. {
             return None;
         }
         let mut normal = Constraint::new(m, row);
@@ -238,6 +239,11 @@ impl<const W: usize> Patch<W> {
         side.prescribed = dot(patch, lat);
         let cross_term = product(&long.row, &side.delta);
         let wheel = hit.wheel.is_some();
+        // The first half of the drift can already have closed some of
+        // the gap. Recover that distance by the next midpoint. A rescue
+        // or an old save may have started us deeper inside the surface.
+        let closed = 0.5 * (drift - normal.at(incoming)).max(0.);
+        let recover = |gap: f64| (-gap / h).min(closed + REBOUNDS);
         // The unforced interval up to the next contact evaluation
         // includes the suspension force. Project its average velocity
         // along the contact normal when predicting rim closure.
@@ -248,9 +254,14 @@ impl<const W: usize> Patch<W> {
             } else {
                 v.pushes::<W>()[i] * normal.row.guide[i] / w.mass()
             };
-            -hit.rim_gap.max(0.) / h - 0.5 * h * a.min(0.)
+            let limit = if hit.body.is_some() {
+                recover(hit.rim_gap)
+            } else {
+                -hit.rim_gap.max(0.) / h
+            };
+            limit - 0.5 * h * a.min(0.)
         });
-        let shoe = !wheel && spot.is_none();
+        let shoe = !wheel && spot.is_none() && !hit.solid;
         let frame = spot
             .filter(|_| v.stance.is_some())
             .and_then(crate::fleet::motorcycle_guard);
@@ -298,7 +309,13 @@ impl<const W: usize> Patch<W> {
                     (-hit.gap.max(0.) / h, 0.)
                 }
             }
+            None if hit.solid => (recover(hit.gap), 0.),
             None => (-hit.gap.max(0.) / h, 0.),
+            // A face already inside the rim has not done the work of
+            // compressing a tyre that far. Bear on the metal until clear.
+            Some(_) if hit.body.is_some() && hit.rim_gap < -h * closed => {
+                (recover(hit.rim_gap), 0.)
+            }
             Some(mount) => {
                 let k = tyre.stiffness;
                 let damping = 2. * (k * mount.mass).sqrt() * tyre.damping;
@@ -399,8 +416,8 @@ impl<const W: usize> Patch<W> {
             reference_width: -1.,
             beside: 0.,
             dry: 1. - hit.wheel.map_or(0., |i| v.wheels[i].afloat),
-            solid: false,
             body_v,
+            drift,
             body_k,
             hit,
             tyre,
@@ -452,20 +469,29 @@ impl<const W: usize> Patch<W> {
             let [_, _, _, a, b, c] = m.q.body;
             let swept = cross([a, b, c], guides[i].way);
             let transverse = dot(self.rolling_normal, swept) * guides[i].rate(m);
-            let obs_vn = self.body_v[0]
-                - self.body_k[4] * (self.long.impulse + self.hub.impulse)
-                - self.body_k[5] * self.side.impulse;
+            let after_shear = |speed: f64| {
+                speed
+                    - self.body_k[4] * (self.long.impulse + self.hub.impulse)
+                    - self.body_k[5] * self.side.impulse
+            };
             guides[i].contact(
                 m,
                 &mut self.normal,
                 self.target,
                 self.compliance,
                 BodyNormal {
-                    vn: obs_vn,
+                    vn: after_shear(self.body_v[0]),
+                    drift: after_shear(self.drift),
                     extra_k: self.body_k[0],
                 },
                 self.rim_limit - h * transverse.min(0.),
             );
+        } else if self.hit.solid {
+            let vn = self.drift
+                - self.body_k[4] * self.long.impulse
+                - self.body_k[5] * self.side.impulse;
+            self.normal
+                .project(m, self.target + vn, self.body_k[0], 0., f64::INFINITY);
         } else {
             // The spring holds what rests on it, and what sank in too deep comes up slowly.
             let most = if self.target > REBOUNDS {
@@ -658,7 +684,7 @@ impl<const W: usize> Patch<W> {
         let load = self.normal.impulse / h;
         let hit = &self.hit;
         if load <= 0. {
-            if self.solid
+            if self.hit.solid
                 && hit.gap < 0.
                 && let Some(i) = hit.wheel
             {
@@ -716,7 +742,7 @@ impl<const W: usize> Patch<W> {
         };
         let length = self.length.max(1e-5);
         let pressure = load / (length * self.width);
-        let body_dw = if self.solid
+        let body_dw = if self.hit.solid
             && let Some(body) = hit.body
             && let Some((origin, obstacles)) = g.obstacles()
         {
@@ -759,12 +785,12 @@ impl<const W: usize> Patch<W> {
                 load,
             };
             if load > report.load {
-                if self.solid || report.first_solid || !report.second_solid {
+                if self.hit.solid || report.first_solid || !report.second_solid {
                     w.patches[1] = w.patches[0];
                     report.second_solid = report.first_solid;
                 }
                 w.patches[0] = plane;
-                report.first_solid = self.solid;
+                report.first_solid = self.hit.solid;
                 report.load = load;
                 report.forward = hit.f;
                 // A rider feels the bed build up side force as a lug
@@ -798,7 +824,7 @@ impl<const W: usize> Patch<W> {
                 w.pressure = pressure;
                 w.material = hit.bed.material;
                 w.moisture = hit.bed.moisture;
-            } else if self.solid {
+            } else if self.hit.solid {
                 if !report.second_solid || load > w.patches[1].load {
                     w.patches[1] = plane;
                     report.second_solid = true;
@@ -812,12 +838,12 @@ impl<const W: usize> Patch<W> {
             // pair has zero resultant and this residual bed moment.
             moment = cross(arm, scale(hit.f, hub_ns));
             w.torque += dot(axle, add(cross(arm, impulse), moment)) / h;
-        } else if self.spot.is_some() {
+        } else if self.spot.is_some() || self.hit.solid {
             v.chassis_grounded = true;
         } else if let Some(s) = v.stance.as_deref_mut() {
             s.stand.load = load;
         }
-        if self.solid {
+        if self.hit.solid {
             return;
         }
         // The impulse acts over a velocity change. Midpoint work
@@ -957,10 +983,9 @@ impl<const W: usize> Contacts<W> {
             for (i, w) in v.wheels.iter().enumerate().take(if bench { 1 } else { W }) {
                 let travel = h * (norm(w.velocity) + g.gravity() * h);
                 solid_hits(v, i, travel, g, |hit| {
-                    let Some(mut p) = Patch::new(v, hit, None, h, m, incoming, g) else {
+                    let Some(p) = Patch::new(v, hit, None, h, m, incoming, g) else {
                         return;
                     };
-                    p.solid = true;
                     // Adjacent convex pieces may describe the same face. The
                     // outermost one carries this strip of rubber only once.
                     if let Some(other) = patches
@@ -978,6 +1003,17 @@ impl<const W: usize> Contacts<W> {
         }
         if bench {
             return Self(patches);
+        }
+        if let Some((origin, solids)) = g.obstacles() {
+            let at = origin.translated(v.position);
+            let empty = v.stance.as_ref().is_some_and(|s| s.body.empty);
+            let shell = v.build.shell(empty);
+            let sweep = norm(v.angular_velocity) * v.build.reach();
+            let travel = h * (norm(v.velocity) + sweep + g.gravity() * h);
+            solids.hull(at, v.orientation, shell, travel, &mut |solid, gap| {
+                let hit = Hit::on_solid(v.position, solid, gap);
+                patches.extend(Patch::new(v, hit, None, h, m, incoming, g));
+            });
         }
         let chassis = v
             .build
@@ -1016,6 +1052,7 @@ impl<const W: usize> Contacts<W> {
                     flat_forward(n)
                 },
                 gap,
+                solid: false,
                 body: None,
                 body_vel: [0.; 3],
                 body_drift: [0.; 3],
@@ -1040,7 +1077,7 @@ impl<const W: usize> Contacts<W> {
     }
     pub fn bottoming(&self, h: f64, m: &Motion<W>) -> bool {
         self.0.iter().any(|p| {
-            let obs_vn = p.body_v[0]
+            let obs_vn = p.drift
                 - p.body_k[0] * p.normal.impulse
                 - p.body_k[4] * (p.long.impulse + p.hub.impulse)
                 - p.body_k[5] * p.side.impulse;
@@ -1248,5 +1285,37 @@ mod tests {
         assert!((above[1] - at[1]).abs() < 1e-6);
         assert!((below[0] - at[0]).abs() < 1e-6);
         assert!((above[0] - at[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_rim_clears_a_face_that_came_to_rest() {
+        use super::*;
+
+        struct Flat;
+        impl Ground for Flat {
+            fn sample(&self, _: f64, _: f64) -> Surface {
+                Surface::default()
+            }
+        }
+        impl Road for Flat {}
+
+        let v = Vehicle::default();
+        let mut m = Motion::<4>::from_body(&v);
+        let mut guides = std::array::from_fn(|i| Guide::loose(i, &v.wheels[i], &m));
+        // A face at the rim advances 4 m/s across this step, then hits a stop.
+        // Its final speed is zero. The wheel still owes it that distance.
+        let mut hit = wheel_hits(&v, 0, &Flat)[0].unwrap();
+        hit.point[1] += hit.rim_gap;
+        hit.gap -= hit.rim_gap;
+        hit.rim_gap = 0.;
+        hit.body = Some(0);
+        hit.body_drift = scale(Y, 4.);
+        let mut p = Patch::new(&v, hit, None, MAX_STEP, &m, &m.q, &Flat).unwrap();
+        p.solve(&mut m, &mut guides, &Flat, MAX_STEP);
+        let speed = p.normal.speed(&m);
+        assert!(
+            speed >= hit.body_drift[1] - 1e-9,
+            "rim moves at {speed} m/s"
+        );
     }
 }

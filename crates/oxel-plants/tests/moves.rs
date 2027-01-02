@@ -219,6 +219,33 @@ fn nowhere(t: &Moving) -> Around {
     Around::of(t, |_| Bed::flat(-1e4), |_| None, |_| DVec3::ZERO)
 }
 
+/// Both ends of a sawn log are held. No winch turns when the cables take up the slack.
+#[test]
+fn a_taut_cable_cannot_launch_a_log() {
+    let tree = Tree::new(&PINE, 0.15, 24.);
+    let mut log = Moving::trunk(&tree, DVec3::ZERO, DQuat::from_rotation_z(-0.5 * PI));
+    log.part(8.).expect("the cut");
+    log.speed = DVec3::Z;
+    let mut cables = vec![];
+    for on in log.span() {
+        for way in [DVec3::Z, -DVec3::Z] {
+            cables.push(Cable {
+                to: log.point(on)[0] + way,
+                long: 1.,
+                stiff: 1.1e7,
+                most: 1.5e5,
+                ..rope(on, 1., 0.)
+            });
+        }
+    }
+    let total = |log: &Moving| log.energy().iter().sum::<f64>();
+    let first = total(&log);
+    for _ in 0..12 {
+        log.step(1. / 60., &nowhere(&log), &mut [], &mut cables);
+        assert!(total(&log) <= first, "{first} J became {} J", total(&log));
+    }
+}
+
 /// A wheel brushes a severed spruce tip on the Divide. Even this light a
 /// piece must get its motion from the wheel, including when it spins.
 #[test]
