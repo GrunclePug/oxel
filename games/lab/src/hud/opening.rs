@@ -2,7 +2,7 @@
 //! being made for it.
 use super::*;
 use crate::making::{Job, Land, Place, Step, Steps};
-use oxel_planet::{places::making, store::Step as Planet};
+use oxel_space::terrain::{places::making, store::Step as Planet};
 use std::time::Duration;
 
 /// Shaders that the driver has seen before are there sooner. After this time the player reads

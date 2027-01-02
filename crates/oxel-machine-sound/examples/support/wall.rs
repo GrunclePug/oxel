@@ -5,8 +5,8 @@ use oxel_audio::{
     live::{Mix, Path, Playback},
     occlusion::{Screen, obstruction},
 };
-use oxel_burn::piston::{Motor, Pedal};
 use oxel_machine_sound::{Drive, Engine, Machine, Tick, Traffic};
+use oxel_vehicle::burn::piston::{Motor, Pedal};
 use oxel_vehicle::{Vehicle, fleet};
 
 pub fn walk(wall: bool) -> Vec<f32> {

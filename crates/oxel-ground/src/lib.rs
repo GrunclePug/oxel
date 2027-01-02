@@ -1,8 +1,4 @@
 //! Body-fixed terrain generation and camera-independent page addressing.
-/// The bundled map for the unit tests here. A crate that depends on this one would
-/// bring its own copy of every type.
-#[cfg(test)]
-extern crate self as oxel_ground;
 mod afar;
 mod api;
 mod archive;
@@ -11,20 +7,15 @@ mod cargo;
 #[cfg(test)]
 mod census;
 mod checkpoint;
+pub mod divide;
+pub mod drift;
+pub mod loft;
 /// Shared revision of the serialized ground row. Advance it on incompatible
 /// changes so hosts and local slots select a new identity before decoding.
 pub const GROUND_ROW_VERSION: u16 = 5;
 mod coats;
 mod contact;
 mod coverage;
-#[cfg(test)]
-#[expect(
-    dead_code,
-    unused_imports,
-    reason = "the unit tests need a part of the map"
-)]
-#[path = "../../oxel-divide/src/lib.rs"]
-mod divide;
 mod ground;
 mod inventory;
 mod jet;
@@ -88,7 +79,7 @@ pub use murk::MurkParams;
 pub use oxel_hydro::Seam;
 /// Foam on the water, see [`Domain::foam`], waves, see [`Domain::swell`], and
 /// fetch-limited wind waves, see [`Domain::wind_sea`].
-pub use oxel_sea::{foam, swell, wind_sea};
+pub use oxel_hydro::sea::{foam, swell, wind_sea};
 pub use oxel_soil::{GroundFirmness, GroundKind, Plate, Profile, Soil, THROWS};
 /// Graphs of systems, for parts of your own in the ticks of a [`Domain`].
 pub use oxel_systems as systems;
@@ -106,10 +97,10 @@ mod heaven;
 pub use falling::{Falling, Roof};
 mod jets;
 pub use jets::Blown;
-/// Engines and their exhaust. [`Domain::blow`] lets it work on the ground.
-pub use oxel_burn as burn;
 /// Air, light and weather. [`Domain::set_sky`] puts them over a world.
 pub use oxel_sky as sky;
+/// Engines and their exhaust. [`Domain::blow`] lets it work on the ground.
+pub use oxel_vehicle::burn;
 mod geology;
 mod imprint;
 #[cfg(feature = "store")]

@@ -34,19 +34,19 @@ same pair one sample at a time gives 1.45 and 5.07 dB respectively.
 Generate all seven dry exhaust banks from the workspace root with
 
 ```sh
-cargo run --locked --profile play -p oxel-engine-bake
+cargo run --locked --profile play -p oxel-machine-sound --bin engine-bake
 ```
 
 Append `-- DIRECTORY` to write to an existing comparison directory.
 The tool needs no audio device, recordings or external simulator.
 
-The [Rust dyno](../../oxel-engine-bake/src/dyno.rs) uses the gas model,
+The [Rust dyno](../src/bin/engine-bake/dyno.rs) uses the gas model,
 flame front, valve flow and pressure pickup adapted from engine-sim
 at `85f7c3b959a908ed5232ede4f1a4ac7eafe6b630` (MIT).
 [NOTICES.md](NOTICES.md) includes its licence and the notices for the
 solver and headers used for the original C++ reference captures.
 
-The [fleet](../../oxel-engine-bake/src/fleet.rs) uses displacement,
+The [fleet](../src/bin/engine-bake/fleet.rs) uses displacement,
 compression, crank inertia and speed ranges from the stock road and
 marine designs. The exhaust dimensions and filling differences are
 estimates. Cylinder numbers start at one. Opposite heads carry odd
@@ -80,7 +80,7 @@ this ripple once during warm-up and holds the mean speed exactly.
 Each time step contributes pressure for the fraction of each audio frame
 it covers, so a constant pressure stays constant through speed changes.
 
-[Gas volumes](../../oxel-engine-bake/src/gas.rs) exchange mass and
+[Gas volumes](../src/bin/engine-bake/gas.rs) exchange mass and
 enthalpy through ports with choked flow and backflow. The cam curves
 set effective area. The flame grows across the bore and towards the
 moving piston. Wall heat transfer and the work of expansion cool the gas.
@@ -94,7 +94,7 @@ The dyno does not set vehicle torque.
 
 ## Loops
 
-The [packer](../../oxel-engine-bake/src/main.rs) discards eight complete
+The [packer](../src/bin/engine-bake/main.rs) discards eight complete
 cycles before recording. Combustion efficiency varies slightly from spark
 to spark with a fixed seed. The last cycle fades into the cycle preceding
 the first at matching crank angles. Filtering and resampling happen on

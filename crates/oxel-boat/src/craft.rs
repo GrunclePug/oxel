@@ -4,6 +4,7 @@ mod cruise;
 #[path = "state.rs"]
 pub mod state;
 
+use crate::whitewater::HullContact;
 use crate::{
     body::{Body, Six, Water, wrench},
     contact::Contact,
@@ -22,7 +23,6 @@ use oxel_ground::{
         skin::Skin,
     },
 };
-use oxel_whitewater::HullContact;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering::Relaxed},
@@ -207,7 +207,7 @@ const DOCK: u64 = 0x626f_6174 << 32;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct Gather {
-    edge: oxel_whitewater::Strip,
+    edge: crate::whitewater::Strip,
     volume: f64,
     carried: DVec3,
     thick_time: f64,

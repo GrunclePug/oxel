@@ -1,5 +1,5 @@
 //! The weather works on the ground: near and far, looked at or not.
-use oxel_divide::{Divide, Scenario, open};
+use oxel_ground::divide::{Divide, Scenario, open};
 use oxel_ground::sky::lately::Seen;
 use oxel_ground::sky::{Planet, Site, Sky, Spell};
 use oxel_ground::{CELL, Column, Domain, Location, Wind};

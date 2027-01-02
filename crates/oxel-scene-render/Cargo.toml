@@ -1,0 +1,63 @@
+[package]
+name = "oxel-scene-render"
+description = "Draws everything that lives on the ground: coats, plants, props, roads, vehicles and ships"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam = { workspace = true, features = ["bytemuck"] }
+gltf.workspace = true
+half.workspace = true
+image.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+wgpu = { workspace = true, features = ["dx12", "metal", "noop"] }
+oxel-bodies.workspace = true
+oxel-coat.workspace = true
+oxel-ground.workspace = true
+oxel-ground-render.workspace = true
+oxel-plants.workspace = true
+oxel-space.workspace = true
+oxel-vehicle.workspace = true
+oxel-walker.workspace = true
+
+[dev-dependencies]
+oxel-systems.workspace = true
+
+[[test]]
+name = "coat_kerb"
+path = "tests/coat/kerb.rs"
+
+[[test]]
+name = "coat_motion"
+path = "tests/coat/motion.rs"
+
+[[test]]
+name = "coat_mud_edges"
+path = "tests/coat/mud_edges.rs"
+
+[[test]]
+name = "coat_wet"
+path = "tests/coat/wet.rs"
+
+[[example]]
+name = "coat_look"
+path = "examples/coat/look.rs"
+
+# The simulation uses the platform's math and reads the clock, so it drops the
+# two determinism bans. Cargo cannot inherit the rest of the workspace's table.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+unwrap_used = "warn"

@@ -14,7 +14,7 @@ use super::{
 use egui::Key;
 use glam::{DQuat, DVec3};
 use oxel_bodies::Bodies;
-use oxel_bolts::Worker;
+use oxel_bodies::bolts::Worker;
 use oxel_ground::{
     Brush, Domain, Ground, Guest, Location, Tool as BrushTool,
     systems::{
@@ -675,8 +675,8 @@ impl crate::craft::bumps::OnDeck for Walk {
 mod tests {
     use super::*;
     use crate::craft::{Helm, Keys, bumps::Bumps};
+    use oxel_bodies::bolts::Exhibit;
     use oxel_bodies::{Bodies, Pose, Shape, Solid};
-    use oxel_bolts::Exhibit;
     use oxel_ground::{Column, Controls};
     use std::f64::consts::{FRAC_PI_4, TAU};
 

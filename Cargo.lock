@@ -2579,7 +2579,6 @@ dependencies = [
  "oxel-render",
  "oxel-ui",
  "oxel-water",
- "oxel-window",
  "ron",
  "serde",
  "tempfile",
@@ -2622,11 +2621,10 @@ name = "oxel-boat"
 version = "0.164.2"
 dependencies = [
  "glam 0.33.12",
+ "image",
  "num-complex",
- "oxel-divide",
  "oxel-ground",
- "oxel-mesh",
- "oxel-whitewater",
+ "rayon",
  "rustfft",
  "serde",
  "serde_json",
@@ -2636,6 +2634,11 @@ dependencies = [
 name = "oxel-bodies"
 version = "0.164.2"
 dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "gltf",
+ "image",
  "oxel-ground",
  "oxel-hydro",
  "oxel-soil",
@@ -2643,27 +2646,9 @@ dependencies = [
  "oxel-vehicle",
  "rapier2d-f64",
  "rapier3d-f64",
+ "rayon",
  "serde",
-]
-
-[[package]]
-name = "oxel-bolts"
-version = "0.164.2"
-dependencies = [
- "glam 0.33.12",
- "image",
- "oxel-bodies",
- "oxel-ground",
- "oxel-matter",
- "oxel-systems",
-]
-
-[[package]]
-name = "oxel-burn"
-version = "0.164.2"
-dependencies = [
- "oxel-systems",
- "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2671,20 +2656,10 @@ name = "oxel-camera"
 version = "0.164.2"
 dependencies = [
  "glam 0.33.12",
+ "image",
  "oxel-ground",
  "oxel-systems",
  "oxel-vehicle",
-]
-
-[[package]]
-name = "oxel-capture"
-version = "0.164.2"
-dependencies = [
- "glam 0.33.12",
- "image",
- "oxel-camera",
- "oxel-replay",
- "oxel-systems",
  "signal-hook",
 ]
 
@@ -2720,52 +2695,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxel-chunks-render"
-version = "0.164.2"
-dependencies = [
- "bytemuck",
- "oxel-chunks",
- "pollster",
- "wgpu",
-]
-
-[[package]]
-name = "oxel-cloth"
-version = "0.164.2"
-dependencies = [
- "glam 0.33.12",
- "image",
- "oxel-bodies",
- "oxel-ground",
- "oxel-systems",
- "rayon",
-]
-
-[[package]]
 name = "oxel-coat"
 version = "0.164.2"
 dependencies = [
- "oxel-matter",
+ "oxel-soil",
  "oxel-systems",
  "rayon",
  "serde",
-]
-
-[[package]]
-name = "oxel-coat-render"
-version = "0.164.2"
-dependencies = [
- "anyhow",
- "bytemuck",
- "glam 0.33.12",
- "half",
- "image",
- "oxel-coat",
- "oxel-ground",
- "oxel-ground-render",
- "oxel-systems",
- "rayon",
- "wgpu",
 ]
 
 [[package]]
@@ -2829,23 +2765,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxel-divide"
-version = "0.164.2"
-dependencies = [
- "oxel-ground",
- "oxel-soil",
-]
-
-[[package]]
-name = "oxel-drift"
-version = "0.164.2"
-dependencies = [
- "oxel-ground",
- "oxel-systems",
- "oxel-vehicle",
-]
-
-[[package]]
 name = "oxel-drill"
 version = "0.164.2"
 dependencies = [
@@ -2857,7 +2776,7 @@ dependencies = [
  "image",
  "libm",
  "oxel-chunks",
- "oxel-window",
+ "oxel-input",
  "pollster",
  "tempfile",
  "wgpu",
@@ -2872,24 +2791,15 @@ dependencies = [
  "clap",
  "glam 0.33.12",
  "oxel-audio",
- "oxel-capture",
+ "oxel-camera",
  "oxel-ground",
  "oxel-ground-render",
  "oxel-input",
  "oxel-machine-sound",
+ "oxel-scene-render",
  "oxel-vehicle",
- "oxel-vehicle-render",
- "oxel-window",
  "wgpu",
  "winit",
-]
-
-[[package]]
-name = "oxel-engine-bake"
-version = "0.164.2"
-dependencies = [
- "libm",
- "rustfft",
 ]
 
 [[package]]
@@ -2910,12 +2820,9 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "miniz_oxide 0.9.1",
- "oxel-burn",
  "oxel-chunks",
  "oxel-coat",
- "oxel-divide",
  "oxel-hydro",
- "oxel-sea",
  "oxel-sky",
  "oxel-soil",
  "oxel-systems",
@@ -2940,12 +2847,10 @@ dependencies = [
  "oxel-camera",
  "oxel-chunks",
  "oxel-coat",
- "oxel-divide",
  "oxel-experimental",
  "oxel-ground",
  "oxel-hydro",
  "oxel-path",
- "oxel-upscale",
  "pollster",
  "rayon",
  "tempfile",
@@ -2957,8 +2862,11 @@ dependencies = [
 name = "oxel-hydro"
 version = "0.164.2"
 dependencies = [
+ "num-complex",
  "oxel-soil",
  "oxel-systems",
+ "rayon",
+ "rustfft",
  "serde",
 ]
 
@@ -2973,6 +2881,7 @@ dependencies = [
  "ron",
  "serde",
  "thiserror 2.0.21",
+ "wgpu",
  "winit",
 ]
 
@@ -3002,35 +2911,19 @@ dependencies = [
  "oxel-audio",
  "oxel-boat",
  "oxel-bodies",
- "oxel-bolts",
  "oxel-camera",
- "oxel-capture",
- "oxel-chunks",
- "oxel-chunks-render",
  "oxel-coat",
- "oxel-coat-render",
- "oxel-divide",
- "oxel-drift",
  "oxel-ground",
  "oxel-ground-render",
  "oxel-input",
  "oxel-machine-sound",
- "oxel-planet",
  "oxel-plants",
- "oxel-plants-render",
- "oxel-props",
- "oxel-props-render",
- "oxel-replay",
- "oxel-roads-render",
+ "oxel-scene-render",
  "oxel-server",
  "oxel-space",
- "oxel-space-render",
- "oxel-validation-scenes",
+ "oxel-validation",
  "oxel-vehicle",
- "oxel-vehicle-render",
  "oxel-walker",
- "oxel-whitewater",
- "oxel-window",
  "rayon",
  "serde",
  "serde_json",
@@ -3075,23 +2968,9 @@ dependencies = [
  "glam 0.33.12",
  "libm",
  "oxel-audio",
- "oxel-burn",
  "oxel-systems",
  "oxel-vehicle",
-]
-
-[[package]]
-name = "oxel-matter"
-version = "0.164.2"
-dependencies = [
- "oxel-systems",
-]
-
-[[package]]
-name = "oxel-mesh"
-version = "0.164.2"
-dependencies = [
- "glam 0.33.12",
+ "rustfft",
 ]
 
 [[package]]
@@ -3106,16 +2985,6 @@ dependencies = [
  "png",
  "ron",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "oxel-net"
-version = "0.164.2"
-dependencies = [
- "quinn",
- "rcgen",
- "rustls",
- "tokio",
 ]
 
 [[package]]
@@ -3164,19 +3033,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxel-planet"
-version = "0.164.2"
-dependencies = [
- "bytemuck",
- "glam 0.33.12",
- "half",
- "image",
- "oxel-ground",
- "oxel-space",
- "rayon",
-]
-
-[[package]]
 name = "oxel-plants"
 version = "0.164.2"
 dependencies = [
@@ -3188,46 +3044,6 @@ dependencies = [
  "postcard",
  "rayon",
  "serde",
-]
-
-[[package]]
-name = "oxel-plants-render"
-version = "0.164.2"
-dependencies = [
- "anyhow",
- "image",
- "oxel-ground",
- "oxel-ground-render",
- "oxel-plants",
- "wgpu",
-]
-
-[[package]]
-name = "oxel-props"
-version = "0.164.2"
-dependencies = [
- "anyhow",
- "bytemuck",
- "glam 0.33.12",
- "gltf",
- "image",
- "oxel-bodies",
- "oxel-ground",
- "serde_json",
-]
-
-[[package]]
-name = "oxel-props-render"
-version = "0.164.2"
-dependencies = [
- "anyhow",
- "bytemuck",
- "glam 0.33.12",
- "gltf",
- "image",
- "oxel-ground-render",
- "oxel-props",
- "wgpu",
 ]
 
 [[package]]
@@ -3262,26 +3078,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxel-replay"
-version = "0.164.2"
-
-[[package]]
-name = "oxel-roads-render"
+name = "oxel-scene-render"
 version = "0.164.2"
 dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam 0.33.12",
+ "gltf",
+ "half",
+ "image",
+ "oxel-bodies",
+ "oxel-coat",
+ "oxel-ground",
  "oxel-ground-render",
-]
-
-[[package]]
-name = "oxel-sea"
-version = "0.164.2"
-dependencies = [
- "num-complex",
- "oxel-hydro",
+ "oxel-plants",
+ "oxel-space",
  "oxel-systems",
+ "oxel-vehicle",
+ "oxel-walker",
  "rayon",
- "rustfft",
- "serde",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -3297,13 +3114,16 @@ dependencies = [
  "oxel-chunks",
  "oxel-coat",
  "oxel-ground",
- "oxel-net",
  "oxel-soil",
  "oxel-vehicle",
  "oxel-walker",
+ "quinn",
+ "rcgen",
  "redb",
+ "rustls",
  "serde",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -3329,21 +3149,15 @@ dependencies = [
 name = "oxel-space"
 version = "0.164.2"
 dependencies = [
+ "bytemuck",
  "glam 0.33.12",
- "oxel-burn",
+ "half",
+ "image",
  "oxel-ground",
  "oxel-sky",
  "oxel-systems",
-]
-
-[[package]]
-name = "oxel-space-render"
-version = "0.164.2"
-dependencies = [
- "glam 0.33.12",
- "oxel-burn",
- "oxel-mesh",
- "oxel-space",
+ "oxel-vehicle",
+ "rayon",
 ]
 
 [[package]]
@@ -3387,15 +3201,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxel-upscale"
-version = "0.164.2"
-dependencies = [
- "half",
- "pollster",
- "wgpu",
-]
-
-[[package]]
 name = "oxel-validation"
 version = "0.164.2"
 dependencies = [
@@ -3404,25 +3209,15 @@ dependencies = [
  "num-complex",
  "oxel-boat",
  "oxel-bodies",
- "oxel-bolts",
- "oxel-burn",
- "oxel-cloth",
- "oxel-divide",
- "oxel-drift",
  "oxel-ground",
  "oxel-hydro",
- "oxel-matter",
- "oxel-planet",
  "oxel-plants",
- "oxel-sea",
  "oxel-sky",
  "oxel-soil",
  "oxel-space",
  "oxel-systems",
- "oxel-validation-scenes",
  "oxel-vehicle",
  "oxel-walker",
- "oxel-whitewater",
  "rapier2d-f64",
  "rayon",
  "rustfft",
@@ -3430,51 +3225,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxel-validation-scenes"
-version = "0.164.2"
-dependencies = [
- "glam 0.33.12",
- "libtest-mimic",
- "oxel-boat",
- "oxel-bodies",
- "oxel-bolts",
- "oxel-cloth",
- "oxel-ground",
- "oxel-hydro",
- "oxel-matter",
- "oxel-plants",
- "oxel-sea",
- "oxel-soil",
- "oxel-vehicle",
- "rayon",
-]
-
-[[package]]
 name = "oxel-vehicle"
 version = "0.164.2"
 dependencies = [
- "oxel-burn",
  "oxel-soil",
  "oxel-systems",
  "serde",
-]
-
-[[package]]
-name = "oxel-vehicle-render"
-version = "0.164.2"
-dependencies = [
- "anyhow",
- "bytemuck",
- "glam 0.33.12",
- "image",
- "oxel-coat",
- "oxel-coat-render",
- "oxel-ground",
- "oxel-ground-render",
- "oxel-vehicle",
- "oxel-walker",
- "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -3512,27 +3268,6 @@ dependencies = [
  "oxel-asset",
  "ron",
  "serde",
-]
-
-[[package]]
-name = "oxel-whitewater"
-version = "0.164.2"
-dependencies = [
- "image",
- "oxel-boat",
- "oxel-ground",
- "rayon",
- "serde",
-]
-
-[[package]]
-name = "oxel-window"
-version = "0.164.2"
-dependencies = [
- "anyhow",
- "oxel-input",
- "wgpu",
- "winit",
 ]
 
 [[package]]

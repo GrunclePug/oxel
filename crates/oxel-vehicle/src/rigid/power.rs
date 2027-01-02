@@ -1,10 +1,10 @@
-//! The engine and the gearbox of a build, from `oxel-burn`, as they run.
+//! The engine and the gearbox of a build, from `oxel_vehicle::burn`, as they run.
 use super::Controls;
 use super::dynamics::Constraint;
 use super::dynamics::Motion;
 use crate::build::Build;
-use oxel_burn::gears::{Drive, Feel, Gears, Lever, Pull};
-use oxel_burn::piston::Make;
+use crate::burn::gears::{Drive, Feel, Gears, Lever, Pull};
+use crate::burn::piston::Make;
 use oxel_systems::Air;
 use std::sync::Arc;
 

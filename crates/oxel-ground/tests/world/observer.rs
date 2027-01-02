@@ -1,6 +1,6 @@
 //! The camera must not release
 //! stored potential energy or change the clock of a distant disturbance.
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Brush, CELL, Controls, Domain, Location, Material, Tool};
 
 const DT: f64 = 1. / 60.;

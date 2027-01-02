@@ -1,7 +1,7 @@
 //! A five-litre pail. Its handle and the two hands have the same targets.
 use super::{Boat, DQuat, DVec3, look, poses};
 use glam::dvec3;
-use oxel_vehicle_render::seat::sit;
+use oxel_scene_render::vehicle::seat::sit;
 use oxel_walker::skeleton::Pose;
 use std::f64::consts::{PI, TAU};
 

@@ -751,15 +751,6 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
 pub fn advance_column(c: &mut Column, f: Forcing, dt: f64) -> Exchange {
     advance(c, f, dt, true, &oxel_soil::SoilParams::default())
 }
-/// Apply local sources using caller-supplied soil parameters.
-pub fn advance_column_with(
-    c: &mut Column,
-    f: Forcing,
-    dt: f64,
-    soil: &oxel_soil::SoilParams,
-) -> Exchange {
-    advance(c, f, dt, true, soil)
-}
 /// The same for water that a [`crate::flow::Flow`] runs, which also brakes it.
 pub fn exchange_column(c: &mut Column, f: Forcing, dt: f64) -> Exchange {
     advance(c, f, dt, false, &oxel_soil::SoilParams::default())
@@ -899,23 +890,4 @@ pub fn standing_pressure(a: &Standing, b: &Standing) -> (f64, f64) {
 #[inline]
 pub fn column_pressure_moment(a: &Column, b: &Column) -> (f64, f64) {
     standing_pressure(&a.standing(), &b.standing())
-}
-
-/// Physical column face of the world. Axis 0 is X and 1 is Z.
-/// Rates use only liquid. The returned couple is about the bed datum.
-#[inline]
-pub fn column_occupied_face(a: &Column, b: &Column, axis: usize) -> (crate::Face, f64, f64) {
-    let u = [a.water.vx, a.water.vz][axis];
-    let v = [b.water.vx, b.water.vz][axis];
-    if a.displacement == 0. && b.displacement == 0. {
-        return (
-            crate::face(a.water.bed, a.water.depth, u, b.water.bed, b.water.depth, v),
-            0.,
-            0.,
-        );
-    }
-    let step = (b.water.bed - a.water.bed) + (b.displacement - a.displacement);
-    let rates = crate::face(0., a.water.depth, u, step, b.water.depth, v);
-    let (f, m) = column_pressure_moment(a, b);
-    (rates, f, m)
 }

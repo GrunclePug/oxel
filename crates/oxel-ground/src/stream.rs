@@ -4,7 +4,7 @@ use crate::{
     Diagnostics, Domain, ImprintPatch, Imprints, Location, Mesh, MeshPatch, Particle, TruckPose,
     between,
 };
-use oxel_sea::{foam::Shown, swell, wind_sea::WindSea};
+use oxel_hydro::sea::{foam::Shown, swell, wind_sea::WindSea};
 use oxel_sky::{Lately, wind::Flow};
 use oxel_systems::clock::{Mark, Picture};
 use std::sync::Arc;
@@ -43,7 +43,7 @@ pub struct View<'a> {
 ///     }
 /// }
 ///
-/// let world = oxel_divide::open(oxel_divide::Scenario::ProvingGround, 42);
+/// let world = oxel_ground::divide::open(oxel_ground::divide::Scenario::ProvingGround, 42);
 /// let mut live = Live::start(Drive { world, controls: Controls::default() }, || {});
 /// loop {
 ///     live.send(Controls { throttle: 1., ..Controls::default() });

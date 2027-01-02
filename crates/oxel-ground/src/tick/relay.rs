@@ -4,7 +4,7 @@ use crate::{
     WaterDetail,
     atlas::{Atlas, tile},
 };
-use oxel_sea::swell::{
+use oxel_hydro::sea::swell::{
     Swell, Waves,
     transfer::{Handoff, Sample},
 };

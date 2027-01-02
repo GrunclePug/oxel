@@ -9,8 +9,12 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-serde.workspace = true
+anyhow.workspace = true
+bytemuck.workspace = true
+glam = { version = "0.33.12", features = ["bytemuck"] }
+gltf.workspace = true
 rapier3d-f64 = { workspace = true, features = ["serde-serialize"] }
+serde.workspace = true
 oxel-ground.workspace = true
 oxel-hydro.workspace = true
 oxel-soil.workspace = true
@@ -18,13 +22,75 @@ oxel-systems.workspace = true
 oxel-vehicle.workspace = true
 
 [dev-dependencies]
-# For the example of a 2D game only.
+image.workspace = true
 rapier2d-f64.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "bolts_assembly"
+path = "tests/bolts/assembly.rs"
+
+[[test]]
+name = "bolts_bench"
+path = "tests/bolts/bench.rs"
+
+[[test]]
+name = "bolts_hosts"
+path = "tests/bolts/hosts.rs"
+
+[[test]]
+name = "bolts_stiffness"
+path = "tests/bolts/stiffness.rs"
+
+[[test]]
+name = "bolts_tools"
+path = "tests/bolts/tools.rs"
+
+[[example]]
+name = "bolts_picture"
+path = "examples/bolts/picture.rs"
+
+[[test]]
+name = "cloth_core_fixes"
+path = "tests/cloth/core_fixes.rs"
+
+[[test]]
+name = "cloth_garments"
+path = "tests/cloth/garments.rs"
+
+[[test]]
+name = "cloth_gate"
+path = "tests/cloth/gate.rs"
+
+[[test]]
+name = "cloth_rest"
+path = "tests/cloth/rest.rs"
+
+[[test]]
+name = "cloth_wet_and_tear"
+path = "tests/cloth/wet_and_tear.rs"
+
+[[test]]
+name = "cloth_world"
+path = "tests/cloth/world.rs"
+
+[[test]]
+name = "cloth_world_and_mesh"
+path = "tests/cloth/world_and_mesh.rs"
+
+[[example]]
+name = "cloth_drape"
+path = "examples/cloth/drape.rs"
+
+[[example]]
+name = "cloth_pace"
+path = "examples/cloth/pace.rs"
 
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 allow_attributes = "deny"

@@ -9,7 +9,7 @@ use std::time::Instant;
 #[ignore = "run on an idle machine with the play profile"]
 fn time_the_soaked_pickup() {
     let settings = Settings::default();
-    let cuts = oxel_vehicle_render::coats::pickup();
+    let cuts = oxel_scene_render::vehicle::coats::pickup();
     for wet in [false, true] {
         let mut world = Domain::new_with_pickup(move |_: [f64; 2]| Column {
             water_level: wet.then_some(0.76),
@@ -93,7 +93,7 @@ fn the_wheel_arch_keeps_vertical_rain_off_the_tread() {
     let mut wardrobe = Wardrobe::default();
     wardrobe
         .ready
-        .insert(0, oxel_vehicle_render::coats::pickup());
+        .insert(0, oxel_scene_render::vehicle::coats::pickup());
     world.step(1. / 60., Controls::default());
     world.set_weather(40. / 3_600_000., 20., false);
     let mut pickup = crate::craft::pickup::show(&world.pose(), 0., true, 0);
@@ -127,7 +127,7 @@ fn the_wheel_arch_keeps_vertical_rain_off_the_tread() {
 #[test]
 fn the_stream_washes_the_pickup_tread_and_all_its_dust() {
     use oxel_coat::{Puff, STUFFS, settle};
-    let cuts = oxel_vehicle_render::coats::pickup();
+    let cuts = oxel_scene_render::vehicle::coats::pickup();
     let wheel = cuts[1].as_ref().unwrap();
     let mut coat = Coat::new(wheel.surface.clone(), wheel.base);
     let mud = Stuff::Mud as usize;
@@ -263,7 +263,7 @@ fn the_pickup_sheds_its_load_on_firm_ground() {
     let mut wardrobe = Wardrobe::default();
     wardrobe
         .ready
-        .insert(0, oxel_vehicle_render::coats::pickup());
+        .insert(0, oxel_scene_render::vehicle::coats::pickup());
     let settings = Settings::default();
     let hz = 60;
     let dt = 1. / f64::from(hz);

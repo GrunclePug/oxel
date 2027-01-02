@@ -12,7 +12,7 @@ use std::sync::{
 /// The near ground, the far picture and the height below a ship all ask it, so
 /// nothing jumps when a place comes closer. Heights count from the ellipsoid.
 ///
-/// `oxel-planet` makes such planets. [`Rough`] is a plain one to start with.
+/// `oxel_space::terrain` makes such planets. [`Rough`] is a plain one to start with.
 pub trait Relief: Send + Sync {
     fn column(&self, up: DVec3) -> Column;
     /// Only the height of solid ground or snow. `detail` in metres says which
@@ -199,7 +199,7 @@ impl Geology for ChartGround {
     }
 }
 
-/// Procedural hills and craters, as a lightweight alternative to `oxel-planet`.
+/// Procedural hills and craters, as a lightweight alternative to `oxel_space::terrain`.
 #[derive(Clone, Copy, Debug)]
 pub struct Rough {
     pub radius: f64,

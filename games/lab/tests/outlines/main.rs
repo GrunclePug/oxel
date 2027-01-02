@@ -12,16 +12,16 @@ use project::{Model, Point, Report, page, read};
 #[test]
 fn every_rock_and_prop_keeps_its_profile() {
     let mut report = Report::default();
-    for kind in oxel_props::kinds::all() {
-        let mesh = oxel_props::model::mesh(kind.glb).expect("embedded model");
-        let mut base = oxel_props_render::finish::finish(kind.glb)
+    for kind in oxel_bodies::props::kinds::all() {
+        let mesh = oxel_bodies::props::model::mesh(kind.glb).expect("embedded model");
+        let mut base = oxel_scene_render::props::finish::finish(kind.glb)
             .expect("embedded surface")
             .base
             .remove(0);
         for pixel in base.pixels_mut() {
             pixel.0[3] = 255;
         }
-        let model = |level: &oxel_props::model::Level| {
+        let model = |level: &oxel_bodies::props::model::Level| {
             let range = |r: &std::ops::Range<u32>| r.start as usize..r.end as usize;
             let points = mesh.corners[range(&level.corners)]
                 .iter()
@@ -47,7 +47,7 @@ fn every_rock_and_prop_keeps_its_profile() {
             .enumerate()
             .skip(1)
             .map(|(i, level)| {
-                let pixels = oxel_props_render::detail_pixels(mesh.levels.len(), i);
+                let pixels = oxel_scene_render::props::detail_pixels(mesh.levels.len(), i);
                 (model(level), 2. * mesh.ball.1 / pixels)
             })
             .collect();

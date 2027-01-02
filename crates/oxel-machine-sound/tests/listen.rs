@@ -431,8 +431,8 @@ fn a_wheel_entering_range_cannot_restart_an_audible_motor() {
 
 #[test]
 fn starter_overrun_and_limiter_follow_fuel_without_losing_speed() {
-    use oxel_burn::piston::rpm;
     use oxel_machine_sound::Engine;
+    use oxel_vehicle::burn::piston::rpm;
     let v = Vehicle::new(fleet::pickup());
     let make = &v.power.make;
     let mut motor = v.power.drive.motor;
@@ -477,7 +477,7 @@ fn pickup_keeps_the_low_orders_and_the_open_air_detail() {
     // −19 to −15 dB between 2 and 4 kHz. Allow for the moving mic
     // position relative to the truck and the unknown gear.
     for rpm in [4300., 4800., 5250.] {
-        v.power.drive.crank = oxel_burn::piston::rpm(rpm);
+        v.power.drive.crank = oxel_vehicle::burn::piston::rpm(rpm);
         v.power.drive.motor.p = 0.94 * v.power.drive.motor.air.pressure;
         v.power.drive.motor.pedal.gas = 1.;
         let drive = Machine::vehicle(Path::default(), &v).drive;

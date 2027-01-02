@@ -3,7 +3,7 @@
 use super::*;
 use crate::drive::SPEEDS;
 use oxel_ground::systems::params::Value;
-use oxel_validation_scenes::scene::{Graph, Seen};
+use oxel_validation::scenes::scene::{Graph, Seen};
 
 /// A few round numbers from one end to the other.
 fn marks([low, high]: [f64; 2]) -> Vec<(f64, usize)> {

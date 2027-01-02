@@ -1,14 +1,14 @@
 //! Two seats in one patch. Only the first can drive. The proof preassigns
 //! the strip's address handles on both sides, and starts fresh links on join.
 use crate::join::publication;
+use crate::net::loopback::{Conditions, Link};
+use crate::net::transport::{Direction, LocalIssuer, Quinn};
+use crate::net::{Drive, Mover, Request, Snapshot};
 use crate::save::Saves;
 use crate::strip::{self, Strip};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::WorldStore;
 use oxel_ground::{Controls, Domain, Location, TruckPose, TyreKind};
-use oxel_net::loopback::{Conditions, Link};
-use oxel_net::transport::{Direction, LocalIssuer, Quinn};
-use oxel_net::{Drive, Mover, Request, Snapshot};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,7 +41,7 @@ pub struct Wire {
     pub down: Link,
     pub places: Link,
     pending: Option<Vec<Vec<u8>>>,
-    warning: Option<oxel_net::SaveLag>,
+    warning: Option<crate::net::SaveLag>,
     pub deferred: usize,
     pub recovery: [u64; 2],
 }
@@ -255,7 +255,7 @@ impl Host {
             self.warned = lag > 5000;
             for (i, wire) in wires.iter_mut().enumerate() {
                 if !self.left[i] {
-                    wire.warning = Some(oxel_net::SaveLag(if self.warned { lag } else { 0 }));
+                    wire.warning = Some(crate::net::SaveLag(if self.warned { lag } else { 0 }));
                     wire.flush(now)?;
                 }
             }

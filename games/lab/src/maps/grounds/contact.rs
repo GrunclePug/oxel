@@ -1,6 +1,7 @@
 //! Coast into each obstacle with the engine stopped. In particular a parked vehicle
 //! has no supply of energy with which to throw itself off a wheel stop.
 use super::Thing;
+use oxel_bodies::props::{Things, kinds};
 use oxel_bodies::{
     Bodies, Pose, Shape, Solid,
     bumps::{self, Bumps, Mover},
@@ -9,7 +10,6 @@ use oxel_ground::{
     Column, Controls, Domain, Ground, Guest, Location, Road, Vehicle, VehicleControls,
     systems::{Body, Push, Slot, ground::Surface, math::*, pieces::Pieces},
 };
-use oxel_props::{Things, kinds};
 use oxel_vehicle::{Build, fleet, rigid::Parking};
 use std::sync::{Arc, LazyLock};
 
@@ -910,7 +910,7 @@ fn the_braked_boat_trailer_stays_on_its_tyres() {
         .filter(|p| p.x.abs() > 0.75)
         .min_by(|a, b| a.y.total_cmp(&b.y))
         .expect("trailer tyre vertex");
-    let shape = |kind: &oxel_props::Kind, scale: f64| {
+    let shape = |kind: &oxel_bodies::props::Kind, scale: f64| {
         Solid::of(kind.body().hulls.iter().map(|h| {
             let points = h.iter().map(|p| (*p * scale).to_array()).collect();
             oxel_bodies::Part::new(Shape::Hull { points }, kind.matter.density)

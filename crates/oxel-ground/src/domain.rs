@@ -930,7 +930,7 @@ impl Domain {
     }
 
     /// Let the water go on into a sea. After each tick `meet` leads the cells at the
-    /// edge to what the sea does there, as `oxel_sea::rim` does it, for so many
+    /// edge to what the sea does there, as `oxel_hydro::sea::rim` does it, for so many
     /// seconds. It gives the water that came in, m³, which adds up in
     /// [`crate::Diagnostics::tide_m3`]. With surf enabled, waves disperse and break.
     pub fn open_to_sea(
@@ -1151,7 +1151,7 @@ impl Domain {
     }
     /// Foam on the water and the fine air below it, whoever left it there with
     /// [`Ground::froth`](crate::Ground::froth).
-    pub fn foam(&self) -> &oxel_sea::foam::Foam {
+    pub fn foam(&self) -> &oxel_hydro::sea::foam::Foam {
         &self.bed.foam
     }
     /// How tyres, boots and hulls shape the ground.
@@ -1245,11 +1245,11 @@ impl Domain {
     }
     /// Waves that run on over the water when whoever made them has gone. Its
     /// [`wave`](Self::wave) lifts the water of a place over what the cells tell.
-    pub fn swell(&self) -> &oxel_sea::swell::Swell {
+    pub fn swell(&self) -> &oxel_hydro::sea::swell::Swell {
         &self.bed.swell
     }
     /// Background fetch-limited wind waves shared between physics and rendering.
-    pub fn wind_sea(&self) -> &oxel_sea::wind_sea::WindSea {
+    pub fn wind_sea(&self) -> &oxel_hydro::sea::wind_sea::WindSea {
         &self.bed.wind_sea
     }
     /// The drifting wind field driving gusts on trees, dust, and wind waves.

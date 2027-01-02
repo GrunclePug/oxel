@@ -16,7 +16,7 @@
 use crate::build::{
     Axes, Axle, Bar, BrakePedal, Build, Drives, Mount, Throttle, TreadDesign, possible,
 };
-use oxel_burn::{
+use crate::burn::{
     gears::{Coupling, Gears},
     piston::{Make, rpm},
 };

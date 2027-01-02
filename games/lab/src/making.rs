@@ -15,7 +15,7 @@ use oxel_ground::systems::{
     cores,
     params::{Configuration, Order},
 };
-use oxel_plants_render::{Ahead, Nursery};
+use oxel_scene_render::plants::{Ahead, Nursery};
 use std::{
     sync::{
         Arc,

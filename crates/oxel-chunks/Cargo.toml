@@ -30,7 +30,3 @@ workspace = true
 [[example]]
 name = "commits"
 required-features = ["disk"]
-
-[[example]]
-name = "ray_cost"
-required-features = ["disk"]

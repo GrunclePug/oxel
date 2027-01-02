@@ -4,8 +4,8 @@ use oxel_audio::{
     Listener, SAMPLE_RATE,
     live::{Mix, Path, Playback},
 };
-use oxel_burn::piston::{Motor, Pedal, rpm};
 use oxel_machine_sound::{Drive, Engine, Machine, Tick, Traffic};
+use oxel_vehicle::burn::piston::{Motor, Pedal, rpm};
 use oxel_vehicle::{Vehicle, fleet};
 
 /// A cold start, a free blip, the same engine against a brake, and key off.

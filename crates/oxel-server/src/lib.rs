@@ -1,5 +1,6 @@
 //! The same session runs in a standalone server and a headless lab host.
 pub mod grounds;
+pub mod net;
 pub mod presentation;
 mod visible;
 pub use visible::*;
@@ -27,11 +28,11 @@ mod save;
 mod strip;
 mod sync;
 
+use crate::net::loopback::Conditions;
+use crate::net::{Drive, Request};
 use anyhow::{Context, Result, ensure};
 use client::{Coverage, Driver, Viewer};
 use host::{Host, Wire, position};
-use oxel_net::loopback::Conditions;
-use oxel_net::{Drive, Request};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::Command;

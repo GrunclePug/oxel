@@ -45,7 +45,7 @@ fn every_surface_has_motion_and_a_picture_test() {
     let stage = include_str!("../src/stage.rs");
     let floor = include_str!("../../../crates/oxel-ground-render/tests/floor.rs");
     let trees = include_str!("../../../crates/oxel-ground-render/tests/crowd.rs");
-    let coat = include_str!("../../../crates/oxel-coat-render/tests/motion.rs");
+    let coat = include_str!("../../../crates/oxel-scene-render/tests/coat/motion.rs");
     for (colour, writers, tests, probe) in [
         (
             "land land_printed wet",

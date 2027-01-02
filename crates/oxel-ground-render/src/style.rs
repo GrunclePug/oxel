@@ -495,7 +495,7 @@ mod tests {
             ("games/lab/styles/cel/ground.wgsl", None, None),
             ("games/lab/styles/survey/ground.wgsl", None, None),
             (
-                "crates/oxel-vehicle-render/shaders/truck.wgsl",
+                "crates/oxel-scene-render/shaders/vehicle/truck.wgsl",
                 None,
                 Some("@fragment fn model_glass_fs"),
             ),

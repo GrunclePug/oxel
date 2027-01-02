@@ -2,7 +2,7 @@
 //! ahead of the pilot, +X to the left. No triangle and no colour is chosen here.
 use crate::{Form, Kind, Set, Ship};
 use glam::{DQuat, DVec3};
-use oxel_burn::plume::Plume;
+use oxel_vehicle::burn::plume::Plume;
 
 /// A body of one simple form. A part may have several: a leg has a strut and a
 /// pad.

@@ -23,9 +23,9 @@ use oxel_audio::{
     live::{Path, Scene, Voice, calls, impacts::Events},
     weather::{Air, Weather},
 };
-use oxel_burn::piston::{Make, Motor as Piston};
 use oxel_systems::{params, params::unit};
 use oxel_vehicle::Vehicle;
+use oxel_vehicle::burn::piston::{Make, Motor as Piston};
 
 pub use bank::Engine;
 pub use motor::{Cycle, Drive};
@@ -126,12 +126,12 @@ impl Drive {
             let uncut = reference.at(make, governed);
             uncut.air / uncut.fuel.max(1e-12)
         } else {
-            oxel_burn::piston::FULL
+            oxel_vehicle::burn::piston::FULL
         };
         reference.pedal.gas = 1.;
         let full = reference.at(make, crank.abs().min(governed));
         let cut = (1. - made.fuel * air_fuel / made.air.max(1e-12)).clamp(0., 1.);
-        let fuel = made.fuel * oxel_burn::piston::FULL;
+        let fuel = made.fuel * oxel_vehicle::burn::piston::FULL;
         let volume =
             (made.air + made.fuel) * motor.air.gas * made.exhaust / motor.air.pressure.max(1.);
         // Estimate a single 52 mm outlet on the 4.3 L, area scaled with size.
@@ -156,9 +156,10 @@ impl Drive {
                     0.
                 },
                 // Fuel equivalent in kg/s. Exclude governor cuts from overrun.
-                surplus: ((fuel - made.air * (1. - cut)).max(0.) / oxel_burn::piston::FULL) as f32,
+                surplus: ((fuel - made.air * (1. - cut)).max(0.) / oxel_vehicle::burn::piston::FULL)
+                    as f32,
                 oxygen: if motor.pedal.gas <= 0. && motor.pedal.on {
-                    ((made.air - fuel).max(0.) / oxel_burn::piston::FULL) as f32
+                    ((made.air - fuel).max(0.) / oxel_vehicle::burn::piston::FULL) as f32
                 } else {
                     0.
                 },

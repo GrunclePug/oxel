@@ -1,11 +1,11 @@
-//! The benches of `oxel-bolts`: a wheel of the pickup with five nuts, and two
+//! The benches of `oxel_bodies::bolts`: a wheel of the pickup with five nuts, and two
 //! flanges with a gasket. The bolts, the tools and the hands are all there. Here
 //! they get keys, a place and gauges.
 use super::{Camera, Card, Craft, Dot, Helm, Shape, Shown, bumps::Moves};
 use egui::Key;
 use glam::DQuat;
 use oxel_bodies::Bodies;
-use oxel_bolts::{Exhibit, Hands, Works, mesh, scene::Thing};
+use oxel_bodies::bolts::{Exhibit, Hands, Works, mesh, scene::Thing};
 use oxel_ground::{Domain, Location, systems::params::Params};
 use oxel_ground_render::{Part, SolidVertex};
 use std::f64::consts::PI;
@@ -138,7 +138,7 @@ impl Craft for Bench {
             },
         ))
     }
-    fn bench_worker(&self, world: &Domain) -> Option<oxel_bolts::Worker> {
+    fn bench_worker(&self, world: &Domain) -> Option<oxel_bodies::bolts::Worker> {
         self.works.as_ref()?.worker(world)
     }
     fn show(&self, world: &Domain) -> Shown {
@@ -212,7 +212,7 @@ fn shapes(kind: Exhibit) -> Vec<Shape> {
         ..Default::default()
     };
     let each = first(Exhibit::Flange);
-    oxel_bolts::shapes()
+    oxel_bodies::bolts::shapes()
         .into_iter()
         .skip(first(kind))
         .take(each)

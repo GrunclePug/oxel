@@ -34,7 +34,10 @@ fn representative(cell: vec2i) -> vec2i {
     let what = mask(dice(key ^ 0xb5297a4du));
     let sky = vec2f(dice(key ^ 0x68e31da4u),dice(key ^ 0x1b56c4e9u));
     let way = hemisphere(n,uv);
-    let light = incoming_light(origin,way,what,key,sky);
+    // One ray, in a loop. Outside of one, the software driver of Mesa 25.2
+    // follows a stray pointer for pixels that have returned above.
+    var light=vec3f(0.);
+    for (var i=0u; i<view.samples && i<1u; i++) { light+=incoming_light(origin,way,what,key,sky); }
     // Alpha is zero for empty cells and one for ordinary surfaces.
     // Ground stores one plus eye distance. Negate it for a nearby hit.
     if g.w>0. && shares(g.w).x == 11. && n.y > 0.5 {

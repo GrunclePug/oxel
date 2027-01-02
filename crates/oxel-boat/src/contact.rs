@@ -1,8 +1,8 @@
 //! Collect the implicit hull solver's substeps for a single world tick.
 //! Keep the endpoints in hull axes until after drift and any origin change.
+use crate::whitewater::{HullContact, Strip};
 use crate::{Pose, foil::RHO, vessel::Vessel};
 use glam::DVec3;
-use oxel_whitewater::{HullContact, Strip};
 use std::sync::Arc;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]

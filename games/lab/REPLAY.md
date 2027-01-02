@@ -15,7 +15,7 @@ boxer shorts. Use it for pictures of a pose, including a driver in a seat.
 It loads the reference in place of the usual models for this replay only.
 Deposits belonging to the outdoor clothes stay out of these pictures.
 
-`--map hall --site dam-break-box` shows one scene of `oxel-validation-scenes`, which begins at frame 0. `rescue` begins it again, and `--no-hud` leaves out the board with its curve.
+`--map hall --site dam-break-box` shows one scene of `oxel_validation::scenes`, which begins at frame 0. `rescue` begins it again, and `--no-hud` leaves out the board with its curve.
 
 `--map grounds` has a strip each of dry dirt, gravel, dry sand, wet sand, mud and flooded mud: `--site` dirt, gravel, sand, wet-sand, mud or flooded.
 

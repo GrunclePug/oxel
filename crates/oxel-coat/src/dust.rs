@@ -7,7 +7,7 @@ use crate::{
     coat::{Coat, Motion},
     surface::{GROUP, STEP, Surface, TEXELS, chance, chances},
 };
-use oxel_matter::coating::{ALL, STUFFS, Stuff};
+use oxel_soil::matter::coating::{ALL, STUFFS, Stuff};
 use oxel_systems::math::{Vec3, add, dot, inverse, norm, scale, sub};
 
 /// A group looks this often whether it has saved up enough, s.

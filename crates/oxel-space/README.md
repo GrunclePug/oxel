@@ -6,7 +6,7 @@
 
 - **Planets and charts** (`globe`, `planet`): ellipsoidal surfaces with Bowring normal projection, conformal stereographic cube-face charts (`Globe`, `Chart`), `J2` zonal gravity, and centrifugal weight.
 - **Orbits and warp** (`sky`, `course`, `ode`): N-body ephemerides integrated with Dormand-Prince 8(5,3) into 4-day 13-term Chebyshev records (`Sky`) and precomputed coast trajectories (`Course`) that evaluate identically at 1x and 1,000,000x time warp.
-- **Spacecraft** (`ship`, `parts`, `pilot`, `skin`, `swim`, `touch`, `flight`): a rigid body whose mass, centre of mass, and inertia track propellant burn (`oxel-burn`) and structural separation; atmospheric drag and radiative heating (`oxel-sky`, Sutton-Graves nose heating); crushable landing struts and soil contact (`oxel-vehicle`, `oxel-ground`); and buoyancy, added mass, and wave damping in water (von Karman, Lamb, Haskind, Hoerner).
+- **Spacecraft** (`ship`, `parts`, `pilot`, `skin`, `swim`, `touch`, `flight`): a rigid body whose mass, centre of mass, and inertia track propellant burn (`oxel_vehicle::burn`) and structural separation; atmospheric drag and radiative heating (`oxel-sky`, Sutton-Graves nose heating); crushable landing struts and soil contact (`oxel-vehicle`, `oxel-ground`); and buoyancy, added mass, and wave damping in water (von Karman, Lamb, Haskind, Hoerner).
 - **Gravity of a player** (`Flight::pull`): how many times its weight the planet pulls at a ship, near the ground and in space, for its pilot, its planned way (`Course::under`), its orbit and its braking. `Planet`, `Sky` and `settle` stay those of the real planet. A sleeping ship wakes when its weight changes, and what was built or is counted on the Earth (hull stiffness, the load that an ascent holds, loads in g) stays at one standard g.
 - **Step range**: powered, atmospheric, and ground steps split any caller interval to at most 1/60 s (`LONGEST`) and 1/240 s near ground; tests check invariance at 30, 60, and 144 steps/s (`tests/flight.rs`, `tests/ship.rs`), and for blows on the frame and short jet pushes from 15 to 240 steps/s (`src/ship.rs`, `tests/repairs.rs`).
 
@@ -34,7 +34,7 @@ Integration tests: `flight`, `map`, `repairs`, `ship` (plus unit tests in `brake
 
 ## Workspace dependencies
 
-Depends on `oxel-systems` (clock, locations, `Air`, `Body`, `tumble`, `ground`), `oxel-burn` (engines, tanks, plumes), `oxel-sky` (atmosphere profiles, flow pressure), `oxel-ground` (`Domain`, `Geology`, `Guest`, `Column`), and `glam`.
+Depends on `oxel-systems` (clock, locations, `Air`, `Body`, `tumble`, `ground`), `oxel_vehicle::burn` (engines, tanks, plumes), `oxel-sky` (atmosphere profiles, flow pressure), `oxel-ground` (`Domain`, `Geology`, `Guest`, `Column`), and `glam`.
 
 ## Data and sources
 

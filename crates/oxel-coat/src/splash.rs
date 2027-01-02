@@ -4,7 +4,7 @@ use crate::{
     surface::{Surface, chances, way},
     touch::velocity,
 };
-use oxel_matter::coating::{ALL, STUFFS, Stock, Stuff};
+use oxel_soil::matter::coating::{ALL, STUFFS, Stock, Stuff};
 use oxel_systems::math::{Vec3, add, cross, dot, inverse, norm, scale, sub};
 
 /// A splat has to hold on this many times its weight to stay where it hits, or the blow

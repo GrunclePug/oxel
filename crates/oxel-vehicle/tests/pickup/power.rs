@@ -1,4 +1,4 @@
-//! The pickup with the engine and gearbox of `oxel-burn`.
+//! The pickup with the engine and gearbox of `oxel_vehicle::burn`.
 use oxel_systems::ground::{Ground, Surface};
 use oxel_vehicle::{Controls, Road, Vehicle};
 

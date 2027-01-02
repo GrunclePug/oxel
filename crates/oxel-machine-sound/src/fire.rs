@@ -1,7 +1,7 @@
 //! Air torn by a jet, with a slower, intermittent wash from the hot gases.
 use super::motor::{RATE, noise};
 use oxel_audio::live::{Path, Voice};
-use oxel_burn::plume::Plume;
+use oxel_vehicle::burn::plume::Plume;
 
 #[derive(Clone, Copy, Default)]
 pub struct Fire {

@@ -1,70 +1,46 @@
 anim asset core
-app asset audio core input landscape render ui water window
+app asset audio core input landscape render ui water
 asset
 audio
-boat ground mesh whitewater
+boat ground
 bodies ground hydro soil systems
-bolts bodies ground matter systems
-burn systems
 camera ground systems
-capture camera replay systems
 character asset core physics water
 chunks systems
-chunks-render chunks
-cloth bodies ground systems
-coat matter systems
-coat-render coat ground ground-render
+coat soil systems
 combat core physics
 core asset chunks input water weather
 demo anim app asset character chunks combat core inventory landscape lifeskill nav npc physics quests render water world
-divide ground soil
-drift ground systems vehicle
-drill chunks window
-drive audio capture ground ground-render input machine-sound vehicle vehicle-render window
-engine-bake
+drill chunks input
+drive audio camera ground ground-render input machine-sound scene-render vehicle
 experimental
-ground burn chunks coat hydro sea sky soil systems
-ground-render camera chunks coat experimental ground hydro path upscale
+ground chunks coat hydro sky soil systems
+ground-render camera chunks coat experimental ground hydro path
 hydro soil systems
 input
 inventory asset core
-lab audio boat bodies bolts camera capture chunks chunks-render coat coat-render divide drift ground ground-render input machine-sound planet plants plants-render props props-render replay roads-render server space space-render validation-scenes vehicle vehicle-render walker whitewater window
+lab audio boat bodies camera coat ground ground-render input machine-sound plants scene-render server space validation vehicle walker
 landscape chunks core water
 lifeskill asset core inventory water
-machine-sound audio burn systems vehicle
-matter systems
-mesh
+machine-sound audio systems vehicle
 nav asset core world
-net
 npc asset character combat core nav physics world
 path
 physics asset chunks core world
-planet ground space
 plants ground soil systems
-plants-render ground ground-render plants
-props bodies ground
-props-render ground-render props
 quests
 render anim asset core experimental ui water
-replay
-roads-render ground-render
-sea hydro systems
-server boat bodies chunks coat ground net soil vehicle walker
+scene-render bodies coat ground ground-render plants space vehicle walker
+server boat bodies chunks coat ground soil vehicle walker
 sky soil systems
 soil systems
-space burn ground sky systems
-space-render burn mesh space
+space ground sky systems vehicle
 systems
 tool asset core render
 ui asset core input
-upscale
-validation boat bodies bolts burn cloth divide drift ground hydro matter planet plants sea sky soil space systems validation-scenes vehicle walker whitewater
-validation-scenes boat bodies bolts cloth ground hydro matter plants sea soil vehicle
-vehicle burn systems
-vehicle-render coat coat-render ground ground-render vehicle walker
+validation boat bodies ground hydro plants sky soil space systems vehicle walker
+vehicle systems
 walker ground hydro systems
 water
 weather asset
-whitewater ground
-window input
 world core

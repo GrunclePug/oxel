@@ -17,7 +17,7 @@ RINGS = ROOT / "crates/oxel-vehicle/data/tyre"
 
 def rubber(name, index, parts):
     """Only the named rubber primitives, in metres from the axle."""
-    model = Source(ROOT / f"crates/oxel-vehicle-render/assets/fleet/{name}.glb", 0)
+    model = Source(ROOT / f"crates/oxel-scene-render/assets/vehicle/fleet/{name}.glb", 0)
     node = next(
         n
         for n in model.json["nodes"]

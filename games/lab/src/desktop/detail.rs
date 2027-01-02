@@ -11,7 +11,7 @@ use crate::{
 use anyhow::Result;
 use oxel_ground::{Imprints, Mesh};
 use oxel_ground_render::{Gpu, Scene, texture};
-use oxel_plants_render::{Ahead, Nursery};
+use oxel_scene_render::plants::{Ahead, Nursery};
 use std::{panic::resume_unwind, sync::Arc};
 use wgpu::{CommandEncoder, TextureFormat, TextureUsages, TextureView};
 

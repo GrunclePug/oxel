@@ -4,7 +4,7 @@
 //! 1.55 m, rake 26.5°, trail 139 mm. What nobody publishes is marked as an estimate.
 use super::{boxes, from, mirrored};
 use crate::build::*;
-use oxel_burn::{
+use crate::burn::{
     gas::Gas,
     gears::{Coupling, Gears},
     piston::{Make, rpm},

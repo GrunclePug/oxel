@@ -28,11 +28,11 @@ use oxel_ground::{
     },
 };
 use oxel_ground_render::{Flame, Light, Part, SolidVertex};
+use oxel_scene_render::space::{Piece, lamps, pieces, places};
 use oxel_space::{
     Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, Motion, News,
     Nose, PartsParams, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
 };
-use oxel_space_render::{Piece, lamps, pieces, places};
 use std::{
     collections::VecDeque,
     sync::{Arc, LazyLock},
@@ -145,7 +145,7 @@ static ORBITER_MADE: LazyLock<Made> = LazyLock::new(|| Made {
 static ROCKET_MADE: LazyLock<Made> = LazyLock::new(|| Made::new("rocket", Design::on_booster()));
 
 fn shapes(made: &Made) -> Vec<Shape> {
-    let vertex = |c: &oxel_space_render::Corner| SolidVertex {
+    let vertex = |c: &oxel_scene_render::space::Corner| SolidVertex {
         position: c.position,
         normal: c.normal,
         colour: c.colour,
@@ -1417,7 +1417,7 @@ mod tests {
         let hands = Hands::on("meadow", "lander");
         let (world, meadow) = (&hands.field.world, hands.field.report.site.crafts().nth(1));
         // The first time on a machine makes it.
-        oxel_planet::places::planet().unwrap();
+        oxel_space::terrain::places::planet().unwrap();
         let real = home::home();
         assert!(!real.rough);
         let sun = |v: &Vessel| {
@@ -1756,7 +1756,7 @@ mod tests {
     fn delayed_landing_ground_hands_over_across_rates() {
         // The first time on a machine makes the planet. Else the first ship lands on
         // the rough one and the next on the real one.
-        oxel_planet::places::planet().unwrap();
+        oxel_space::terrain::places::planet().unwrap();
         assert!(!home::home().rough);
         let mut spots = Vec::new();
         let mut heights = Vec::new();

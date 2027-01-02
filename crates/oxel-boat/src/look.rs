@@ -16,7 +16,7 @@ use glam::{DQuat, DVec3, dvec2, dvec3};
 use oxel_ground::Location;
 use std::f64::consts::{PI, TAU};
 
-pub use oxel_mesh::{Corner, Paint, Shape};
+pub use oxel_ground::loft::{Corner, Paint, Shape};
 
 /// One shape at a place.
 #[derive(Clone, Copy, Debug)]

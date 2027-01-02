@@ -17,7 +17,7 @@ use picture::Picture;
 use std::path::PathBuf;
 
 const TICK_HZ: u32 = 60;
-const TICK_DT: f64 = oxel_window::Clock::<TICK_HZ>::STEP;
+const TICK_DT: f64 = oxel_input::window::Clock::<TICK_HZ>::STEP;
 const SIZE: [u32; 2] = [1280, 720];
 
 fn pass([x, z]: [f64; 2]) -> Column {
@@ -128,7 +128,7 @@ fn main() -> Result<()> {
         return window::play(drive);
     }
     let mut film = if let Some(dir) = opts.capture {
-        let shots = oxel_capture::Sequence::new(dir, 0, opts.frames, TICK_HZ)?;
+        let shots = oxel_camera::capture::Sequence::new(dir, 0, opts.frames, TICK_HZ)?;
         let gpu = Gpu::new(&wgpu::Instance::default(), None)?;
         let target = offscreen(&gpu.device, SIZE);
         let mut picture = Picture::new(gpu, target.format(), SIZE, drive.sedan)?;
@@ -173,7 +173,7 @@ fn main() -> Result<()> {
     }
     if film.is_some() {
         drop(film);
-        oxel_capture::finish_headless()?;
+        oxel_camera::capture::finish_headless()?;
     }
     Ok(())
 }

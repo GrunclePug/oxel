@@ -4,9 +4,9 @@ mod distant;
 mod marks;
 mod picture;
 const VERSION: u16 = 16;
+use crate::net::transport::local::Link;
 use anyhow::{Result, ensure};
 use oxel_ground::{Location, systems::state};
-use oxel_net::transport::local::Link;
 use oxel_vehicle::Controls;
 pub use oxel_walker::effort::Run;
 use serde::{Deserialize, Serialize};
@@ -458,7 +458,7 @@ fn only_finite_controls_and_local_seats() {
 
 #[test]
 fn large_compact_rejoin_crosses_page_boundaries() -> Result<()> {
-    use oxel_net::transport::local::{Event, Listener};
+    use crate::net::transport::local::{Event, Listener};
     let mut listener = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let mut client = Client {
         link: Link::connect(listener.address, listener.certificate.clone())?,

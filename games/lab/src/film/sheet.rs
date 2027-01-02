@@ -7,7 +7,7 @@ use crate::{
 use anyhow::Result;
 use egui::{Align2, Color32, ColorImage, Pos2, Rect, TextureOptions, pos2, vec2};
 use image::RgbaImage;
-use oxel_capture::sheet::{CROP, GAP};
+use oxel_camera::capture::sheet::{CROP, GAP};
 use oxel_ground_render::{Gpu, offscreen};
 
 const MARGIN: usize = 150;

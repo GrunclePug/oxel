@@ -2,6 +2,7 @@
 //! swaps plain inputs and immutable publications. The worker never holds
 //! the mailbox lock while encoding, delivering or checking a frame.
 use super::{N, lane};
+use crate::net::{Drive, Pace, Request, Snapshot, loopback::Conditions};
 use crate::{
     host::Wire,
     join::{exchange, publication, read_head},
@@ -9,7 +10,6 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{Commit, Digest, digest};
-use oxel_net::{Drive, Pace, Request, Snapshot, loopback::Conditions};
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},

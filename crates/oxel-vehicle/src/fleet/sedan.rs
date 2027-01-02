@@ -1,10 +1,10 @@
 //! Four-door compact with a 75 kg driver. Dimensions, mass, tyres, engine and
 //! ratios follow a 2016 US-spec 2 L automatic on 16-inch wheels.
 //! Estimates include 60% front load, inertia, suspension, brakes, shift points
-//! and body envelopes. The converter uses the measured family in oxel-burn.
+//! and body envelopes. The converter uses the measured family in oxel-vehicle.
 use super::{boxes, from, hangs, mirrored};
 use crate::build::*;
-use oxel_burn::{
+use crate::burn::{
     gas::Gas,
     gears::{Coupling, Gears},
     piston::{Make, rpm},

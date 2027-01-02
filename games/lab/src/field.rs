@@ -22,7 +22,7 @@ use crate::{
 };
 use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
-use oxel_drift::Drifts;
+use oxel_ground::drift::Drifts;
 use oxel_ground::{
     Brush, Domain, Falling, Guest, Location, Marks, SoilTuning, View, WaterSettings, Wind,
     sky::{billows::bricks::Changes, outlook::Clouds},
@@ -34,8 +34,8 @@ use oxel_ground::{
         pieces::Pieces,
     },
 };
-use oxel_planet::{places, tuning::Covering};
 use oxel_plants::woods::{self, Woods};
+use oxel_space::terrain::{places, tuning::Covering};
 use oxel_vehicle::{
     Detail,
     traffic::{Candidate, Traffic},

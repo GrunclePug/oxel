@@ -12,6 +12,28 @@ repository.workspace = true
 store = ["dep:oxel-chunks", "dep:miniz_oxide"]
 work = ["oxel-vehicle/work"]
 
+[dependencies]
+bytemuck.workspace = true
+glam = { version = "0.33.12", features = ["bytemuck"] }
+miniz_oxide = { workspace = true, optional = true }
+postcard.workspace = true
+rayon.workspace = true
+serde.workspace = true
+oxel-chunks = { workspace = true, features = ["disk"], optional = true }
+oxel-coat.workspace = true
+oxel-hydro.workspace = true
+oxel-sky.workspace = true
+oxel-soil.workspace = true
+oxel-systems.workspace = true
+oxel-vehicle.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+oxel-chunks.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["time"] }
+
 [[test]]
 name = "pickup_work"
 required-features = ["work"]
@@ -20,30 +42,37 @@ required-features = ["work"]
 name = "ground_store"
 required-features = ["store"]
 
-[dependencies]
-serde.workspace = true
-miniz_oxide = { workspace = true, optional = true }
-postcard.workspace = true
-oxel-chunks = { workspace = true, features = ["disk"], optional = true }
-bytemuck.workspace = true
-glam = { version = "0.33.12", features = ["bytemuck"] }
-oxel-burn.workspace = true
-oxel-coat.workspace = true
-oxel-hydro.workspace = true
-oxel-sea.workspace = true
-oxel-sky.workspace = true
-oxel-soil.workspace = true
-oxel-systems.workspace = true
-oxel-vehicle.workspace = true
-rayon.workspace = true
+[[test]]
+name = "divide_columns"
+path = "tests/divide/columns.rs"
 
-[dev-dependencies]
-tempfile.workspace = true
-oxel-chunks.workspace = true
-oxel-divide.workspace = true
+[[test]]
+name = "divide_landform"
+path = "tests/divide/landform.rs"
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { workspace = true, features = ["time"] }
+[[test]]
+name = "divide_opening"
+path = "tests/divide/opening.rs"
+
+[[test]]
+name = "divide_sites"
+path = "tests/divide/sites.rs"
+
+[[test]]
+name = "divide_surface"
+path = "tests/divide/surface.rs"
+
+[[test]]
+name = "drift_drift"
+path = "tests/drift/drift.rs"
+
+[[test]]
+name = "drift_seen"
+path = "tests/drift/seen.rs"
+
+[[test]]
+name = "drift_world"
+path = "tests/drift/world.rs"
 
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.

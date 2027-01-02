@@ -382,8 +382,8 @@ mod tests {
     /// They walk up a low boulder, and onto it.
     #[test]
     fn a_person_stands_on_a_boulder() {
+        use oxel_bodies::props::{Thing, Things, kinds};
         use oxel_ground::{Column, Controls, Guest};
-        use oxel_props::{Thing, Things, kinds};
         let hard = |_: [f64; 2]| Column {
             hardness: 1.,
             joints: 0.,

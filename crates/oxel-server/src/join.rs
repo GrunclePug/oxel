@@ -2,10 +2,10 @@
 //! sibling requests. The server can include several levels of tree metadata
 //! per reply, but never guesses which value bands a client needs.
 use crate::host::Wire;
+use crate::net::loopback::{Conditions, Datagram, Link, MAX};
+use crate::net::{Fetch, Publication};
 use anyhow::{Context, Result, ensure};
 use oxel_chunks::{Commit, Digest, Object, WorldStore};
-use oxel_net::loopback::{Conditions, Datagram, Link, MAX};
-use oxel_net::{Fetch, Publication};
 use std::collections::{BTreeMap, BTreeSet};
 
 const HOP_MS: u32 = 50;

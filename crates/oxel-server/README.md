@@ -29,7 +29,7 @@ and the [world store](../oxel-chunks/src/world.rs).
 
 ## The connection
 
-[Quinn](../oxel-net/src/transport.rs) carries game messages. The rig pins
+[Quinn](src/net/transport.rs) carries game messages. The rig pins
 a fresh certificate and verifies the first reliable stream against a local
 test issuer. Never use these deterministic seat labels as Internet credentials.
 Motion uses datagrams. Each reliable message uses a unidirectional stream.
@@ -316,7 +316,7 @@ a pair in contact.
 clock, from 16.67 ms to the 66.67 ms maximum. Vehicle integrates at most
 4.17 ms at a time. Every patch takes the same step. Beyond the cap everyone
 sees slow motion. The excess is discarded. One publication covers every
-50 ms boundary just crossed. Its reliable 17 B [Pace](../oxel-net/src/lib.rs)
+50 ms boundary just crossed. Its reliable 17 B [Pace](src/net.rs)
 reports simulation time, step length and elapsed wall interval. Their ratio
 tells each client how fast time is moving, including the return to normal.
 The rig checks the received message against the host for every installed
@@ -845,7 +845,7 @@ receiving machine. At the change of support the viewer solves the
 standing pose at its own endpoint before interpolating both skeletons.
 The [picture test](src/protocol/picture.rs) fits eight nearby falls with
 independently turning joints and no terrain changes in one compressed
-VIEW of 2,579 bytes. The [local peer](../oxel-net/src/transport/local.rs)
+VIEW of 2,579 bytes. The [local peer](src/net/transport/local.rs)
 allows 8 MiB. The walker decoder accepts only 0, 2 or 19 points and
 rejects orientations of nonunit length.
 

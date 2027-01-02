@@ -5,7 +5,7 @@
 //!
 //! The only test in this file, because it counts the memory of the whole process.
 use oxel_boat::{Boat, Controls};
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{Column, Controls as Pedals, Domain, Location, Mesh, POSTS, Wind};
 use std::{
     alloc::{GlobalAlloc, Layout, System},

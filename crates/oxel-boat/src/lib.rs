@@ -6,6 +6,7 @@ pub mod body;
 mod checkpoint;
 mod contact;
 mod craft;
+pub mod whitewater;
 pub use craft::state;
 pub mod data;
 pub mod designs;

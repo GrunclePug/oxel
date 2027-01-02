@@ -1,5 +1,5 @@
 //! What somebody else's systems can rely on in the ticks of a world.
-use oxel_divide::{Divide, Scenario, open};
+use oxel_ground::divide::{Divide, Scenario, open};
 use oxel_ground::systems::{Air, Body, Field, Inbox, Io, Next, Push, Slot, Span, Step, TICK};
 use oxel_ground::{
     Column, Contact, Controls, Domain, Ground, Guest, Immersion, Location, TestBed, Wind,

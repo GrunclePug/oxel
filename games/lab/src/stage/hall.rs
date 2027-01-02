@@ -8,8 +8,8 @@ use glam::DVec3;
 use oxel_ground::{Location, systems::params};
 use oxel_ground_render::{Floor, Gpu, Part, SolidVertex, Solids};
 use oxel_plants::floor::{Models, SIDE};
-use oxel_plants_render::floor::{looks as meadow_looks, pictures as meadow_pictures};
-use oxel_validation_scenes::scene::{Form, Meadow, Seen};
+use oxel_scene_render::plants::floor::{looks as meadow_looks, pictures as meadow_pictures};
+use oxel_validation::scenes::scene::{Form, Meadow, Seen};
 use std::{f64::consts::TAU, sync::Arc};
 
 const STEEL: [f32; 3] = [0.42, 0.44, 0.46];

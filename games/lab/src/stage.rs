@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::Result;
 use glam::{DQuat, DVec3, Mat4};
+use oxel_boat::whitewater::churn::ACROSS;
 use oxel_ground::{
     Location, TruckPose,
     sky::{Lately, wind::Flow},
@@ -23,11 +24,10 @@ use oxel_ground_render::{
     Renderer, Scene, Settings, Skylight, Solids, Style, Wake, crowd_floor::Growth,
 };
 use oxel_plants::woods::{self, Seen};
-use oxel_plants_render::{Ahead, Carpet, Grown, Moment, Nursery};
-use oxel_props_render::Props;
-use oxel_vehicle_render::coats::Layers;
+use oxel_scene_render::plants::{Ahead, Carpet, Grown, Moment, Nursery};
+use oxel_scene_render::props::Props;
+use oxel_scene_render::vehicle::coats::Layers;
 use oxel_walker::draw::{Figure, Look};
-use oxel_whitewater::churn::ACROSS;
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::resume_unwind,
@@ -251,7 +251,7 @@ fn coat(
             layers.coats.pose(
                 gpu,
                 &worn[..count],
-                &oxel_coat_render::Pose {
+                &oxel_scene_render::coat::Pose {
                     bounds,
                     joints: std::sync::Arc::new(oxel_walker::draw::coat_joints(pose)),
                 },
@@ -1769,7 +1769,7 @@ mod tests {
             forest::looks,
             grove::{Lush, SIDE},
         };
-        use oxel_plants_render::class::{Class, Levels};
+        use oxel_scene_render::plants::class::{Class, Levels};
         use std::collections::HashSet;
 
         for map in ["lake", "snow", "divide"] {

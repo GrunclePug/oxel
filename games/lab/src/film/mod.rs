@@ -18,7 +18,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use image::RgbaImage;
-use oxel_capture::{Flicker, Judge, KEPT, Layer, blur};
+use oxel_camera::capture::{Flicker, Judge, KEPT, Layer, blur};
 use oxel_ground::{Domain, Location, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Churn, Gpu, Renderer, Settings, Style, Wake,
@@ -532,7 +532,7 @@ impl<'a> Studio<'a> {
             pictures.push_front(picture);
             for ((judge, strips), layer) in parts_of_it.iter_mut().zip(layers) {
                 if judge.add(layer) {
-                    *strips = oxel_capture::sheet::strips(&pictures, judge);
+                    *strips = oxel_camera::capture::sheet::strips(&pictures, judge);
                 }
             }
         }

@@ -12,16 +12,12 @@ repository.workspace = true
 default = ["pads"]
 dlss = ["oxel-ground-render/dlss"]
 pads = ["oxel-input/pads"]
-ray-probe = ["dep:oxel-chunks", "dep:oxel-chunks-render"]
 
 [dev-dependencies]
 tempfile.workspace = true
 
 [dependencies]
-oxel-window.workspace = true
-oxel-input.workspace = true
-oxel-chunks = { workspace = true, optional = true }
-oxel-chunks-render = { workspace = true, optional = true }
+oxel-input = { workspace = true, features = ["window"] }
 anyhow.workspace = true
 bytemuck.workspace = true
 clap.workspace = true
@@ -29,36 +25,23 @@ egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 glam = { version = "0.33.12", features = ["bytemuck"] }
-oxel-vehicle-render.workspace = true
+oxel-scene-render.workspace = true
 image.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 oxel-camera = { workspace = true, features = ["ground"] }
-oxel-replay.workspace = true
-oxel-capture.workspace = true
 oxel-audio = { workspace = true, features = ["device"] }
 oxel-machine-sound.workspace = true
 oxel-ground = { workspace = true, features = ["store"] }
 oxel-boat = { workspace = true, features = ["draw"] }
 oxel-bodies.workspace = true
-oxel-bolts.workspace = true
 oxel-coat.workspace = true
-oxel-coat-render.workspace = true
-oxel-divide.workspace = true
-oxel-drift.workspace = true
 oxel-plants.workspace = true
-oxel-plants-render.workspace = true
-oxel-whitewater.workspace = true
 oxel-ground-render.workspace = true
-oxel-validation-scenes.workspace = true
+oxel-validation.workspace = true
 oxel-space.workspace = true
-oxel-space-render.workspace = true
 oxel-walker = { workspace = true, features = ["draw"] }
-oxel-props.workspace = true
-oxel-props-render.workspace = true
-oxel-roads-render.workspace = true
-oxel-planet.workspace = true
 oxel-vehicle.workspace = true
 oxel-server.workspace = true
 wgpu = { workspace = true, features = ["metal", "dx12", "noop"] }

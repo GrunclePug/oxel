@@ -158,7 +158,7 @@ pub const SPEEDS: [(f64, &str); 3] = [(1., "Real"), (0.25, "1/4"), (0.0625, "1/1
 /// The view from behind a craft.
 pub fn chase(craft: &Shown) -> Orbit {
     if let Some(seen) = &craft.exhibit {
-        let oxel_validation_scenes::scene::View {
+        let oxel_validation::scenes::scene::View {
             middle,
             range,
             yaw,

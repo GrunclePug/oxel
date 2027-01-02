@@ -332,11 +332,11 @@ pub struct Coupling {
     /// Air and silt under water.
     pub murk: Murk,
     /// Foam on the water, and the fine air below that feeds it.
-    pub foam: oxel_sea::foam::Foam,
+    pub foam: oxel_hydro::sea::foam::Foam,
     /// Waves on their way over open water. The cells of `map` do not know of them.
-    pub swell: oxel_sea::swell::Swell,
+    pub swell: oxel_hydro::sea::swell::Swell,
     /// Fetch-limited wind waves shared between floating bodies and the renderer.
-    pub wind_sea: oxel_sea::wind_sea::WindSea,
+    pub wind_sea: oxel_hydro::sea::wind_sea::WindSea,
     /// Monotonic counter bumped whenever the lee-shelter grid is rebuilt.
     lee_stamp: u64,
     pub pressure: crate::pressure::Prediction,
@@ -439,7 +439,7 @@ impl Coupling {
         let wind = self.debris.flow.wind();
         if wind.speed <= 1e-4 {
             if !self.wind_sea.is_calm() || self.wind_sea.lee.is_some() {
-                self.wind_sea = oxel_sea::wind_sea::WindSea::default();
+                self.wind_sea = oxel_hydro::sea::wind_sea::WindSea::default();
             }
             return;
         }
@@ -453,7 +453,7 @@ impl Coupling {
         });
         let Some(ref_level) = water_level else {
             if !self.wind_sea.is_calm() || self.wind_sea.lee.is_some() {
-                self.wind_sea = oxel_sea::wind_sea::WindSea::default();
+                self.wind_sea = oxel_hydro::sea::wind_sea::WindSea::default();
             }
             return;
         };
@@ -495,7 +495,7 @@ impl Coupling {
         if needs_lee {
             self.lee_stamp = self.lee_stamp.wrapping_add(1);
             let site = &self.map.site;
-            let lee = oxel_sea::wind_sea::LeeMap::build(focus, dir, self.lee_stamp, |p| {
+            let lee = oxel_hydro::sea::wind_sea::LeeMap::build(focus, dir, self.lee_stamp, |p| {
                 let col = site.column(p.cell);
                 if col.water_level.is_some_and(|wl| col.height < wl) {
                     0.

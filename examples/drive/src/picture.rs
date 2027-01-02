@@ -2,7 +2,7 @@
 use super::Drive;
 use anyhow::Result;
 use oxel_ground_render::{Actors, Gpu, Landscape, Solids};
-use oxel_vehicle_render::{
+use oxel_scene_render::vehicle::{
     SEDAN,
     rig::Shows,
     truck::{State, Truck},

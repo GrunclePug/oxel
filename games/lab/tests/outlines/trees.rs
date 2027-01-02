@@ -5,7 +5,7 @@ use oxel_plants::{
     Tree,
     species::{BIRCH, HAZEL, OAK, PALM, PINE, SITKA, SPRUCE},
 };
-use oxel_plants_render::class::{self, Class, Levels};
+use oxel_scene_render::plants::class::{self, Class, Levels};
 
 fn tree(level: &Level, coats: &[Coat], bark: usize) -> Model {
     let points = level

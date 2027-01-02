@@ -1,7 +1,7 @@
 //! Vehicles of `oxel-vehicle` beside the pickup of the world. Each is a guest that moves
 //! itself: the ground gives way to its wheels, its springs move, and somebody sits in it
 //! while the player drives. The table below ties each build to its card.
-use oxel_vehicle_render::{self as models, Kind, rig};
+use oxel_scene_render::vehicle::{self as models, Kind, rig};
 
 use super::{
     Camera, Card, Craft, Engine, Eye, Helm, Shape, Shown, Switch,

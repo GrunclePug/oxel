@@ -3,6 +3,7 @@
 //! six wheels. Its wheels, driveline, panels and frame meet the world only through
 //! [`Road`], in a local right-handed frame with y up, in SI units.
 pub mod build;
+pub mod burn;
 pub mod fleet;
 pub mod rigid;
 pub mod state;

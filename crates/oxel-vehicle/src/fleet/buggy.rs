@@ -6,7 +6,7 @@
 //! drawn model has them.
 use super::{boxes, from, hangs, mirrored};
 use crate::build::*;
-use oxel_burn::{
+use crate::burn::{
     gas::Gas,
     gears::{Coupling, Gears},
     piston::{Make, rpm},

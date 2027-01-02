@@ -13,18 +13,21 @@ anyhow.workspace = true
 glam.workspace = true
 libm.workspace = true
 miniz_oxide.workspace = true
-oxel-boat.workspace = true
-oxel-bodies.workspace = true
-oxel-coat.workspace = true
-oxel-walker.workspace = true
-oxel-chunks = { workspace = true, features = ["disk"] }
-oxel-ground = { workspace = true, features = ["store"] }
-oxel-net.workspace = true
-oxel-soil.workspace = true
-oxel-vehicle.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
 redb.workspace = true
+rustls.workspace = true
 serde.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+oxel-boat.workspace = true
+oxel-bodies.workspace = true
+oxel-chunks = { workspace = true, features = ["disk"] }
+oxel-coat.workspace = true
+oxel-ground = { workspace = true, features = ["store"] }
+oxel-soil.workspace = true
+oxel-vehicle.workspace = true
+oxel-walker.workspace = true
 
 [lints]
 workspace = true

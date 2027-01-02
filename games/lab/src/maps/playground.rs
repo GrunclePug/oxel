@@ -7,15 +7,15 @@ use super::{
     site, sky, wind,
 };
 use egui::Color32;
+use oxel_bodies::props::{
+    Kind, Thing,
+    kinds::{self, Hold, Matter},
+};
 use oxel_ground_render::{Coat, Form, Mark};
 use oxel_plants::{
     Tree, floor,
     species::{BIRCH, PINE},
     woods::Plan,
-};
-use oxel_props::{
-    Kind, Thing,
-    kinds::{self, Hold, Matter},
 };
 use oxel_server::grounds;
 use std::f64::consts::PI;

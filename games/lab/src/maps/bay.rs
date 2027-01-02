@@ -1,8 +1,7 @@
 //! What grows on the planet around the place where a game begins: whatever the planet
-//! says for its warmth and its rain, see `oxel_planet::cover`.
+//! says for its warmth and its rain, see `oxel_space::terrain::cover`.
 use super::noise::{bumps, hills, smooth};
 use oxel_ground::{CELL, Column, Geology, Location};
-use oxel_planet::places::{PLACES, planet};
 use oxel_plants::woods::{Plan, between_cells, feeds};
 use oxel_plants::{
     Species,
@@ -10,6 +9,7 @@ use oxel_plants::{
     grove::{Cover, Layer, light},
     species::*,
 };
+use oxel_space::terrain::places::{PLACES, planet};
 use oxel_space::{ChartGround, Relief};
 use std::{cell::RefCell, sync::LazyLock};
 
@@ -35,7 +35,7 @@ struct Here {
     sea_warm: f64,
 }
 /// °C that the air is colder for each metre up.
-const LAPSE: f64 = oxel_planet::cover::LAPSE as f64;
+const LAPSE: f64 = oxel_space::terrain::cover::LAPSE as f64;
 static HERE: LazyLock<Here> = LazyLock::new(|| {
     let (land, place) = (planet().expect("the map has made it"), &PLACES[0]);
     let height = land.column(place.up()).height.max(0.);

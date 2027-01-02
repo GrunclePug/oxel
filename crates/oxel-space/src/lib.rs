@@ -18,6 +18,7 @@ mod ship;
 mod skin;
 mod sky;
 mod swim;
+pub mod terrain;
 mod touch;
 pub mod worlds;
 

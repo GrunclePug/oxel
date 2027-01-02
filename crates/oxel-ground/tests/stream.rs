@@ -1,5 +1,5 @@
 //! The promises of a world on its own thread, with a real clock.
-use oxel_divide::{Scenario, open};
+use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{
     Column, Controls, Domain, Location, Mesh, Stream, TruckPose, View,
     systems::{

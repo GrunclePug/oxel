@@ -1,4 +1,6 @@
 //! Camera motion lives in a local frame. The lens never changes physical state.
+pub mod capture;
+pub mod replay;
 use glam::{DMat4, DQuat, DVec2, DVec3, Mat4, Vec3};
 use oxel_systems::{Location, params, params::unit};
 use std::f64::consts::TAU;

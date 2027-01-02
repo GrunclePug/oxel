@@ -1,10 +1,10 @@
 #!/bin/sh
-# Makes every file of ../../crates/oxel-props/assets/things again: make.sh SCRATCH_FOLDER
+# Makes every file of ../../crates/oxel-bodies/assets/props/things again: make.sh SCRATCH_FOLDER
 # Needs Blender 5.3, uv, curl, unzip and python3. The first time it downloads 400 MB of CC0 scans to
 # ~/.cache/terrain-assets, or to $TERRAIN_ASSETS. $RUN goes before each command that takes memory.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-things=$here/../../crates/oxel-props/assets/things
+things=$here/../../crates/oxel-bodies/assets/props/things
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
 cache=${TERRAIN_ASSETS:-$HOME/.cache/terrain-assets}

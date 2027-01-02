@@ -56,11 +56,11 @@ fn footprints(all: &[Package]) {
     let mut sizes = BTreeMap::new();
     let mut off = Vec::new();
     for (root, crates, budget) in [
-        ("oxel-ground", 10, 232_000),
-        ("oxel-sky", 3, 45_000),
-        ("oxel-boat", 12, 250_000),
-        ("oxel-walker", 11, 255_000),
-        ("oxel-plants", 11, 263_000),
+        ("oxel-ground", 7, 240_000),
+        ("oxel-sky", 3, 47_000),
+        ("oxel-boat", 8, 260_000),
+        ("oxel-walker", 8, 265_000),
+        ("oxel-plants", 8, 273_000),
     ] {
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
@@ -109,10 +109,7 @@ fn client(name: &str) -> bool {
             || engine.ends_with("-audio")
             || engine.ends_with("-sound")
             || matches!(engine, "app" | "lab" | "demo" | "drill" | "drive" | "tool")
-            || matches!(
-                engine,
-                "render" | "path" | "upscale" | "gpu" | "ui" | "window" | "experimental"
-            )
+            || matches!(engine, "render" | "path" | "gpu" | "ui" | "experimental")
             || matches!(engine, "audio" | "sound");
     }
     matches!(
@@ -154,7 +151,8 @@ fn check(packages: &[Package]) {
                     exceptions.insert(format!("{name} vehicle"));
                 }
                 // Only clients may turn on drawing or physical devices.
-                ("walker", "oxel-ground-render" | "wgpu") | ("input", "winit" | "gilrs")
+                ("walker", "oxel-ground-render" | "wgpu")
+                | ("input", "winit" | "gilrs" | "wgpu")
                     if dep.optional =>
                 {
                     exceptions.insert(format!("{name} {}", dep.name));
@@ -178,6 +176,7 @@ fn check(packages: &[Package]) {
         "bodies vehicle",
         "ground vehicle",
         "input gilrs",
+        "input wgpu",
         "input winit",
         "walker oxel-ground-render",
         "walker wgpu",

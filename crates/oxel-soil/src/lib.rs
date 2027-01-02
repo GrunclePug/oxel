@@ -9,6 +9,7 @@ mod depth;
 pub mod firmness;
 pub mod grading;
 mod grain;
+pub mod matter;
 pub mod measured;
 mod plate;
 pub mod plough;

@@ -246,7 +246,7 @@ impl Drop for Player {
     reason = "Exercise the timed reconnect after a real lost QUIC exchange."
 )]
 fn redial_keeps_the_assigned_seat_and_drops_the_stale_view() -> Result<()> {
-    use oxel_net::transport::local::{Event, Listener};
+    use crate::net::transport::local::{Event, Listener};
     let mut server = Listener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let at = server.address;
     let mut file = tempfile::NamedTempFile::new_in(std::env::temp_dir())?;

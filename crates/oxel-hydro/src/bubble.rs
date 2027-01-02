@@ -105,16 +105,6 @@ pub fn share_below(diameter: f64) -> f64 {
     low
 }
 
-/// Volume in m³ and number per second of the bubbles that a pipe under water lets
-/// go when gas leaves it at `flow` m³/s (Davidson and Schüler 1960).
-pub fn from_pipe(flow: f64) -> [f64; 2] {
-    if flow.is_nan() || flow <= 0. {
-        return [0.; 2];
-    }
-    let volume = 1.138 * flow.powf(1.2) * G.powf(-0.6);
-    [volume, flow / volume]
-}
-
 /// Phase in radians after `age` seconds of a swing that belongs to `id`.
 pub fn phase(id: u32, frequency: f64, age: f64) -> f64 {
     TAU * (f64::from(id.wrapping_mul(0x9e37_79b9) >> 8) / 16_777_216. + frequency * age)

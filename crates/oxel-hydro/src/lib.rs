@@ -1,6 +1,7 @@
 //! Finite-volume surface water in metres, seconds and unit density.
 //! Positive face normal points from the left cell to the right cell.
 pub mod bubble;
+pub mod sea;
 mod silt;
 pub use silt::*;
 mod face;

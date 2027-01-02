@@ -320,7 +320,7 @@ fn a_slow_orbit_and_a_turn_in_the_wind() {
         turn,
         Pieces::new([Piece::new(Shape::cuboid([1.15, 1., 1.5]))]),
     );
-    let hulls = &oxel_props::kinds::BOAT_TRAILER.body().hulls;
+    let hulls = &oxel_bodies::props::kinds::BOAT_TRAILER.body().hulls;
     let boat_trailer = body(
         Location::new(0., 0.68, -5.),
         turn,

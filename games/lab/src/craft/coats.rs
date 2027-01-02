@@ -3,14 +3,14 @@
 use super::{Card, FLEET, Shown};
 use glam::{DQuat, DVec3};
 use oxel_coat::{Base, Coat, Motion, Patch, Settings, Surface, shapes::Mesh, touch};
-use oxel_coat_render::{Sample, Snapshot};
 use oxel_ground::{Discharge, Domain, Location, Worn, systems::Slot};
 use oxel_plants::{
     forest::{Drawn, Held},
     woods,
 };
-pub use oxel_vehicle_render::coats::{Coated, Parts};
-use oxel_vehicle_render::{
+use oxel_scene_render::coat::{Sample, Snapshot};
+pub use oxel_scene_render::vehicle::coats::{Coated, Parts};
+use oxel_scene_render::vehicle::{
     Shape,
     coats::{Cut, Cuts, recut},
 };
@@ -39,7 +39,7 @@ fn metres(cm: u32) -> f64 {
 fn cuts(craft: usize) -> Cuts {
     let card = &FLEET[craft];
     if card.is_pickup() {
-        return oxel_vehicle_render::coats::pickup();
+        return oxel_scene_render::vehicle::coats::pickup();
     }
     if card.is_person() {
         return person_cuts();
@@ -1138,7 +1138,7 @@ impl Wardrobe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_vehicle_render::{Shape, coats::area};
+    use oxel_scene_render::vehicle::{Shape, coats::area};
 
     fn block(half: f64) -> Shape {
         let mut shape = Shape::default();

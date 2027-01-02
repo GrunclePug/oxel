@@ -11,10 +11,10 @@ repository.workspace = true
 [dependencies]
 glam.workspace = true
 libm.workspace = true
+rustfft.workspace = true
 oxel-audio.workspace = true
-oxel-burn.workspace = true
-oxel-systems.workspace = true
 oxel-vehicle.workspace = true
+oxel-systems.workspace = true
 
 [lints]
 workspace = true

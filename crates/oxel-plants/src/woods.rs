@@ -1,5 +1,5 @@
 //! Trees of a world: what grows on a map, what a frame has to know of it,
-//! torn floors, flying bits and the winch. Drawing is in `oxel-plants-render`.
+//! torn floors, flying bits and the winch. Drawing is in `oxel_scene_render::plants`.
 pub use crate::winch::Line;
 use crate::winch::{self, Winch};
 

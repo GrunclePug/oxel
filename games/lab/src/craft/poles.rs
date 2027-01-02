@@ -2,13 +2,13 @@
 //! they get their places, and their looks: a painted rod, and splinters where it broke.
 use super::Shape;
 use glam::{DVec3, dvec3};
-use oxel_bodies::{Bodies, Rod, Section, Stuff};
-use oxel_ground::{Domain, Location};
-use oxel_ground_render::{Gpu, Part, SolidVertex, Solids};
-use oxel_props::{
+use oxel_bodies::props::{
     marked,
     splinter::{ROUND, inside, jag},
 };
+use oxel_bodies::{Bodies, Rod, Section, Stuff};
+use oxel_ground::{Domain, Location};
+use oxel_ground_render::{Gpu, Part, SolidVertex, Solids};
 use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
 
 /// Something slender that stands on a map from the start.

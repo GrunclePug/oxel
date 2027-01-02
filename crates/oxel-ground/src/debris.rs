@@ -14,13 +14,13 @@ use crate::{
     ground::mineral,
     wind::{Breeze, Flow},
 };
-use oxel_burn::blast::Reach;
 use oxel_hydro::{Seam, Sheet, Spray, Wake};
 use oxel_soil::{
     BreakupParams, Grain, Ground, TreadRelease, bearing_pressure_with, collide_all,
     crush_pressure_with,
 };
 use oxel_systems::math::{add, cross, dot, norm, scale, sub};
+use oxel_vehicle::burn::blast::Reach;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 

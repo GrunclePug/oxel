@@ -13,11 +13,15 @@ ground = ["dep:oxel-ground"]
 
 [dependencies]
 glam.workspace = true
-oxel-systems.workspace = true
+image.workspace = true
 oxel-ground = { workspace = true, optional = true }
+oxel-systems.workspace = true
 
 [dev-dependencies]
 oxel-vehicle.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+signal-hook = { version = "0.4.6", default-features = false }
 
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.
