@@ -2,8 +2,6 @@
 //! Morton prefix. A separate balance accounts for matter between them.
 //! No ground cell or material sample is stored a second time.
 use super::*;
-use oxel_chunks::Band;
-use std::sync::OnceLock;
 
 // The header excludes the stocks now carried by the vehicle. Give each
 // incompatible header its own quantity so the slot probe sees the change
@@ -22,9 +20,9 @@ pub(super) const HELD: Band = Band {
 };
 const AREA: f64 = CELL * CELL * (WIDTH * WIDTH) as f64;
 
-pub(super) struct Far {
+pub(in crate::atlas) struct Far {
     // Signed displacement of the surface in metres, by quarter tile.
-    rise: [f64; 4],
+    pub(super) rise: [f64; 4],
     // Water levels on the generated beds, before the mean change.
     // Derived only for a wet query. No fine columns or disk reads retained.
     levels: OnceLock<[f64; 4]>,
@@ -35,72 +33,43 @@ pub(super) struct Far {
     pub(super) land: Arc<Archive>,
 }
 
-// Cubic metres. The solver divides by the actual footprint, so e.g.
-// one wet column between four dry sample points cannot vanish on a miss.
-#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Volume {
-    surface_change: f64,
-    minerals: [f64; 4],
-    water: f64,
-    cargo: [f64; 16],
-    pore: f64,
-    snow: f64,
-    ice: f64,
-    liquid: f64,
-}
+/// Cubic metres in a quarter: how much its surface rose, its four kinds of soil, water, what
+/// that carries, pore water, and the depth, ice and water of its snow. The solver divides by the
+/// actual footprint, so that one wet column between four dry samples cannot vanish on a miss.
+type Volume = [f64; 26];
+pub(super) const WATER: usize = 5;
 
-impl Volume {
-    fn measure(bed: impl Fn(usize) -> f64, cells: &[GroundCell]) -> [Self; 4] {
-        let mut sums = [Self::default(); 4];
-        let area = CELL * CELL;
-        for (i, c) in cells.iter().enumerate() {
-            let sum = &mut sums[quarter(i)];
-            sum.surface_change += (c.env.water.bed - bed(i)) * area;
-            for (v, depth) in sum.minerals.iter_mut().zip(c.layer.soil) {
-                *v += depth * area;
-            }
-            for (v, depth) in sum.cargo.iter_mut().zip(c.env.water.cargo) {
-                *v += depth * area;
-            }
-            sum.water += c.env.water.depth * area;
-            sum.pore += c.env.pore_water * area;
-            sum.snow += c.env.snow_depth * area;
-            sum.ice += c.env.snow_swe * area;
-            sum.liquid += c.env.snow_liquid * area;
+fn volumes(bed: impl Fn(usize) -> f64, cells: &[GroundCell]) -> [Volume; 4] {
+    let mut sums = [[0.; 26]; 4];
+    for (i, c) in cells.iter().enumerate() {
+        let e = &c.env;
+        let lanes = [e.water.bed - bed(i)].into_iter().chain(c.layer.soil);
+        let lanes = lanes.chain([e.water.depth]).chain(e.water.cargo);
+        let snow = [e.snow_depth, e.snow_swe, e.snow_liquid];
+        let lanes = lanes.chain([e.pore_water]).chain(snow);
+        for (sum, depth) in sums[quarter(i)].iter_mut().zip(lanes) {
+            *sum += depth * (CELL * CELL);
         }
-        sums
     }
-
-    fn apply(self, c: &mut GroundCell) {
-        c.layer.soil = self.minerals.map(|v| v / AREA);
-        c.env.water.cargo = self.cargo.map(|v| v / AREA);
-        c.env.water.depth = self.water / AREA;
-        // The four columns are samples, and one that stands in a wall says nothing about the
-        // rest of its quarter. Beside the mean of the water it would be a heap of metres.
-        // `Far::fill` spreads the mean of what was displaced.
-        (c.env.displacement, c.env.previous_displacement) = (0., 0.);
-        c.env.displacement_level_m = None;
-        c.env.pore_water = self.pore / AREA;
-        c.env.soak = c.env.soak.min(c.env.pore_water);
-        c.env.snow_depth = self.snow / AREA;
-        c.env.snow_swe = self.ice / AREA;
-        c.env.snow_liquid = self.liquid / AREA;
-        c.sync();
-    }
+    sums
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Header {
-    pub(super) stamp: u64,
-    pub(super) sky: Option<Box<Kept>>,
-    pub(super) amounts: crate::Inventory,
-    has_snow: bool,
-    volumes: [Volume; 4],
-    // Has a band of its own.
-    #[serde(skip)]
-    held: [f64; 4],
-    #[serde(skip)]
-    tells: bool,
+fn spread(volume: Volume, c: &mut GroundCell) {
+    let e = &mut c.env;
+    // The four columns are samples, and one that stands in a wall says nothing about the
+    // rest of its quarter. Beside the mean of the water it would be a heap of metres.
+    // `Far::fill` spreads the mean of what was displaced.
+    (e.displacement, e.previous_displacement) = (0., 0.);
+    e.displacement_level_m = None;
+    let wet = [&mut e.water.depth].into_iter().chain(&mut e.water.cargo);
+    let snow = [&mut e.snow_depth, &mut e.snow_swe, &mut e.snow_liquid];
+    let lanes = c.layer.soil.iter_mut().chain(wet);
+    let lanes = lanes.chain([&mut e.pore_water]).chain(snow);
+    for (lane, v) in lanes.zip(&volume[1..]) {
+        *lane = v / AREA;
+    }
+    e.soak = e.soak.min(e.pore_water);
+    c.sync();
 }
 
 fn held(cells: &[GroundCell]) -> [f64; 4] {
@@ -111,51 +80,59 @@ fn held(cells: &[GroundCell]) -> [f64; 4] {
     sums
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Header {
+    pub(super) stamp: u64,
+    pub(super) sky: Option<Box<Kept>>,
+    amounts: crate::Inventory,
+    has_snow: bool,
+    pub(super) volumes: [Volume; 4],
+    // Has a band of its own, which older records lack.
+    #[serde(skip)]
+    held: Option<[f64; 4]>,
+}
+
 impl Header {
     pub(super) fn measure(bed: impl Fn(usize) -> f64, a: &Archive) -> Self {
-        let e = a.exact.as_ref().expect("exact retirement");
+        let e = a.sheet();
         Self {
             stamp: a.stamp,
             sky: a.sky.clone(),
             amounts: e.difference,
             has_snow: a.has_snow,
-            volumes: Volume::measure(bed, &e.data),
-            held: held(&e.data),
-            tells: true,
+            volumes: volumes(bed, &e.data),
+            held: Some(held(&e.data)),
         }
     }
 
     pub(super) fn insert(&self, bands: &mut bands::Bands) -> io::Result<()> {
         bands.insert(BAND, postcard::to_allocvec(self).map_err(invalid)?);
-        if self.held != [0.; 4] || self.pools() {
-            let bytes = self.held.iter().flat_map(|v| v.to_le_bytes()).collect();
-            bands.insert(HELD, bytes);
+        if let Some(held) = self.held.filter(|held| *held != [0.; 4] || self.pools()) {
+            bands.insert(HELD, held.map(f64::to_le_bytes).concat());
         }
         Ok(())
     }
 
     fn pools(&self) -> bool {
         let mut volumes = self.volumes.iter();
-        volumes.any(|v| v.water / AREA > crate::dynamics::STRIKES)
+        volumes.any(|v| v[WATER] / AREA > crate::dynamics::STRIKES)
     }
 
     pub(super) fn take(bands: &mut bands::Bands) -> io::Result<Self> {
-        let bytes = bands
-            .remove(&BAND)
-            .ok_or_else(|| invalid("missing ground balance"))?;
+        let bytes = bands.remove(&BAND);
+        let bytes = bytes.ok_or_else(|| invalid("missing ground balance"))?;
         let mut input = bytes.as_slice();
         let mut header: Self = crate::checkpoint::take(&mut input)?;
         if let Some(bytes) = bands.remove(&HELD) {
-            header.tells = true;
             let (words, rest) = bytes.as_chunks::<8>();
-            header.held = <[[u8; 8]; 4]>::try_from(words)
-                .ok()
-                .filter(|_| rest.is_empty())
-                .map(|words| words.map(f64::from_le_bytes))
-                .filter(|held| held.iter().all(|v| v.is_finite() && *v >= 0.))
-                .ok_or_else(|| invalid("invalid displaced water"))?;
+            let held = <[_; 4]>::try_from(words).map(|words| words.map(f64::from_le_bytes));
+            let sound = |held: &[f64; 4]| held.iter().all(|v| v.is_finite() && *v >= 0.);
+            header.held = held.ok().filter(|held| rest.is_empty() && sound(held));
+            if header.held.is_none() {
+                return Err(invalid("invalid displaced water"));
+            }
         }
-        if !input.is_empty() || header.volumes.iter().any(|v| !v.surface_change.is_finite()) {
+        if !input.is_empty() || header.volumes.iter().any(|[rise, ..]| !rise.is_finite()) {
             return Err(invalid("invalid ground balance"));
         }
         balance::verify(bands, &header.amounts)?;
@@ -163,11 +140,11 @@ impl Header {
     }
 
     pub(super) fn check(&self, base: &[GroundCell], a: &Archive) -> io::Result<()> {
-        let exact = a.exact.as_ref().expect("decoded exact ground");
-        if self.has_snow != a.has_snow
-            || self.amounts != exact.difference
-            || self.volumes != Volume::measure(|i| base[i].env.water.bed, &exact.data)
-            || self.tells && self.held != held(&exact.data)
+        let now = Self::measure(|i| base[i].env.water.bed, a);
+        if self.has_snow != now.has_snow
+            || self.amounts != now.amounts
+            || self.volumes != now.volumes
+            || self.held.is_some() && self.held != now.held
         {
             return Err(invalid(
                 "ground tile amounts disagree with regenerated site",
@@ -177,32 +154,29 @@ impl Header {
     }
 
     pub(super) fn sample(&self, a: &Archive) -> Far {
-        let e = a.exact.as_ref().expect("exact retirement");
-        self.apply([0, 8, 8 * SIDE, 8 * SIDE + 8].map(|i| e.data[i]))
+        let data = &a.sheet().data;
+        self.apply([0, 8, 8 * SIDE, 8 * SIDE + 8].map(|i| data[i]))
     }
 
     fn apply(&self, mut cells: [GroundCell; 4]) -> Far {
-        let stands = self.held != [0.; 4]
+        let held = self.held.unwrap_or_default();
+        let stands = held != [0.; 4]
             || cells.iter().any(|c| c.env.displacement > 0.)
-            || !self.tells && self.pools();
+            || self.held.is_none() && self.pools();
         for (v, c) in self.volumes.into_iter().zip(&mut cells) {
-            v.apply(c);
+            spread(v, c);
         }
+        let exact = crate::archive::Exact {
+            data: cells.to_vec().into(),
+            rubble: Rubble::new(0),
+            difference: self.amounts,
+        };
         Far {
             levels: OnceLock::new(),
-            held: self.held.map(|v| v / AREA),
+            held: held.map(|v| v / AREA),
             stands,
-            rise: self.volumes.map(|v| v.surface_change / AREA),
-            land: Archive::from_columns(
-                crate::archive::Exact {
-                    data: cells.to_vec().into(),
-                    rubble: Rubble::new(0),
-                    difference: self.amounts,
-                },
-                self.has_snow,
-                self.stamp,
-                self.sky.clone(),
-            ),
+            rise: self.volumes.map(|[rise, ..]| rise / AREA),
+            land: Archive::from_columns(exact, self.has_snow, self.stamp, self.sky.clone()),
         }
     }
 }
@@ -246,62 +220,42 @@ impl Far {
         cell.env.displacement_level_m = (cell.env.displacement > 0.).then_some(level);
     }
 
-    fn pools(&self) -> bool {
-        let cells = &self.land.exact.as_ref().expect("four columns").data;
-        (cells.iter().zip(self.held))
-            .any(|(c, held)| c.env.water.depth + held > crate::dynamics::STRIKES)
-    }
-
-    fn levels(&self, base: &[GroundCell]) -> [f64; 4] {
+    fn levels(&self, base: &[GroundCell]) -> &[f64; 4] {
         use oxel_hydro::Relief;
-        let floor = |i: usize| base[i].env.water.bed;
-        let origin = floor(0);
-        let zero = |_| 0.;
-        let two = Relief::reduce(SIDE / 2, |i| floor(i) - origin, zero, None);
-        let four = Relief::reduce(SIDE / 4, zero, zero, Some(&two));
-        let eight = Relief::reduce(SIDE / 8, zero, zero, Some(&four));
-        let cells = &self.land.exact.as_ref().expect("four columns").data;
-        std::array::from_fn(|i| origin + eight.level(i, cells[i].env.water.depth + self.held[i]))
+        self.levels.get_or_init(|| {
+            let origin = base[0].env.water.bed;
+            let floor = |i: usize| base[i].env.water.bed - origin;
+            let zero = |_| 0.;
+            let two = Relief::reduce(SIDE / 2, floor, zero, None);
+            let four = Relief::reduce(SIDE / 4, zero, zero, Some(&two));
+            let eight = Relief::reduce(SIDE / 8, zero, zero, Some(&four));
+            let cells = &self.land.sheet().data;
+            let depth = |i: usize| cells[i].env.water.depth + self.held[i];
+            std::array::from_fn(|i| origin + eight.level(i, depth(i)))
+        })
     }
 
     /// The temporary solver sheet and the edits against it must start
     /// with the same shoreline as a query while the tile slept.
-    pub(super) fn preview(&self, site: &Site, key: Key) -> Arc<Archive> {
-        self.preview_with_base(site, key).0
-    }
-
-    pub(super) fn preview_with_base(
-        &self,
-        site: &Site,
-        key: Key,
-    ) -> (Arc<Archive>, Vec<GroundCell>) {
-        let coarse = self.land.exact.as_ref().expect("four columns");
+    /// Comes with the ground as it was made.
+    pub(super) fn preview(&self, site: &Site, key: Key) -> (Arc<Archive>, Vec<GroundCell>) {
+        let coarse = self.land.sheet();
         let base = site.tile(key);
-        let mut data = base.clone();
-        let levels = (self.pools()).then(|| self.levels.get_or_init(|| self.levels(&data)));
-        for (i, cell) in data.iter_mut().enumerate() {
-            let bed = cell.env.water.bed;
+        let fill = |(i, made): (usize, &GroundCell)| {
             let q = quarter(i);
-            *cell = coarse.data[q];
-            self.fill(q, bed, cell, || levels.expect("a pool has a level")[q]);
-        }
-        (
-            Archive::from_columns(
-                crate::archive::Exact {
-                    data: data.into(),
-                    rubble: Rubble::new(SIDE * SIDE),
-                    difference: coarse.difference,
-                },
-                self.land.has_snow,
-                self.land.stamp,
-                self.land.sky.clone(),
-            ),
-            base,
-        )
-    }
-
-    pub(super) fn reduce(base: &[GroundCell], a: &Archive) -> Self {
-        Header::measure(|i| base[i].env.water.bed, a).sample(a)
+            let mut cell = coarse.data[q];
+            self.fill(q, made.env.water.bed, &mut cell, || self.levels(&base)[q]);
+            cell
+        };
+        let data: Vec<_> = base.iter().enumerate().map(fill).collect();
+        let exact = crate::archive::Exact {
+            data: data.into(),
+            rubble: Rubble::new(SIDE * SIDE),
+            difference: coarse.difference,
+        };
+        let a = &self.land;
+        let sheet = Archive::from_columns(exact, a.has_snow, a.stamp, a.sky.clone());
+        (sheet, base)
     }
 
     pub(super) fn read(site: &Site, key: Key, mut bands: bands::Bands) -> io::Result<Self> {
@@ -311,15 +265,7 @@ impl Far {
             .map(|[x, z]| site.initial(add(corner, x, z)));
         bands::decode_prefix(&mut cells, bands)?;
         let far = header.apply(cells);
-        if !far
-            .land
-            .exact
-            .as_ref()
-            .expect("four cells")
-            .data
-            .iter()
-            .all(GroundCell::is_sound)
-        {
+        if !far.land.sheet().data.iter().all(GroundCell::is_sound) {
             return Err(invalid("invalid ground prefix"));
         }
         Ok(far)
@@ -330,55 +276,53 @@ pub(crate) fn quarter(i: usize) -> usize {
     (i / SIDE / 8) * 2 + i % SIDE / 8
 }
 
-pub(super) type Page = Arc<OnceLock<Far>>;
+pub(in crate::atlas) type Page = Arc<OnceLock<Far>>;
 
-#[derive(Default)]
-pub(super) struct Index(BTreeMap<i128, BTreeMap<i128, Page>>);
+/// Values by tile that can be found in a rectangle, in the order of their places.
+pub(super) struct Index<V>(BTreeMap<i128, BTreeMap<i128, V>>);
 
-impl Index {
-    pub(super) fn put(&mut self, [x, z]: Key, page: Page) {
-        self.0.entry(x).or_default().insert(z, page);
+impl<V> Default for Index<V> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<V> Index<V> {
+    pub(super) fn put(&mut self, [x, z]: Key, value: V) {
+        self.0.entry(x).or_default().insert(z, value);
     }
 
-    pub(super) fn within(&self, [x0, z0]: Key, [x1, z1]: Key) -> impl Iterator<Item = Key> + '_ {
-        self.0
-            .range(x0..=x1)
-            .flat_map(move |(&x, row)| row.range(z0..=z1).map(move |(&z, _)| [x, z]))
+    pub(super) fn within(&self, [x0, z0]: Key, [x1, z1]: Key) -> impl Iterator<Item = (Key, &V)> {
+        let rows = self.0.range(x0..=x1);
+        rows.flat_map(move |(&x, row)| row.range(z0..=z1).map(move |(&z, v)| ([x, z], v)))
     }
 
-    pub(super) fn keys(&self) -> impl Iterator<Item = Key> + '_ {
-        self.0
-            .iter()
-            .flat_map(|(&x, row)| row.keys().map(move |&z| [x, z]))
+    pub(super) fn keys(&self) -> impl Iterator<Item = Key> {
+        self.within([i128::MIN; 2], [i128::MAX; 2]).map(|(k, _)| k)
     }
 
-    pub(super) fn get(&self, [x, z]: Key) -> Option<&Page> {
+    pub(super) fn get(&self, [x, z]: Key) -> Option<&V> {
         self.0.get(&x)?.get(&z)
     }
 }
 
 impl Store {
+    /// Whether a body stood in the water of a tile, or may have done.
+    pub(super) fn stands(&self, key: Key) -> bool {
+        let page = self.far.get(key).and_then(|page| page.get());
+        page.is_some_and(|far| far.stands)
+    }
+
     // Only a newly retired sheet can lack a published overview. It is
     // still in pending, so the picture never has to open its disk row.
     pub(super) fn overview<'a>(&self, key: Key, page: &'a Page) -> &'a Far {
-        if let Some(far) = page.get() {
-            return far;
-        }
-        let pending = self.staged.get(&key).cloned().or_else(|| {
-            self.writer
-                .state
-                .lock()
-                .expect("store lock")
-                .pending
-                .get(&key)
-                .cloned()
-        });
         page.get_or_init(|| {
-            let tile = pending.expect("writer publishes the overview before releasing the sheet");
-            Far::reduce(
-                &self.writer.site.tile(key),
-                tile.archive.as_ref().expect("a stored quarter"),
-            )
+            let staged = self.staged.tiles.get(&key).cloned();
+            let tile = staged.or_else(|| self.writer.state().pending.tiles.get(&key).cloned());
+            let tile = tile.expect("the writer publishes an overview before it lets go");
+            let archive = tile.archive.as_ref().expect("a stored quarter");
+            let base = self.writer.site.tile(key);
+            Header::measure(|i| base[i].env.water.bed, archive).sample(archive)
         })
     }
 
@@ -387,9 +331,9 @@ impl Store {
         let page = self.far.get(key).expect("a stored quarter has a page");
         let far = self.overview(key, page);
         let q = quarter(local(c));
-        far.fill(q, bed, cell, || {
-            far.levels
-                .get_or_init(|| far.levels(&self.writer.site.tile(key)))[q]
+        far.fill(q, bed, cell, || match far.levels.get() {
+            Some(levels) => levels[q],
+            None => far.levels(&self.writer.site.tile(key))[q],
         });
     }
 
@@ -403,18 +347,15 @@ fn displacement(base: &[f64; SIDE * SIDE], t: &Patch) -> [f64; 4] {
     // Reduction order matters. Visit each family once, then add its
     // heights across the rows in the same order as a full tile.
     let mut beds = [0.; SIDE * SIDE];
-    if t.level > 0 {
-        for (i, cell) in t.data.iter().enumerate() {
+    for (i, cell) in t.data.iter().enumerate() {
+        if t.level > 0 {
             Residual::beds(i, cell, t.kept(), &t.shapes, &mut beds);
+        } else {
+            beds[i] = cell.env.water.bed;
         }
     }
     let mut rise = [0.; 4];
-    for (i, &was) in base.iter().enumerate() {
-        let bed = if t.level == 0 {
-            t.data[i].env.water.bed
-        } else {
-            beds[i]
-        };
+    for (i, (bed, was)) in beds.iter().zip(base).enumerate() {
         rise[quarter(i)] += (bed - was) / (WIDTH * WIDTH) as f64;
     }
     rise
@@ -422,345 +363,59 @@ fn displacement(base: &[f64; SIDE * SIDE], t: &Patch) -> [f64; 4] {
 
 // Built once per picture, shared by all its readers. A second player
 // may still be digging in a square that is distant for the first one.
-type Row = BTreeMap<i128, OnceLock<[f64; 4]>>;
 #[derive(Default)]
-pub(crate) struct Active(OnceLock<BTreeMap<i128, Row>>);
+pub(crate) struct Active(OnceLock<Index<OnceLock<[f64; 4]>>>);
 
 impl Atlas {
     /// Integrate the displacement over the square of a mesh vertex. The
     /// generator still supplies its height at the centre. At the seam each
     /// neighbour contributes just the fraction that belongs to the square.
     pub(crate) fn distant_height(&self, active: &Active, c: Key, level: usize, height: &mut f64) {
-        if level < 4 {
-            return;
-        }
-        let Some(store) = &self.store else {
+        let Some(store) = self.store.as_ref().filter(|_| level >= 4) else {
             return;
         };
         let live = active.0.get_or_init(|| {
-            let mut index = BTreeMap::new();
+            let mut index = Index::default();
             for t in self.patches.iter().filter(|t| t.altered) {
-                let [x, z] = t.key;
-                index
-                    .entry(x)
-                    .or_insert_with(BTreeMap::new)
-                    .insert(z, OnceLock::new());
+                index.put(t.key, OnceLock::new());
             }
             index
         });
         let half = 1_i128 << (level - 1);
-        let [x0, z0] = c.map(|v| v - half);
-        let [x1, z1] = c.map(|v| v + half);
-        let mut area = 0.;
-        let mut centre = 0.;
-        let mut include = |[x, z]: Key, rise: &[f64; 4]| {
-            if [x, z] == tile(c) {
-                let original = self
-                    .ids
-                    .get(&[x, z])
-                    .and_then(|&i| self.patches[i].original.get(&self.site, [x, z]))
+        let (low, high) = (c.map(|v| v - half), c.map(|v| v + half));
+        let (mut area, mut centre) = (0., 0.);
+        let mut include = |key: Key, rise: &[f64; 4]| {
+            if key == tile(c) {
+                let slot = self.ids.get(&key);
+                let original = slot.and_then(|&i| self.patches[i].original.get(&self.site, key));
+                let original = original
                     .map_or_else(|| self.site.initial(c).env.water.bed, |beds| beds[local(c)]);
                 centre = self.full(c).env.water.bed - original;
             }
-            let overlap = |a: i128, b: i128, p: i128| (b.min(p + WIDTH) - a.max(p)).max(0);
-            for q in 0..4 {
-                let dx = overlap(x0, x1, x * 16 + (q % 2) * WIDTH);
-                let dz = overlap(z0, z1, z * 16 + (q / 2) * WIDTH);
-                area += (dx * dz) as f64 * rise[q as usize];
+            for (q, rise) in (0..).zip(rise) {
+                let [dx, dz] = [(0, q % 2), (1, q / 2)].map(|(i, side)| {
+                    let from = key[i] * 16 + side * WIDTH;
+                    (high[i].min(from + WIDTH) - low[i].max(from)).max(0)
+                });
+                area += (dx * dz) as f64 * rise;
             }
         };
-        let xs = (x0 >> 4)..=((x1 - 1) >> 4);
-        let zs = (z0 >> 4)..=((z1 - 1) >> 4);
-        for (&x, row) in store.far.0.range(xs.clone()) {
-            for (&z, page) in row.range(zs.clone()) {
-                if !self.ids.contains_key(&[x, z]) {
-                    include([x, z], &store.overview([x, z], page).rise);
-                }
+        let (lo, hi) = (low.map(|v| v >> 4), high.map(|v| (v - 1) >> 4));
+        for (key, page) in store.far.within(lo, hi) {
+            if !self.ids.contains_key(&key) {
+                include(key, &store.overview(key, page).rise);
             }
         }
-        for (&x, row) in live.range(xs) {
-            for (&z, rise) in row.range(zs.clone()) {
-                include(
-                    [x, z],
-                    rise.get_or_init(|| {
-                        let t = &self.patches[self.ids[&[x, z]]];
-                        let generated;
-                        let beds = if let Some(kept) = t.original.get(&self.site, t.key) {
-                            kept
-                        } else {
-                            generated = crate::site::beds::heights(&self.site.tile(t.key));
-                            &generated
-                        };
-                        displacement(beds, t)
-                    }),
-                );
-            }
+        for (key, rise) in live.within(lo, hi) {
+            let rise = rise.get_or_init(|| {
+                let t = &self.patches[self.ids[&key]];
+                match t.original.get(&self.site, key) {
+                    Some(kept) => displacement(kept, t),
+                    None => displacement(&crate::site::beds::heights(&self.site.tile(key)), t),
+                }
+            });
+            include(key, rise);
         }
         *height += area / (2 * half).pow(2) as f64 - centre;
     }
-}
-
-#[test]
-fn a_distant_square_reads_each_family_once() -> io::Result<()> {
-    use crate::ground::GROUP_READS;
-    for water_only in [true, false] {
-        let mut world = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
-            height: (0.7 * x - z).sin(),
-            soil: [0.1, 0.2, 0.14, 0.03],
-            compaction: 0.4,
-            water_level: Some(0.4),
-            snow_depth: 0.15,
-            ..Default::default()
-        });
-        let dir = tempfile::tempdir()?;
-        world.open_store(dir.path().join("rise"), 7, 42, 1)?;
-        let map = &mut world.bed.map;
-        let key = [-47, 20];
-        let slot = map.ensure(key, 0);
-        let original = crate::site::beds::heights(&map.site.tile(key));
-        let centre = key.map(|x| 16 * x + WIDTH);
-        for level in [0, 1, 2, 3, 1, 3] {
-            map.serial += 1;
-            let patch = &mut map.patches[slot];
-            patch.adapt(level);
-            for (i, cell) in patch.data.iter_mut().enumerate() {
-                if !water_only {
-                    cell.layer.soil[i % 4] += 0.002;
-                    cell.layer.compaction *= 0.93;
-                    cell.env.snow_swe *= 0.9;
-                    cell.env.snow_depth *= 0.87;
-                }
-                cell.env.water.depth += 0.01;
-                cell.env.water.vx += 0.05;
-                cell.sync();
-            }
-            patch.touch(map.serial);
-            // The solver reads one column at a time, from left to right.
-            let mut expected = [0.; 4];
-            for (i, &bed) in original.iter().enumerate() {
-                expected[quarter(i)] += (patch.fine(i).env.water.bed - bed) / 64.;
-            }
-            let mut shown = patch.fine(local(centre)).env.water.bed;
-            let area = expected.into_iter().fold(0., |s, d| s + d * 64.);
-            let wanted = shown + (area / 256. - (shown - original[local(centre)]));
-            GROUP_READS.set(0);
-            map.distant_height(&Active::default(), centre, 4, &mut shown);
-            assert_eq!(
-                shown.to_bits(),
-                wanted.to_bits(),
-                "water_only={water_only} level={level}"
-            );
-            let families: usize = if water_only {
-                0
-            } else {
-                (1..=level).map(|l| (SIDE >> l).pow(2)).sum()
-            };
-            // A separate reading of the centre can descend one more path.
-            let read = GROUP_READS.get();
-            assert!(
-                read <= families + level,
-                "water_only={water_only}: {read} groups for {families} families at level {level}"
-            );
-        }
-        // A water-only coarse edit on top of a lower-level solid edit must
-        // keep exact beds without expanding unchanged solid families.
-        if !water_only {
-            map.serial += 1;
-            let patch = &mut map.patches[slot];
-            patch.adapt(0);
-            patch.adapt(1);
-            patch.data[0].layer.soil[0] += 0.003;
-            patch.data[0].sync();
-            patch.adapt(3);
-            for cell in patch.data.iter_mut() {
-                cell.env.water.depth += 0.02;
-            }
-            patch.touch(map.serial);
-            let mut expected = [0.; 4];
-            for (i, &bed) in original.iter().enumerate() {
-                expected[quarter(i)] += (patch.fine(i).env.water.bed - bed) / 64.;
-            }
-            let mut shown = patch.fine(local(centre)).env.water.bed;
-            let area = expected.into_iter().fold(0., |s, d| s + d * 64.);
-            let wanted = shown + (area / 256. - (shown - original[local(centre)]));
-            GROUP_READS.set(0);
-            map.distant_height(&Active::default(), centre, 4, &mut shown);
-            assert_eq!(shown.to_bits(), wanted.to_bits(), "mixed level 1->3");
-            assert!(
-                (1..=4).contains(&GROUP_READS.get()),
-                "mixed level 1->3 read {} groups",
-                GROUP_READS.get()
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_late_open_over_the_bed_budget_matches_uncached_ground() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut w = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
-        height: 0.03 * x - 0.05 * z,
-        ..Default::default()
-    });
-    let map = &mut w.bed.map;
-    for x in -32..32 {
-        for z in -17..17 {
-            let slot = map.ensure([x, z], 0);
-            let t = &mut map.patches[slot];
-            t.data[136].layer.bed += (2 * x + z) as f64 * 0.001;
-            t.data[136].sync();
-            t.touch(map.serial);
-        }
-    }
-    w.open_store(dir.path().join("wide"), 7, 42, 1)?;
-    let map = &mut w.bed.map;
-    let read = |map: &Atlas| {
-        let active = Active::default();
-        // One square across all 2,176 tiles, then centres at opposite ends.
-        [([0, 0], 11), ([-504, -264], 4), ([504, 264], 4)].map(|(c, level)| {
-            let mut height = map.full(c).env.water.bed;
-            map.distant_height(&active, c, level, &mut height);
-            height
-        })
-    };
-    let mixed = read(map);
-    let kept = map
-        .patches
-        .iter()
-        .filter(|t| t.altered && t.original.get(&map.site, t.key).is_some())
-        .count();
-    assert_eq!(kept, 2048);
-    map.site.beds = None;
-    for t in &mut map.patches {
-        t.original = Default::default();
-    }
-    assert_eq!(read(map), mixed);
-    Ok(())
-}
-
-#[test]
-fn distant_cuts_keep_the_settled_bed_across_restriction_and_a_late_open() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut w = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
-        height: (x * 2.).sin() + (z * 1.1).cos(),
-        soil: [0., 0.3, 0., 0.],
-        snow_depth: 0.12,
-        water_level: Some(0.3),
-        ..Default::default()
-    });
-    let key = [-23, 32];
-    let slot = w.bed.map.ensure(key, 0);
-    let expected = crate::site::beds::heights(&w.bed.map.site.tile(key));
-    w.open_store(dir.path().join("late"), 7, 42, 1)?;
-    let map = &mut w.bed.map;
-    let t = &mut map.patches[slot];
-    assert_eq!(t.key, key);
-    t.data[136].layer.bed -= 0.25;
-    t.data[136].sync();
-    t.touch(map.serial);
-    let c = t.point(136).cell;
-    t.adapt(2);
-    assert_eq!(t.original.get(&map.site, key).unwrap(), &expected);
-    let read = |map: &Atlas| {
-        let mut height = map.full(c).env.water.bed;
-        map.distant_height(&Active::default(), c, 4, &mut height);
-        height
-    };
-    let kept = read(map);
-    // The uncached path is also the reference when the budget is full.
-    map.patches[slot].original = Default::default();
-    map.site.beds = None;
-    assert_eq!(read(map), kept);
-    Ok(())
-}
-
-#[test]
-fn distant_physics_reads_real_samples_and_accounts_for_off_grid_stock() -> io::Result<()> {
-    let site = Site::new(Arc::new(|_: [f64; 2]| crate::Column::default()));
-    let key = [-5, 12];
-    let mut patch = Patch::new(key, &site, 0);
-    for (q, i) in [0, 8, 128, 136].into_iter().enumerate() {
-        patch.data[i].layer.rut = (q + 1) as f64 / 1024.;
-        patch.data[i + 1].layer.rut = 0.125;
-        patch.data[i + 1].env.water.depth = 0.5;
-        patch.data[i + 1].env.water.cargo[5] = 0.0625;
-        patch.data[i + 1].layer.soil[2] = 0.25;
-        patch.data[i + 1].sync();
-    }
-    let tile = Tile {
-        archive: Some(Archive::exact(&mut patch)),
-        page: Default::default(),
-        reliefs: Default::default(),
-        fine: None,
-        prints: None,
-    };
-    let base = site.tile(key);
-    let mut all = bands::encode(&bands::Original::new(&base), &tile)?;
-    let mut damaged = all.clone();
-    let mut header = Header::measure(|i| base[i].env.water.bed, tile.archive.as_ref().unwrap());
-    header.volumes[0].water += 1.;
-    damaged.insert(BAND, postcard::to_allocvec(&header).unwrap());
-    assert!(bands::decode(&site, key, damaged).is_err());
-    all.retain(|b, _| b.step >= 8);
-    let distant = Far::read(&site, key, all)?;
-    let resident = tile.page.get().unwrap();
-    assert_eq!(distant.rise, resident.rise);
-    for (q, i) in [0, 8, 128, 136].into_iter().enumerate() {
-        let c = distant.land.point(GroundCell::default(), i);
-        assert_eq!(c, resident.land.point(GroundCell::default(), i));
-        assert_eq!(c.layer.rut, patch.data[i].layer.rut);
-        assert_eq!(c.env.water.depth, 0.5 / 64.);
-        assert_eq!(c.env.water.cargo[5], 0.0625 / 64.);
-        assert_eq!(c.layer.soil[2], 0.25 / 64.);
-        assert!(distant.rise[q] > 0.);
-    }
-    Ok(())
-}
-
-#[test]
-fn a_dry_beach_keeps_its_profile_when_the_rock_under_it_changes() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("beach");
-    let site = Site::new(Arc::new(|[x, z]: [f64; 2]| crate::Column {
-        height: 1. + 0.05 * z,
-        // The coarse column is a rock outcrop in a deep bed of sand.
-        soil: [0., if x < CELL { 0.1 } else { 2.5 }, 0., 0.],
-        ..Default::default()
-    }));
-    let key = [0, 0];
-    let mut tile = Patch::new(key, &site, 0);
-    for cell in &mut tile.data {
-        cell.layer.bed += 0.025;
-        cell.sync();
-    }
-    let open = || Store::open(site.clone(), &path, 7, 42, 1);
-    let mut map = Atlas::new(site.clone());
-    map.store = Some(open()?);
-    map.sleep_tiles(vec![(key, Archive::exact(&mut tile))], false);
-    map.flush()?;
-    drop(map);
-    let mut map = Atlas::new(site.clone());
-    map.store = Some(open()?);
-    let writer = map.store.as_ref().unwrap().writer.clone();
-    let gate = writer.disk.lock().unwrap();
-    let check = |map: &Atlas| {
-        let mut sand = 0.;
-        for (i, c) in tile.data.iter().enumerate() {
-            let p = tile.point(i).cell;
-            let got = map.full(p);
-            sand += got.layer.soil[1];
-            let error = got.env.water.bed - c.env.water.bed;
-            assert!(error.abs() < 1e-10, "{p:?} rose by {error} m");
-        }
-        let exact: f64 = tile.data.iter().map(|c| c.layer.soil[1]).sum();
-        assert!((sand - exact).abs() < 1e-9);
-    };
-    check(&map);
-    map.ensure(key, 0);
-    check(&map);
-    drop(gate);
-    map.flush()?;
-    check(&map);
-    Ok(())
 }

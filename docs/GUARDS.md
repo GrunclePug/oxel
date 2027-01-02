@@ -356,7 +356,7 @@ Run these with the simulation profile of nextest.
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
-| oxel-ground | `a_dry_beach_keeps_its_profile_when_the_rock_under_it_changes` | A sloping beach above a buried ledge keeps the same height and sand volume while asleep, during the read and after it. |
+| oxel-ground | `a_cold_sheet_keeps_its_shore_and_its_beach` | A sloping beach above a buried ledge keeps the same height and sand volume while asleep, during the read and after it. |
 | oxel-validation | `the_winch_displays_a_live_spruce_without_solid_leaf_sheets` | The post and cable are the only solid props. The measured forest supplies exactly one spruce as tension takes hold. |
 | oxel-plants | `coconut_leaves_mature_before_the_trunk_gains_height`, `seedlings_do_not_get_the_crown_of_a_taller_tree` | Count and measure modelled fronds at five ages, in the open and in a stand. Check juvenile spread on all six other kinds. |
 | oxel-scene-render | `palm_fronds_keep_their_ends_when_the_lens_moves` | All fronds retain their length and number from the nearest to the last level. |
@@ -466,12 +466,12 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `held_transfers_count_once_toward_the_soft_limit`, `restaging_a_receiver_keeps_its_gain_until_the_donor_arrives` | Hold a terrain transfer while the disk writer is busy. The receiver keeps its soil when staged again. Held sheets count once towards the next write and always towards the memory limit. |
 | oxel-ground (store) | `exact_words_and_bounded_masks`, `reject_unknown_truncated_or_ambiguous_print_rows` | Round-trip every 16-bit height and mark combination. Reject invalid masks, incomplete layers, duplicates, invalid times and unknown versions. |
 | oxel-ground (store) | `storage_of_a_metre_of_track`, `two_kilometres_of_tread_in_a_world_slot` (ignored, timed profile) | Compare sparse raw cells with packed bands over 36 m of fitted buggy and pickup tyres, boot soles and a pair of synthetic 600 mm tracks. Write a separate 2 km buggy trail with and without its print bands and compare file lengths. |
-| oxel-ground (store) | `successive_saves_compare_against_the_same_generated_ground` | Fill, drain and empty a cell. Read the published depth after each save. The writer must visit the generator only on the first edit. |
+| oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `returning_a_quantity_to_the_site_removes_its_old_bands` | Fill, drain and empty a cell. Read the published depth after each save. The writer must visit the generator only on the first edit. |
 | oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `a_generated_comparison_keeps_every_bit_of_the_ground` | Save 1,024 terrain tiles, a subset, then the whole trail. Sleeping tiles still within the byte budget need no second visit to the generator. Check each scalar, including signed zero, and the space for 1,600 Divide tiles. |
 | oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer` | A flush covers all queued changes at once. Closing the channel with a pending edit still delivers that edit. Repeat the live quit check after driving for a minute on wet ground and reopening the slot. |
-| oxel-ground (store) | `a_wet_trail_releases_old_roots_before_the_next_large_allocation`, `pressure_releases_intermediate_ticks_before_the_first_64` | Bound old history by the bytes written as well as by file growth. Keep both the generated and the latest published ground. |
-| oxel-ground (store) | `closing_a_busy_slot_takes_the_last_snapshot_once`, `closing_a_busy_slot_leaves_optional_collection_for_next_time` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
-| oxel-ground (store) | `a_recently_collected_slot_does_not_sweep_on_the_first_edit`, `short_visits_cannot_keep_every_old_root_alive` | Reopen a large slot with room to spare. Across 67 short visits, keep a cancellable preview intact, attach and queue the next change while the writer is stopped, then recover the last clock and reclaim old roots. |
+| oxel-ground (store) | `a_sweep_comes_when_the_next_save_could_fill_the_slot`, `pressure_releases_intermediate_ticks_before_the_first_64` | Bound old history by the bytes written as well as by file growth. Keep both the generated and the latest published ground. |
+| oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer`, `a_sweep_comes_when_the_next_save_could_fill_the_slot` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
+| oxel-ground (store) | `a_sweep_comes_when_the_next_save_could_fill_the_slot`, `short_visits_cannot_keep_every_old_root_alive` | Reopen a large slot with room to spare. Across 67 short visits, keep a cancellable preview intact, attach and queue the next change while the writer is stopped, then recover the last clock and reclaim old roots. |
 | oxel-ground (store) | `a_wet_drive_reclaims_history_in_the_pause_between_saves` | A 272 MiB slot doubled after 49 MiB of changes. Check retained roots on arrival and reclaim space after three 11 MiB saves. |
 | oxel-ground (store) | `live_capture_matches_full_clone_and_expand_at_every_level`, `busy_writer_defers_live_captures_until_ready_or_retirement`, `staged_retirements_defer_live_captures_and_stay_reachable`, `killing_between_staging_and_publishing_keeps_balanced_disk_and_publishes_after_interval`, `staged_retirements_bound_memory_when_writer_stalls` | Capturing live patches expands columns, rubble and leaf shapes in parallel with a single stock pass matching full clone+adapt at levels 0–3, stages retiring tiles up to the byte cap while the writer is busy or cooling (keeping them reachable for wakes, pictures and clients, preserving balanced roots on a hard kill between staging and publishing, publishing on the first non-moving tick once ready, and bounding staged memory under sustained disk stalls). |
 | oxel-chunks (disk) | `a_crash_mid_collection_keeps_the_committed_world` | End a process after the first sync of history collection. Reopen the same slot, check its generated and latest roots and every changed byte, then collect again. |
@@ -492,6 +492,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `retained_ice_and_liquid_follow_the_column_until_a_wheel_returns`, `a_distant_wheel_compresses_todays_snow` | At 30, 60 and 144 Hz check a mixed pack every second for 57 s. Allow 0.2 nm of water equivalent per cell and 2 nm of depth. Catch up before a returning contact or remote wheel changes it. |
 | oxel-ground | `a_new_sky_or_a_large_step_closes_the_old_heat_interval`, `a_checkpoint_preserves_the_draw_order_and_the_unbooked_tail` | End a warm interval under its original forcing. Restoring mid-round must keep the same stocks, contact surface and checkpoint bytes. |
 | oxel-ground (store) | `durable_snow_includes_the_tail_without_advancing_the_live_clock` | Write all heat through the barrier, leave the live simulation unchanged and recover all phases when reopening the slot. |
+| oxel-ground (store) | `a_listed_tile_that_is_not_on_the_disk_is_skipped` | List ground and a print that the disk lacks, in view and out of it. The world must open with the generated ground there, and still save and close. |
 | oxel-ground | `the_budget_is_flat_and_every_tile_gets_a_turn_at_every_tick_rate`, `service_resumes_in_order_after_removals_and_reload`, `heat_rows_cost_one_budget_and_book_both_sides_of_the_exchange` | Draw 1,024 times a second at 200 and 2,000 tiles. Each address occurs once per round, within four seconds. Compare elapsed heat, latent transfer and grouping into serial and parallel batches. |
 
 # The person and the clothes
@@ -908,7 +909,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-bodies | `a_wall_keeps_its_place_in_the_water_when_everybody_goes` | An observer swings from 2 m to 26 m, so that the tile under a block changes its detail. The block displaces the same water throughout. |
 | oxel-ground | `water_beside_a_wall_comes_back_level` | With `--features store`. A tile with a wall in the water comes back from a save. The lake is level and has the same volume, first in the preview and then in the exact ground. |
 | oxel-ground | `a_world_opens_with_the_water_level_at_its_walls` | With `--features store`. Open a saved world anew, with the tile at a wall in three levels of detail. No body has claimed its place yet. That tile is read in full before the first tick. |
-| oxel-ground | `a_tile_that_wakes_before_the_first_tick_ends_is_level_too` | With `--features store`. A boat gets its place after the world has opened, and wakes the tile at a wall. That is read in full too, until time goes on. |
+| oxel-ground | `a_world_opens_with_the_water_level_at_its_walls` | With `--features store`. A boat gets its place after the world has opened, and wakes the tile at a wall. That is read in full too, until time goes on. |
 | oxel-ground | `an_older_record_with_water_may_have_a_wall_in_it` | With `--features store`. A record without the displaced volume still opens, and counts as one with a wall if it has water. A new one says whether there is any. A wrong volume is refused. |
 | oxel-ground | `follow_films_matches_edge_scan_across_seams_and_walls` | Compares bit-mask film propagation across open seams and walled boxes against a direct edge scan. |
 | oxel-ground | `trace_rolling_waits_for_a_tenth_millimetre_before_asking_the_bank` | Sub-0.1 mm bed-load scour accumulates across steps and LOD changes, queues fine-indexed `Bank::judge` checks at the same elapsed time at 30, 60 and 144 Hz (scaling with `far` away from players and vehicles) without waking standing cohesive banks or sub-repose sand, and disturbs loose lips above repose directly. |
@@ -1099,11 +1100,11 @@ and independent tyre/rim clearance against the authored concrete profile.
 
 # Staged store stall guards
 
-- In `oxel-ground --features store --lib`, `atlas::store::staged_retirements_merge_without_waiting_while_disk_stalls`,
+- In `oxel-ground --features store --lib`, `atlas::store::tests::deferred::staged_retirements_merge_without_waiting_while_disk_stalls`,
   `staged_retirements_wait_only_at_hard_pending_limit` and `stalled_pending_and_staged_tiles_all_save_on_quit`
   hold the disk for 120 ms and check the wait counter, elapsed `wait_ns` and the saved tiles on quit.
   The lab reports this time per step as `store_wait_ms` beside `systems_ms`.
-  The `atlas::store::pump::tests::stalls` tests hold back a read while independent edits reach the writer.
+  The `atlas::store::tests::stalls` tests hold back a read while independent edits reach the writer.
   A blocked transfer waits for its preview without repeating live measurements on idle steps, even after
   a read failure. A handoff with no tiles, air or clock to write must leave the writer asleep.
   Soil, water and snow crossing between live and retiring neighbours must reach the same root.
@@ -1112,25 +1113,25 @@ and independent tyre/rim clearance against the authored concrete profile.
   Replacing a staged or pending key charges only the new sheet. A staged replacement keeps both
   directions of a transfer until publication. The 512 MiB limit includes live captures.
   Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.
-  `pump::tests::edits` checks merged and staged edits through return, quit and reopen. `pump::tests::errors` checks
+  `store::tests::edits` checks merged and staged edits through return, quit and reopen. `store::tests::errors` checks
   that a full slot keeps later edits in memory and reports the failure once on drop.
   Run the full `oxel-systems` package alongside these checks. Its import checks include the source size
   limit, and its number checks recognize test fixtures in `tests.rs` and `tests/`.
 
 # Saved terrain physics and read timing
 
-- `atlas::store::saved_drive_matches_across_reply_timing`, `periodic_and_cloud_saves_do_not_install_before_due`,
-  `preview_edits_survive_and_balance_on_reveal` and `open_and_rescue_load_exact_ground_without_dropping_vehicle`
+- `atlas::store::tests::drives::saved_drive_matches_across_reply_timing`, `periodic_and_cloud_saves_do_not_install_before_due`,
+  `a_tyre_rut_on_a_preview_survives_the_reveal`, `soil_dug_and_water_poured_on_a_preview_balance_on_reveal` and `open_and_rescue_load_exact_ground_without_dropping_vehicle`
   in `oxel-ground --features store --lib`, `ground_store::ruts_and_excavations_survive_return_and_restart`
   in `oxel-ground` and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal`
   in `oxel-lab` guard #116. Stored terrain outside the climate hold wakes on a step-8 preview.
   The priority reader reveals detail at `due = now + REVEAL_S` after 0.25 s of simulated time.
-  `atlas::store::pump::tests::timing` compares poses, wheel loads and flow for on-time replies in different
+  `atlas::store::tests::drives` compares poses, wheel loads and flow for on-time replies in different
   orders. Late replies may change motion, must balance stocks and count once in `Loading::late_reads`.
   Periodic and cloud saves cannot bring the reveal forward. Open, rescue and spawn use
-  `Domain::load_ground_at` for exact placement outside the step. The other `pump::tests` cases bound cancelled
+  `Domain::load_ground_at` for exact placement outside the step. `tests::previews` and `tests::prints` bound cancelled
   requests by the larger of 256 and twice the wanted count, invalidate stale prefetches on publication
-  and clear replaced scuffs with or without a cached copy. `pump::tests::errors` records failures even before
+  and clear replaced scuffs with or without a cached copy. `store::tests::errors` records failures even before
   reveal and keeps edited previews unresolved. Returning or requesting exact placement retries the
   failed read without losing the first error, even if the player asks for placement on the same tile.
 

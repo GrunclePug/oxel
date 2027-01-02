@@ -684,6 +684,10 @@ pub(crate) struct Archive {
 
 #[cfg(feature = "store")]
 impl Archive {
+    /// The columns that a store keeps of every sheet.
+    pub(crate) fn sheet(&self) -> &Exact {
+        self.exact.as_ref().expect("exact ground")
+    }
     pub(crate) fn memory_bytes(&self) -> usize {
         let exact = self.exact.as_ref().map_or(0, |e| {
             std::mem::size_of::<Exact>()
@@ -711,20 +715,26 @@ pub(crate) struct Exact {
 impl Archive {
     pub(crate) fn exact(t: &mut Patch) -> Arc<Self> {
         t.adapt(0);
-        let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
+        Self::of(t.data.clone(), t.rubble.clone(), t)
+    }
+
+    /// The columns of a patch at full resolution, with their balance.
+    pub(crate) fn of(
+        data: crate::shared::Shared<Vec<GroundCell>>,
+        rubble: crate::atlas::rubble::Rubble,
+        t: &Patch,
+    ) -> Arc<Self> {
+        let mut difference = Inventory::from_cells(&data, CELL * CELL);
         difference.offset_bed(&t.baseline, -1.);
-        Self::from_columns(
-            Exact {
-                data: t.data.clone(),
-                rubble: t.rubble.clone(),
-                difference,
-            },
-            t.data
-                .iter()
-                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.),
-            t.stamp,
-            t.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
-        )
+        let snowy = |c: &GroundCell| c.env.snow_swe > 0. || c.env.snow_liquid > 0.;
+        let has_snow = data.iter().any(snowy);
+        let sky = t.sky.as_ref().and_then(|s| s.keep()).map(Box::new);
+        let exact = Exact {
+            data,
+            rubble,
+            difference,
+        };
+        Self::from_columns(exact, has_snow, t.stamp, sky)
     }
 
     pub(crate) fn from_columns(

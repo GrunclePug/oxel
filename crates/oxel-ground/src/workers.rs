@@ -324,6 +324,19 @@ pub(crate) fn each<T: Send>(items: &mut [T], min_len: usize, body: impl Fn(usize
     }
 }
 
+/// What `body` makes of each, in the same order.
+pub(crate) fn map<T: Send, R: Send>(
+    items: Vec<T>,
+    min_len: usize,
+    body: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let mut slots: Vec<_> = items.into_iter().map(|item| (Some(item), None)).collect();
+    each(&mut slots, min_len, |_, (item, out)| {
+        *out = item.take().map(&body);
+    });
+    slots.into_iter().filter_map(|(_, out)| out).collect()
+}
+
 pub(crate) fn zip<A: Send, B: Send>(
     a: &mut [A],
     b: &mut [B],
