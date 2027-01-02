@@ -156,7 +156,8 @@ var<private> observation:vec3f;
 var<private> travel:f32;
 
 fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3f {
-    let limit=select(MOST_CANDIDATES,128u,FILTERED || HALF);
+    // One sample is a picture of the game, more are a reference.
+    let limit=select(MOST_CANDIDATES,128u,view.samples==1u);
     let hit=trace_to_budget(p,way,what,0u,view.reach,limit);
     let miss=hit.kind==RAY_QUERY_INTERSECTION_NONE;
     travel=select(hit.t,select(0.,view.reach,way.y>0.),miss);
@@ -189,7 +190,7 @@ fn incoming_light(p: vec3f, way: vec3f, what: u32, key: u32, sky: vec2f) -> vec3
     }
     let dist_eye = distance(point,view.eye);
     let start = point + n*(view.bias + 2e-4*dist_eye);
-    let test_limit=select(MOST_CANDIDATES,64u,FILTERED || HALF);
+    let test_limit=select(MOST_CANDIDATES,64u,view.samples==1u);
     var light = vec3f(0.);
     let sun_cos = dot(n,view.sun);
     if sun_cos > 0. && view.sun.y > 0. {
@@ -223,7 +224,9 @@ fn integrate(pixel:vec2i,p:vec3f,n:vec3f,seed:u32,first:u32,shade:f32,aperture:f
         // cosine / pi. The sun and sky use separate visibility queries.
         if !INDIRECT_ONLY { total += sunlight(origin,n,what); }
         if FULL && !HALF {
-            total+=solar(origin,n,shade,sky,what)+local_sum(origin,n,what);
+            // Apart from the sky's numbers, or the noise of one light repeats in the other.
+            let sun=vec2f(dice(key ^ 0x2c1b3c6du),dice(key ^ 0x297a2d39u));
+            total+=solar(origin,n,shade,sun,what)+local_sum(origin,n,what);
         }
         total += aperture*incoming_light(origin,hemisphere(n,uv),what,key,sky);
     }

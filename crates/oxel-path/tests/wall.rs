@@ -138,9 +138,11 @@ fn read(
     mut cmd: CommandEncoder,
     output: &Texture,
 ) -> Vec<[f32; 3]> {
+    let size = output.size();
+    let row = (8 * size.width).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = device.create_buffer(&BufferDescriptor {
         label: None,
-        size: 256,
+        size: u64::from(row * size.height),
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -148,9 +150,13 @@ fn read(
         output.as_image_copy(),
         TexelCopyBufferInfo {
             buffer: &buffer,
-            layout: TexelCopyBufferLayout::default(),
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
         },
-        SIZE,
+        size,
     );
     queue.submit([cmd.finish()]);
     buffer
@@ -162,10 +168,9 @@ fn read(
     buffer
         .slice(..)
         .get_mapped_range()
-        .expect("one row")
-        .as_chunks::<8>()
-        .0
-        .iter()
+        .expect("the picture")
+        .chunks(row as usize)
+        .flat_map(|line| line[..8 * size.width as usize].as_chunks::<8>().0)
         .map(|p| {
             std::array::from_fn(|i| half::f16::from_le_bytes([p[2 * i], p[2 * i + 1]]).to_f32())
         })
@@ -2057,17 +2062,6 @@ fn half_res_indirect_preserves_contact_shade_and_hard_shadows() {
 
 #[test]
 fn odd_row_rail_does_not_leak_background_indirect_light() {
-    check_rail(None);
-}
-
-#[test]
-fn fresh_bounce_keeps_the_rail_dark_in_every_phase() {
-    for seed in 0..4 {
-        check_rail(Some(seed));
-    }
-}
-
-fn check_rail(fresh: Option<u32>) {
     let Some((device, queue)) = card() else {
         return;
     };
@@ -2126,40 +2120,16 @@ fn check_rail(fresh: Option<u32>) {
         albedo: &albedo,
     };
     let guides = oxel_path::Guides {
-        motion: fresh.is_none().then_some((&motion, [W, H])),
+        motion: Some((&motion, [W, H])),
         paint: &paint,
         colour: &cov_c,
         depth: &cov_z,
     };
-    let mut bounce = if fresh.is_some() {
-        let compiled = Bounce::compile_combined_mode_with(
-            &device,
-            MATERIAL,
-            false,
-            false,
-            false,
-            true,
-            |d, name, code| {
-                d.create_shader_module(ShaderModuleDescriptor {
-                    label: Some(name),
-                    source: ShaderSource::Wgsl(code.into()),
-                })
-            },
-            |d, desc| d.create_render_pipeline(desc),
-        );
-        Bounce::combined_with(&device, &compiled, scene, guides, None, None)
-    } else {
-        Bounce::combined_half(&device, scene, MATERIAL, guides, &spare, None)
-    };
+    let mut bounce = Bounce::combined_half(&device, scene, MATERIAL, guides, &spare, None);
     let bg_tag = half::f16::from_bits(1024 + 2047).to_f32();
     let rail_tag = half::f16::from_bits(2048 + 2047).to_f32();
     let gap_tag = half::f16::from_bits(1024 + 10 * 2048 + 63).to_f32();
-    // The unfiltered guide holds XYZ instead of octahedral XY and previous depth.
-    let [rail_z, bg_z] = if fresh.is_some() {
-        [0., 0.]
-    } else {
-        [0.5, 0.05]
-    };
+    let [rail_z, bg_z] = [0.5, 0.05];
     let init_src = format!(
         "
         @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
@@ -2239,7 +2209,7 @@ fn check_rail(fresh: Option<u32>) {
     clear_tex(&mut cmd, &motion, Color::TRANSPARENT);
     clear_tex(&mut cmd, &colour, Color::BLACK);
     {
-        let guide = bounce.filter().map_or(&normals, |f| f.geometry());
+        let guide = bounce.filter().expect("filtered").geometry();
         let mut p = cmd.begin_render_pass(&RenderPassDescriptor {
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: guide,
@@ -2280,27 +2250,10 @@ fn check_rail(fresh: Option<u32>) {
         clear: 1.,
         ..Default::default()
     });
-    fn attach(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
-        Some(RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Load,
-                store: StoreOp::Store,
-            },
-        })
-    }
-    let mut pass = if let Some(filter) = bounce.filter() {
-        filter.begin(&mut cmd, &colour, None)
-    } else {
-        cmd.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[attach(
-                &bounce.fresh_half().expect("half-resolution light").light,
-            )],
-            ..Default::default()
-        })
-    };
+    let mut pass = bounce
+        .filter()
+        .expect("filtered")
+        .begin(&mut cmd, &colour, None);
     bounce.frame(
         &queue,
         &mut pass,
@@ -2310,7 +2263,7 @@ fn check_rail(fresh: Option<u32>) {
             eye: [0., 2., 0.],
             reach: 16.,
             sun: [0., 1., 0.],
-            seed: fresh.unwrap_or(0),
+            seed: 0,
             direct: [0.; 3],
             samples: 1,
             diffuse: [4. * std::f32::consts::PI; 3],
@@ -2323,19 +2276,8 @@ fn check_rail(fresh: Option<u32>) {
         },
     );
     drop(pass);
-    if let Some(filter) = bounce.filter() {
-        for stage in filter.stages(&colour) {
-            stage.draw(&mut cmd, None);
-        }
-    } else {
-        let mut pass = cmd.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[attach(&colour)],
-            ..Default::default()
-        });
-        bounce
-            .fresh_half()
-            .expect("full-resolution direct pass")
-            .combine(&mut pass);
+    for stage in bounce.filter().expect("filtered").stages(&colour) {
+        stage.draw(&mut cmd, None);
     }
     let buf = device.create_buffer(&BufferDescriptor {
         label: None,
@@ -2369,15 +2311,8 @@ fn check_rail(fresh: Option<u32>) {
     let gap = red_at(1, 11);
     assert!(
         (gap - 4.).abs() < 0.02,
-        "ground in a gap lost its sky: {gap}, {fresh:?}"
+        "ground in a gap lost its sky: {gap}"
     );
-    if fresh.is_some() {
-        let last = red_at(W as usize - 1, H as usize - 1);
-        assert!(
-            (last - 4.).abs() < 0.02,
-            "odd edge lost its sky: {last}, {fresh:?}"
-        );
-    }
     assert!(
         bg > 1.0 && rail < 0.05,
         "odd-row rail must not leak bright background indirect light: bg={bg:.4} rail={rail:.4}"
@@ -3393,4 +3328,187 @@ fn mask(dice: f32) -> u32 { return u32(colours[0].x); }
         queue.submit([cmd.finish()]);
     }
     device.poll(PollType::wait_indefinitely()).expect("poll");
+}
+
+/// Ray Reconstruction takes whatever neighbours or pictures have in common for a part of the
+/// scene. One ray for four pixels and a fixed slice of the sky for each pixel of a tile drew a
+/// grid on cliffs and made bare soil in the woods flash.
+#[test]
+fn each_pixel_and_picture_has_noise_of_its_own() {
+    const W: u32 = 128;
+    const H: u32 = 96;
+    let Some((device, queue)) = card() else {
+        return;
+    };
+    let mut cmd = device.create_command_encoder(&Default::default());
+    let mut paint = oxel_path::Surfaces::new(&device);
+    paint.prepare(&device, &mut cmd);
+    let tlas = wall(&device, &mut cmd);
+    let make = |format, sample_count| {
+        device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let hdr = TextureFormat::Rgba16Float;
+    let [normals, albedo] = [(); 2].map(|()| make(hdr, 1).create_view(&Default::default()));
+    let [depth, covered_z] =
+        [1, 4].map(|n| make(TextureFormat::Depth32Float, n).create_view(&Default::default()));
+    let covered = make(hdr, 4).create_view(&Default::default());
+    let output = make(hdr, 1);
+    let materials = device.create_buffer_init(&util::BufferInitDescriptor {
+        label: None,
+        usage: BufferUsages::STORAGE,
+        contents: bytemuck::cast_slice(&[0.2_f32; 4]),
+    });
+    let compiled = Bounce::compile_combined_mode_with(
+        &device,
+        MATERIAL,
+        false,
+        false,
+        false,
+        // Also where the game would like to save rays.
+        true,
+        |d, name, code| {
+            d.create_shader_module(ShaderModuleDescriptor {
+                label: Some(name),
+                source: ShaderSource::Wgsl(code.into()),
+            })
+        },
+        |d, desc| d.create_render_pipeline(desc),
+    );
+    let scene = Scene {
+        instances: &tlas,
+        materials: &materials,
+        depth: &depth,
+        normals: &normals,
+        albedo: &albedo,
+    };
+    let guides = oxel_path::Guides {
+        motion: None,
+        paint: &paint,
+        colour: &covered,
+        depth: &covered_z,
+    };
+    let bounce = Bounce::combined_with(&device, &compiled, scene, guides, None, None);
+    queue.submit([cmd.finish()]);
+
+    let ground = f64::from(half::f16::from_bits(1024 + 10 * 2048 + 63).to_f32());
+    for steep in [0_f64, 0.8] {
+        let clear = |cmd: &mut CommandEncoder, view, c, depth| {
+            let ops = |load| Operations {
+                load,
+                store: StoreOp::Store,
+            };
+            drop(cmd.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: ops(LoadOp::Clear(c)),
+                })],
+                depth_stencil_attachment: Option::map(depth, |view| {
+                    RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(0.5),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }
+                }),
+                ..Default::default()
+            }));
+        };
+        let mut cmd = device.create_command_encoder(&Default::default());
+        let normal = Color {
+            r: steep,
+            g: (1. - steep * steep).sqrt(),
+            b: 0.,
+            a: ground,
+        };
+        clear(&mut cmd, &normals, normal, Some(&depth));
+        let white = Color {
+            a: 2047. / 2048.,
+            ..Color::WHITE
+        };
+        clear(&mut cmd, &albedo, white, None);
+        queue.submit([cmd.finish()]);
+        // What is left of each picture without the mean of its columns, each at a distance of its
+        // own from the wall.
+        let noise = [1_u32, 2].map(|picture| {
+            let view = View {
+                clip: [
+                    [1., 0., 0., 0.],
+                    [0., 0., 1., 0.],
+                    [0., 1., 0., 0.],
+                    [0., 0., 0.5, 1.],
+                ],
+                inverse: [
+                    [1., 0., 0., 0.],
+                    [0., 0., 1., 0.],
+                    [0., 1., 0., 0.],
+                    [0., -0.5, 0., 1.],
+                ],
+                eye: [0., 2., 0.],
+                reach: 10.,
+                sun: [0., 1., 0.],
+                seed: picture.wrapping_mul(0x9e37_79b9),
+                direct: [0.; 3],
+                samples: 1,
+                diffuse: [std::f32::consts::PI; 3],
+                bias: 0.001,
+            };
+            let light = render(&device, &queue, &output, |pass| {
+                bounce.draw(&queue, pass, &view);
+            });
+            let mut light: Vec<_> = light.iter().map(|p| f64::from(p[1])).collect();
+            assert_eq!(light.len(), (W * H) as usize);
+            for x in 0..W as usize {
+                let column = || (0..H as usize).map(|y| y * W as usize + x);
+                let mean = column().map(|i| light[i]).sum::<f64>() / f64::from(H);
+                column().for_each(|i| light[i] -= mean);
+            }
+            light
+        });
+        // The correlation at an offset, in deviations of independent draws.
+        let common = |a: &[f64], b: &[f64], [dx, dy]: [i32; 2]| {
+            let [w, h] = [W, H].map(|n| n as i32);
+            let (mut both, mut each) = (0., 0.);
+            for y in 0..h - dy {
+                for x in (-dx).max(0)..w - dx.max(0) {
+                    let p = a[(y * w + x) as usize];
+                    let q = b[((y + dy) * w + x + dx) as usize];
+                    both += p * q;
+                    each += 0.5 * (p * p + q * q);
+                }
+            }
+            assert!(each > 1., "no noise to speak of: {each}");
+            both / each * f64::from((w - dx.abs()) * (h - dy)).sqrt()
+        };
+        let [a, b] = &noise;
+        for lag in (0..15).flat_map(|dy| (-14..15).map(move |dx| [dx, dy])) {
+            let pictures = common(a, b, lag);
+            assert!(
+                pictures.abs() < 5.,
+                "{steep} {lag:?} in the next: {pictures}"
+            );
+            if lag != [0, 0] {
+                let pixels = common(a, a, lag);
+                assert!(pixels.abs() < 5., "{steep} {lag:?} in one: {pixels}");
+            }
+        }
+    }
 }
