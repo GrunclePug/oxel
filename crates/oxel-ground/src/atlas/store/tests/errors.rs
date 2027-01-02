@@ -196,3 +196,36 @@ fn returning_retries_a_detached_print_read_and_keeps_new_presses() {
     assert_eq!(tread(&map.imprints, A), [old, new, none]);
     closes_with(w, &reports, READ_ERROR);
 }
+
+/// The index can list ground or a print that the disk lacks. That ground is as it was made, and
+/// the rest of the world opens, saves and closes.
+#[test]
+fn a_listed_tile_that_is_not_on_the_disk_is_skipped() {
+    let (_dir, path) = place();
+    drop(seeded(&path, [B]));
+    for print in [false, true] {
+        let mut w = Domain::new_empty(soil);
+        for key in [HOME, B] {
+            w.bed.map.ensure(key, 0);
+        }
+        let mut store = store(&w.bed.map.site, &path);
+        let page = store.far.get(B).unwrap().clone();
+        for key in [HOME, A] {
+            if print {
+                store.scuffs.insert(key);
+            } else {
+                store.far.put(key, page.clone());
+            }
+        }
+        let made = w.bed.map.cell(HOME, 19);
+        w.attach_store(store, &AtomicBool::default()).unwrap();
+        assert_eq!(w.bed.map.cell(HOME, 19), made);
+        assert_eq!(w.bed.map.cell(B, 19).layer.rut, 0.03125);
+        for key in [HOME, A] {
+            assert!(w.saved().read(key).unwrap().is_none());
+        }
+        w.flush_store().unwrap();
+        assert_eq!(w.store_error(), None);
+        w.close_store().unwrap();
+    }
+}

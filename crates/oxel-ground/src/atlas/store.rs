@@ -312,9 +312,18 @@ impl Writer {
         first.ok_or_else(|| invalid("missing first world commit"))
     }
 
-    fn load(&self, key: Key) -> io::Result<Tile> {
+    /// Nothing if the index lists a tile that is not on the disk.
+    fn find(&self, key: Key) -> io::Result<Option<Tile>> {
         let data = self.db.read_head_cube(address(key))?;
-        bands::decode(&self.site, key, data).map(|(tile, _)| tile)
+        if data.is_empty() {
+            return Ok(None);
+        }
+        bands::decode(&self.site, key, data).map(|(tile, _)| Some(tile))
+    }
+
+    fn load(&self, key: Key) -> io::Result<Tile> {
+        let tile = self.find(key)?;
+        tile.ok_or_else(|| invalid("missing ground balance"))
     }
 
     fn prefixes(
@@ -341,6 +350,7 @@ impl Writer {
                 entries.push(([x, z], prefix));
                 Ok(())
             })?;
+        entries.sort_unstable_by_key(|(k, _)| *k);
         Ok(entries)
     }
 
@@ -739,9 +749,11 @@ impl Store {
         if !self.knows(key) {
             return Ok(None);
         }
-        let tile = self.waited(|| self.writer.load(key))?;
-        self.state().remember(key, &tile);
-        Ok(Some(tile))
+        let tile = self.waited(|| self.writer.find(key))?;
+        if let Some(tile) = &tile {
+            self.state().remember(key, tile);
+        }
+        Ok(tile)
     }
 
     fn send(&self, work: Work) -> io::Result<()> {
@@ -1490,7 +1502,9 @@ impl crate::Domain {
         let db = &store.writer.db;
         let raw = db.read_head_cubes(&addresses, || check_open(stop))?;
         let site = &store.writer.site;
-        let items = exact.into_iter().zip(raw).collect();
+        // One that is listed but not there keeps its generated ground.
+        let items = exact.into_iter().zip(raw);
+        let items = items.filter(|(_, bands)| !bands.is_empty()).collect();
         let mut found = map_until(items, 4, stop, |((i, key), bands)| {
             let (tile, base) = bands::decode(site, key, bands)?;
             Ok((i, tile, base))
@@ -1513,6 +1527,7 @@ impl crate::Domain {
             }
         }
         // From here on the restored patches belong to this world.
+        check_open(stop)?;
         if store.writer.db.capacity().is_some() {
             // The queue is still empty. The writer may now collect old
             // roots, and its wake also covers any first edits that race it.

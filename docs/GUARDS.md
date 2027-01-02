@@ -492,6 +492,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `retained_ice_and_liquid_follow_the_column_until_a_wheel_returns`, `a_distant_wheel_compresses_todays_snow` | At 30, 60 and 144 Hz check a mixed pack every second for 57 s. Allow 0.2 nm of water equivalent per cell and 2 nm of depth. Catch up before a returning contact or remote wheel changes it. |
 | oxel-ground | `a_new_sky_or_a_large_step_closes_the_old_heat_interval`, `a_checkpoint_preserves_the_draw_order_and_the_unbooked_tail` | End a warm interval under its original forcing. Restoring mid-round must keep the same stocks, contact surface and checkpoint bytes. |
 | oxel-ground (store) | `durable_snow_includes_the_tail_without_advancing_the_live_clock` | Write all heat through the barrier, leave the live simulation unchanged and recover all phases when reopening the slot. |
+| oxel-ground (store) | `a_listed_tile_that_is_not_on_the_disk_is_skipped` | List ground and a print that the disk lacks, in view and out of it. The world must open with the generated ground there, and still save and close. |
 | oxel-ground | `the_budget_is_flat_and_every_tile_gets_a_turn_at_every_tick_rate`, `service_resumes_in_order_after_removals_and_reload`, `heat_rows_cost_one_budget_and_book_both_sides_of_the_exchange` | Draw 1,024 times a second at 200 and 2,000 tiles. Each address occurs once per round, within four seconds. Compare elapsed heat, latent transfer and grouping into serial and parallel batches. |
 
 # The person and the clothes

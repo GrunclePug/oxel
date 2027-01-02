@@ -260,17 +260,16 @@ fn decode_columns(
         if !known || samples.is_empty() || !rest.is_empty() {
             return Err(invalid("invalid ground band"));
         }
-        if !samples.is_sorted_by_key(|s| s[0]) || samples.windows(2).any(|s| s[0][0] == s[1][0]) {
-            return Err(invalid("ground samples in wrong order"));
-        }
+        let mut previous = None;
         for &[index, ref word @ ..] in samples {
             if usize::from(index) >= data.len() {
                 return Err(invalid("ground sample outside sheet"));
             }
             let (i, step) = sample(index.into(), side);
-            if step != band.step {
-                return Err(invalid("ground sample in wrong band"));
+            if step != band.step || previous.is_some_and(|p| index <= p) {
+                return Err(invalid("ground sample in wrong order or band"));
             }
+            previous = Some(index);
             rows[i][band.quantity as usize - 1] = u64::from_le_bytes(*word);
         }
     }
@@ -339,8 +338,10 @@ impl Original {
 }
 
 pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
-    let archive = saved.archive.as_ref().expect("ground beside its prints");
-    let exact = archive.sheet();
+    let archive = saved.archive.as_ref();
+    let archive = archive.ok_or_else(|| invalid("missing ground"))?;
+    let exact = archive.exact.as_ref();
+    let exact = exact.ok_or_else(|| invalid("expected exact ground"))?;
     let mut bands = encode_columns(|i| base.at(i), &exact.data, &exact.rubble, SIDE);
     // The writer receives a separately measured inventory with the patch.
     // Count the actual cells here to catch a changed or dropped column.
