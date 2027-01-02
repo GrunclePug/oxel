@@ -1,11 +1,9 @@
-//! One weakened joint in the tree's existing implicit beam. A strap far from
-//! the hinge can carry a large moment even when its area is small.
+//! One weakened joint in the implicit beam of the tree.
 use super::{Face, KERF, Sawing};
 use crate::{math::*, species::Tree};
 
-/// Integrals over wood that still joins the two sides. x points to the notch,
-/// z runs along the hinge. Integrate the two half discs separately so that a
-/// half-finished pass from the far side is not mistaken for a complete cut.
+/// Integrals over wood that still joins the two sides, half disc by half disc. x points to the
+/// notch, z runs along the hinge.
 #[derive(Default)]
 struct Wood {
     area: f64,
@@ -78,7 +76,7 @@ impl Sawing {
         [low * scale, high * scale]
     }
 
-    fn wood(&self, include_tie: bool) -> Wood {
+    fn wood(&self, tie: bool) -> Wood {
         let r = self.diameter * 0.5;
         let mut wood = Wood {
             limits: [r, -r],
@@ -88,7 +86,7 @@ impl Sawing {
             // Looking from the notch reverses the sides.
             let front = self.band(Face::Upper, -side)[1].max(self.band(Face::Lower, -side)[1]);
             let [strap, behind] = self.band(Face::Back, side);
-            if include_tie {
+            if tie {
                 wood.add(r, side, -r, strap - r);
             }
             wood.add(r, side, behind - r, r - front);
@@ -96,8 +94,8 @@ impl Sawing {
         wood
     }
 
-    fn bearing(&self, tree: &Tree, tough: f64, include_tie: bool) -> Bearing {
-        let wood = self.wood(include_tie);
+    fn bearing(&self, tree: &Tree, tough: f64, tie: bool) -> Bearing {
+        let wood = self.wood(tie);
         let r = self.diameter * 0.5;
         let [x, z] = wood.first.map(|q| q / wood.area.max(1e-12));
         let [low, high] = wood.limits;
@@ -106,8 +104,7 @@ impl Sawing {
         let second = [0, 1].map(|i| (wood.second[i] - wood.first[i] * [x, z][i]).max(0.));
         let rupture = tough * tree.kind.rupture * tree.sound();
         let strength = [0, 1].map(|i| rupture * second[i] / reach[i]);
-        // Curvature is confined to a short length of crushed and stretching
-        // fibres around the kerf. Five thicknesses gives ~2° to first yield.
+        // Curvature stays in a short length of fibres: five thicknesses give ~2° to first yield.
         let length = (5. * width).min(self.diameter);
         let spring = second.map(|i| tree.kind.stiffness * i / length);
         let centre = x * self.way + z * self.way.cross(DVec3::Y);
@@ -128,12 +125,8 @@ impl Sawing {
         let tied = held.then(|| self.bearing(tree, tough, true));
         let bears = rear.iter().any(|&[strap, depth]| strap == 0. && depth > 0.);
         // Outside fibres in 30 mm spruce give way at about ten degrees.
-        // On a bore the tie is a separate member from the holding wood.
-        let stretch = if tree.kind.shape == "birch" {
-            0.012
-        } else {
-            0.00524
-        };
+        let birch = tree.kind.shape == "birch";
+        let stretch = if birch { 0.012 } else { 0.00524 };
         let parts = (stretch / hinge.width).clamp(0.035, 75f64.to_radians());
         Section {
             height: self.height,
@@ -150,14 +143,12 @@ impl Sawing {
 }
 
 impl Section {
-    /// At the same opening a rear tie stretches farther than the hinge.
-    /// Damage records the greatest angle, so a broken tie cannot grow back.
+    /// A rear tie stretches farther than the hinge, and a broken one cannot grow back.
     fn holding(&self, damage: f64) -> Bearing {
         self.remaining(damage).tied.unwrap_or(self.hinge)
     }
 
-    /// The rear bearing disappears with the tie. Both the resisting
-    /// wood and the distance to the tool then refer to the hinge.
+    /// The rear bearing disappears with the tie.
     pub fn remaining(mut self, damage: f64) -> Self {
         if self.tied.is_some() && damage * self.hinge.arm >= self.hinge.width {
             self.tied = None;
@@ -170,14 +161,10 @@ impl Section {
         self.holding(damage).area
     }
 
-    /// At negative openings the two faces of the kerf touch. A wedge changes
-    /// where contact begins. A hand can raise it only against the load there.
+    /// At negative openings the two faces of the kerf touch, and a wedge moves that contact.
     fn bearing(&self, angle: f64) -> (f64, f64) {
-        if self.arm == 0. {
-            return (0., 0.);
-        }
         let compression = self.lift - angle * self.arm;
-        if compression <= 0. {
+        if self.arm == 0. || compression <= 0. {
             return (0., 0.);
         }
         // At rated load the wedge beds one millimetre into green wood.
@@ -193,8 +180,7 @@ impl Section {
         if self.arm <= 0. {
             return 0.;
         }
-        // Free travel takes up the slot against sliding friction. Once the
-        // wedge bears, pay F·x + k·x²/2 for the compression added this step.
+        // Free travel against sliding friction, then F·x + k·x²/2 for the compression of this step.
         const SLIDE: f64 = 1_200.;
         let gap = (angle * self.arm - self.lift).max(0.);
         let free = gap.min(joules / SLIDE);
@@ -208,8 +194,7 @@ impl Section {
         free + 2. * left / (force + (force * force + 2. * rate * left).sqrt())
     }
 
-    /// The rotating tree has opened daylight above the tool. Stopping
-    /// while the wedge is still carrying the tree can leave it balanced.
+    /// The rotating tree has opened daylight above the tool.
     pub fn off_wedge(&self, angle: f64) -> bool {
         self.arm == 0. || angle * self.arm > self.lift + 0.0005
     }
@@ -218,8 +203,7 @@ impl Section {
         self.arm * angle < -(KERF - 0.006)
     }
 
-    /// Signed moment and restoring stiffness about each axis. Clamp by
-    /// section modulus before applying the moment, not after the solve.
+    /// Signed moment and restoring stiffness about each axis, within the section modulus.
     pub fn answer(
         &self,
         bend: DVec3,
@@ -231,16 +215,15 @@ impl Section {
         let axis = self.axis;
         let turn = bend.dot(axis);
         let future = bend + lag * spin;
-        let strains = [future.dot(axis) * axis, future - future.dot(axis) * axis];
+        let about = future.dot(axis) * axis;
+        let ways = [
+            (about, outer(axis)),
+            (future - about, DMat3::IDENTITY - outer(axis)),
+        ];
         let bearing = self.holding(damage);
         let mut moment = bearing.eccentric.cross(-gravity * DVec3::Y) * turn.cos();
         let mut stiffness = DMat3::ZERO;
-        for (i, strain) in strains.into_iter().enumerate() {
-            let axes = if i == 0 {
-                outer(axis)
-            } else {
-                DMat3::IDENTITY - outer(axis)
-            };
+        for (i, (strain, axes)) in ways.into_iter().enumerate() {
             let k = bearing.spring[i];
             let limit = bearing.strength[i] * (1. - damage);
             let by = k.min(limit / strain.length().max(1e-12));

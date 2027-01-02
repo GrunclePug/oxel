@@ -1,9 +1,8 @@
-//! What a moving tree meets: the ground below it, the water and the air around
-//! it, and bodies that somebody else simulates. Whoever steps a tree looks these
-//! up once a tick at the places that the tree names.
+//! What a moving tree meets: the ground, the water and the air at the places that it names, looked
+//! up once a tick, and bodies that somebody else simulates.
 use crate::{math::*, moving::Moving};
 use oxel_soil::Plate;
-use oxel_systems::pieces::{Gives, Piece, Shape as Solid};
+use oxel_systems::pieces::{Piece, Shape as Solid};
 
 /// The ground below one point, as a plane.
 #[derive(Clone, Copy, Debug)]
@@ -14,8 +13,7 @@ pub struct Bed {
     pub grip: f64,
     /// Depth of the rut that is already there, m.
     pub rut: f64,
-    /// Half the distance between the stones or bumps on which a log comes to lie.
-    /// It has to climb them to roll, m.
+    /// Half the distance between the stones that a log has to climb to roll, m.
     pub rough: f64,
     /// How it gives way under a trunk.
     pub soft: Plate,
@@ -47,9 +45,10 @@ pub struct Flow {
 /// What lies around a tree during a tick, spot by spot.
 #[derive(Clone, Debug)]
 pub struct Around {
-    beds: Vec<Bed>,
-    water: Vec<Option<Flow>>,
-    wind: Vec<DVec3>,
+    /// By spot, see [`Moving::spots`], and the other two by link.
+    pub(crate) beds: Vec<Bed>,
+    pub(crate) water: Vec<Option<Flow>>,
+    pub(crate) wind: Vec<DVec3>,
     /// How strongly the place pulls down, m/s².
     pub gravity: f64,
 }
@@ -69,31 +68,9 @@ impl Around {
             gravity: STANDARD_GRAVITY,
         }
     }
-    /// The same from answers to [`Moving::spots`].
-    pub fn from(beds: Vec<Bed>, water: Vec<Option<Flow>>, wind: Vec<DVec3>) -> Self {
-        Self {
-            beds,
-            water,
-            wind,
-            gravity: STANDARD_GRAVITY,
-        }
-    }
     /// The same where something else pulls at it, m/s².
     pub fn under(self, gravity: f64) -> Self {
         Self { gravity, ..self }
-    }
-    pub fn bed(&self, spot: usize) -> &Bed {
-        &self.beds[spot]
-    }
-    pub fn water(&self, link: usize) -> Option<Flow> {
-        self.water[link]
-    }
-    pub fn wind(&self, link: usize) -> DVec3 {
-        self.wind[link]
-    }
-    /// Add local wind, such as engine exhaust, to one link, m/s.
-    pub fn add_wind(&mut self, link: usize, extra: DVec3) {
-        self.wind[link] += extra;
     }
 }
 
@@ -112,17 +89,10 @@ pub struct Shape {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Form {
-    Ball {
-        at: DVec3,
-        radius: f64,
-    },
     /// Between two corners.
-    Box {
-        low: DVec3,
-        high: DVec3,
-    },
-    /// All that is closer than this to the box between two corners. If that is only
-    /// a line, this is a tube with round ends.
+    Box { low: DVec3, high: DVec3 },
+    /// All that is closer than this to the box between two corners: a tube with round ends where
+    /// that is a line, and a ball where it is a point.
     Round {
         low: DVec3,
         high: DVec3,
@@ -133,7 +103,6 @@ impl Form {
     /// The box that it is built around, and how far it reaches beyond that.
     fn core(&self) -> (DVec3, DVec3, f64) {
         match *self {
-            Self::Ball { at, radius } => (at, at, radius),
             Self::Box { low, high } => {
                 let round = ROUND.min(0.5 * (high - low).min_element());
                 (low + round, high - round, round)
@@ -143,13 +112,11 @@ impl Form {
     }
     /// A ball that holds all of it.
     fn around(&self) -> (DVec3, f64) {
-        match *self {
-            Self::Ball { at, radius } => (at, radius),
-            Self::Box { low, high } => (0.5 * (low + high), 0.5 * (high - low).length()),
-            Self::Round { low, high, radius } => {
-                (0.5 * (low + high), 0.5 * (high - low).length() + radius)
-            }
-        }
+        let (low, high, more) = match *self {
+            Self::Box { low, high } => (low, high, 0.),
+            Self::Round { low, high, radius } => (low, high, radius),
+        };
+        (0.5 * (low + high), 0.5 * (high - low).length() + more)
     }
     /// No part of it is farther from the origin, m.
     pub fn reach(&self) -> f64 {
@@ -157,12 +124,10 @@ impl Form {
         at.length() + radius
     }
 }
-/// Rounding of the edges of a box, so that a stem that is pressed in still has
-/// a way out.
+/// Rounding of the edges of a box, so that a stem that is pressed in still has a way out.
 const ROUND: f64 = 0.2;
 impl Shape {
-    /// A piece of a body as a trunk finds it. A drum and a hull are boxes, and what is long
-    /// and round has round ends.
+    /// A piece of a body as a trunk finds it: a box, or round where it is long.
     pub fn of(piece: &Piece) -> Self {
         let turn = DQuat::from_array(piece.turn);
         let at = turn.inverse() * DVec3::from_array(piece.at);
@@ -172,7 +137,7 @@ impl Shape {
             radius,
         };
         let form = match piece.shape {
-            Solid::Ball { radius } => Form::Ball { at, radius },
+            Solid::Ball { radius } => tube(0., radius),
             Solid::Capsule { radius, half } => tube(half, radius),
             Solid::Cylinder { radius, half } if half > radius => tube(half - radius, radius),
             _ => {
@@ -180,17 +145,12 @@ impl Shape {
                 Form::Box { low, high }
             }
         };
-        let Gives {
-            stiff,
-            springs,
-            grip,
-        } = piece.gives;
         Self {
             form,
             turn,
-            stiff,
-            springs,
-            grip,
+            stiff: piece.gives.stiff,
+            springs: piece.gives.springs,
+            grip: piece.gives.grip,
         }
     }
     /// Whether a stem from `a` to `b` can come closer than `reach` at all.
@@ -201,8 +161,8 @@ impl Shape {
         let s = (from.dot(way) / way.length_squared()).clamp(0., 1.);
         (from - s * way).length() < size + reach
     }
-    /// Where a stem from `a` to `b` comes closest: the share of the way along it,
-    /// the point on the shape, the direction from there to the stem and the gap.
+    /// Where a stem from `a` to `b` comes closest: the share of the way along it, the point on the
+    /// shape, the direction from there to the stem and the gap.
     pub fn near(&self, g: &Guest, a: DVec3, b: DVec3) -> (f64, DVec3, DVec3, f64) {
         let turn = g.turn * self.turn;
         let back = turn.conjugate();
@@ -223,11 +183,11 @@ impl Shape {
         let on = p - (far - round) * way;
         (s, g.at + turn * on, turn * way, far - round)
     }
-    /// The lowest share of the way from `a` to `b` that it will press if it comes on along the
-    /// shortest way to the share that is nearest. A flat front touches a stem all along.
+    /// The lowest share of the way from `a` to `b` that it will press if it comes on towards the
+    /// `nearest`, as a flat front touches a stem all along.
     pub fn lowest(&self, g: &Guest, a: DVec3, b: DVec3, nearest: f64) -> f64 {
-        /// Sheet metal gives way by this before a trunk does, and a car that pitches by some
-        /// degrees leaves as much between the lower and the upper edge of its front, m.
+        /// Sheet metal gives way by this before a trunk does, as a pitching car leaves such a gap,
+        /// m.
         const HARDLY: f64 = 0.05;
         let back = (g.turn * self.turn).conjugate();
         let (low, high, _) = self.form.core();
@@ -239,19 +199,9 @@ impl Shape {
         if meets(0.) {
             return 0.;
         }
-        let (mut out, mut near) = (0., nearest);
-        for _ in 0..12 {
-            let mid = 0.5 * (out + near);
-            if meets(mid) {
-                near = mid;
-            } else {
-                out = mid;
-            }
-        }
-        near
+        halve(0., nearest, 12, |s| !meets(s))[1]
     }
-    /// Where a limb meets it that goes from `a` along `way`, of length 1: how far out that
-    /// is, m, and the way out of the shape there.
+    /// Where a limb meets it that goes from `a` along `way`: how far out, m, and the way out there.
     pub fn enters(&self, g: &Guest, a: DVec3, way: DVec3, reach: f64) -> Option<(f64, DVec3)> {
         /// Closer than this it touches, m.
         const TOUCHES: f64 = 0.005;
@@ -266,27 +216,26 @@ impl Shape {
             let from = p - p.clamp(low, high);
             let far = from.length();
             let gap = far - round;
-            if gap < TOUCHES {
-                let own = if far > 1e-9 {
-                    from / far
-                } else {
-                    let half = (0.5 * (high - low)).max(DVec3::splat(1e-6));
-                    let off = (p - 0.5 * (low + high)) / half;
-                    let side = off.abs().cmpge(DVec3::splat(off.abs().max_element()));
-                    DVec3::select(side, off.signum(), DVec3::ZERO).normalize()
-                };
-                return Some((out, turn * own));
+            if gap >= TOUCHES {
+                out += gap;
+                if out >= reach {
+                    break;
+                }
+                continue;
             }
-            out += gap;
-            if out >= reach {
-                break;
+            if far > 1e-9 {
+                return Some((out, turn * (from / far)));
             }
+            let half = (0.5 * (high - low)).max(DVec3::splat(1e-6));
+            let off = (p - 0.5 * (low + high)) / half;
+            let side = off.abs().cmpge(DVec3::splat(off.abs().max_element()));
+            let own = DVec3::select(side, off.signum(), DVec3::ZERO).normalize();
+            return Some((out, turn * own));
         }
         None
     }
-    /// How far the axis of a stem from `a` to `b` is from the core of a box, and the way
-    /// out to it, in the axes of the box. That stays the same where a stem leans to the
-    /// other side of a face, though the nearest place goes to the other end of it.
+    /// How far the axis of a stem is from the core of a box, and the way out to it in the axes of
+    /// the box, which stays the same where a stem leans to the other side of a face.
     pub(crate) fn way_out(&self, g: &Guest, ends: [DVec3; 2]) -> (f64, DVec3) {
         let back = (g.turn * self.turn).conjugate();
         let [a, b] = ends.map(|p| back * (p - g.at));
@@ -299,9 +248,8 @@ impl Shape {
         }
         (0., (p - 0.5 * (low + high)).normalize_or(DVec3::Y))
     }
-    /// Add up over a link of a stem, whose foot is so high on that, how deep it and a
-    /// box are pressed into each other. All of it leaves by the way `out`. If the box
-    /// `holds` its axis, it is as deep in there as that way is long, also behind the box.
+    /// Add up over a link of a stem, whose foot is so high on that, how deep it and a box are in
+    /// each other by the way `out`. If the box `holds` its axis, that counts from the other side.
     pub(crate) fn press(
         &self,
         g: &Guest,
@@ -349,12 +297,13 @@ impl Shape {
         };
         // Eight places on the stretch that can touch at all.
         let part = (to - from) / 8.;
-        let all = [0, 1, 2, 3, 4, 5, 6, 7]
-            .map(|k| from + part * (k as f64 + 0.5))
-            .map(|s| (s, deep(s)));
+        let all: [_; 8] = std::array::from_fn(|k| {
+            let s = from + part * (k as f64 + 0.5);
+            (s, deep(s))
+        });
         let deepest = all
-            .into_iter()
-            .fold(all[0], |a, b| if b.1 > a.1 { b } else { a });
+            .iter()
+            .fold(all[0], |a, b| if b.1 > a.1 { *b } else { a });
         // One that comes end on touches with its end, whatever its length.
         let along = way / long;
         let on_end = along.dot(out).powi(2);
@@ -372,8 +321,7 @@ impl Shape {
         }
     }
 }
-/// How a stem is pressed into a box: sums over the length of the stem, which count as 1
-/// where it is as long as the box. A thick stem touches a little beyond the edges.
+/// How a stem is pressed into a box: sums over its length, 1 where it is as long as the box.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Press {
     deep: f64,
@@ -381,21 +329,18 @@ pub(crate) struct Press {
     height: f64,
 }
 impl Press {
-    /// How deep on average, the share of the box on which that is so, and the height on
-    /// the stem in the middle of the push. A stem that leans a little more changes them
-    /// a little, unlike the place that is deepest.
+    /// How deep on average, the share of the box on which that is so, and the height of the middle
+    /// of the push. They change little as a stem leans, unlike the deepest place.
     pub fn mean(&self) -> Option<[f64; 3]> {
         let share = self.deep * self.deep / self.squares;
         (self.deep > 1e-9).then_some([self.squares / self.deep, share, self.height / self.deep])
     }
 }
 
-/// The share of the way from `a` to `b` that is nearest to a box, or the middle
-/// of the stretch where all are.
+/// The share of the way from `a` to `b` that is nearest to a box, or the middle of several.
 fn nearest(a: DVec3, b: DVec3, low: DVec3, high: DVec3) -> f64 {
     let way = b - a;
-    // The distance squared falls and then rises. Its slope is a straight line
-    // between the places where the way enters or leaves one of the three slabs.
+    // The slope of the distance squared is straight between the faces of the three slabs.
     let slope = |s: f64| {
         let p = a + s * way;
         (p - p.clamp(low, high)).dot(way)
@@ -428,9 +373,8 @@ fn nearest(a: DVec3, b: DVec3, low: DVec3, high: DVec3) -> f64 {
     flat.map_or(1., |from| 0.5 * (from + 1.))
 }
 
-/// A body that somebody else simulates, for the time of a tick. Metres from the
-/// origin of the tree's own numbers.
-#[derive(Clone, Debug)]
+/// A body that somebody else simulates, for the time of a tick, in metres of the tree.
+#[derive(Clone, Debug, Default)]
 pub struct Guest {
     /// Trees remember by it how far each body was pressed into them.
     pub name: u64,

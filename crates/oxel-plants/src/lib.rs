@@ -1,8 +1,6 @@
-//! Trees that hold by their roots. A stiff plate of soil and roots hangs on
-//! strands and rests on pads, and each takes its strength from the soil at its
-//! own depth. Wind, a bumper, a cable, a flood, a spade and frost are loads on
-//! that one law or changes of that soil, so nothing decides beforehand whether
-//! a tree uproots or breaks.
+//! Trees that hold by their roots. A stiff plate of soil and roots hangs on strands and rests on
+//! pads, and every load meets that one law, so nothing decides beforehand whether a tree uproots or
+//! breaks.
 pub mod around;
 pub mod beam;
 pub mod bits;

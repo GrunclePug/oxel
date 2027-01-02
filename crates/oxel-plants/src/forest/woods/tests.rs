@@ -81,7 +81,6 @@ fn pair(top: Moving, around: Around, guest: Guest, mut other: Guest) -> HitIslan
         visitor_indices: vec![0, 1],
         visitors: vec![visitor(slot, guest), visitor(Slot::fixed(1), other)],
         parts: 1,
-        meet_enabled: false,
         touched_pairs: vec![],
         pushed: BTreeMap::new(),
         other_gives: BTreeMap::new(),

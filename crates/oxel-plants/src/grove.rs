@@ -1,5 +1,4 @@
-//! Where trees stand. A forest without end is a rule and a seed: ask it for a
-//! tile and it always gives the same stems, whatever was asked before.
+//! Where trees stand: a rule and a seed, that always give the same stems for a tile.
 use crate::{
     forest::alike,
     math::*,
@@ -50,22 +49,19 @@ pub(crate) fn leaning([x, z]: [f64; 2]) -> DQuat {
     DQuat::from_rotation_arc(DVec3::Y, dvec3(x, 1., z).normalize())
 }
 
-/// Trees that share a storey of a wood: giants, what stands under them, thin ones, saplings
-/// or shrubs.
+/// Trees that share a storey of a wood: giants, what stands under them, saplings or shrubs.
 #[derive(Clone, Debug)]
 pub struct Layer {
     /// Species, each with its share.
     pub mix: Vec<(&'static Species, f64)>,
     /// Stems on a hectare, once those that lost to their neighbours are gone.
     pub stems: f64,
-    /// Age of most trees, and the spread of it: with 0.4 most are between two thirds and
-    /// one and a half times as old.
+    /// Age of most trees, and the spread of it: with 0.4 most are within one and a half times.
     pub years: f64,
     pub spread: f64,
     /// Share of trees that died and still stand.
     pub dead: f64,
-    /// 1 where they keep as far from one another as they can, 0 where they stand as chance
-    /// had it, in twos and threes and with gaps.
+    /// 1 where they keep as far from one another as they can, 0 where they stand as chance had it.
     pub even: f64,
     /// Light at their sides, see [`Tree::open`].
     pub open: f64,
@@ -83,15 +79,16 @@ impl Layer {
             open: light(stems),
         }
     }
+    fn is_bare(&self) -> bool {
+        self.stems <= 0. || self.mix.is_empty()
+    }
 }
-/// Light at the sides of trees that stand so dense. Crowns of 5 m close at 500 on a hectare,
-/// and those of 50 never touch.
+/// Light at the sides of trees that stand so dense, as crowns of 5 m close at 500 on a hectare.
 pub fn light(stems: f64) -> f64 {
     1. - smooth(50., 420., stems)
 }
 
-/// What grows at a place, the tallest first. Those of a later layer keep off the stems of
-/// the ones before it.
+/// What grows at a place, the tallest first. Later layers keep off the stems before them.
 #[derive(Clone, Debug, Default)]
 pub struct Cover {
     pub layers: Vec<Layer>,
@@ -162,33 +159,21 @@ struct Seed {
     /// Rank among neighbours: the highest keeps its place.
     rank: f64,
 }
-/// The distance that the highest rank keeps free around it so that this many
-/// are left on a hectare (Matérn 1960), and the share of those that stay where
-/// even the farthest reach leaves too many. Less even stands keep a shorter distance, and
-/// more of them go by chance.
+/// The distance that the highest rank keeps free so that this many are left on a hectare (Matérn
+/// 1960), and the share that stays where even the farthest leaves too many.
 fn distance(stems: f64, even: f64) -> (f64, f64) {
     const MOST: f64 = 8.5;
-    let step = SIDE as f64 * CELL / PLACES as f64;
     let left = |apart: f64| {
         let round = PI * apart * apart;
-        1e4 * (1. - (-round / (step * step)).exp()) / round
+        1e4 * (1. - (-round / (STEP * STEP)).exp()) / round
     };
-    let (mut low, mut high) = (0.01, MOST);
-    for _ in 0..40 {
-        let mid = 0.5 * (low + high);
-        if left(mid) > stems {
-            low = mid
-        } else {
-            high = mid
-        }
-    }
+    let [_, high] = halve(0.01, MOST, 40, |apart| left(apart) > stems);
     let apart = (high * even).max(0.01);
     (apart, (stems / left(apart)).min(1.))
 }
 /// Metres from one place to the next.
 const STEP: f64 = SIDE as f64 * CELL / PLACES as f64;
-/// A tree gives way to stronger ones as far away as this many places, so those around a
-/// tile count too, and the ones that they give way to.
+/// A tree gives way to stronger ones as far away as this many places, also beyond its tile.
 const AROUND: i128 = 8;
 /// The rule is asked once for so many places by so many.
 const BLOCK: i128 = 2;
@@ -197,7 +182,6 @@ const OFF: i128 = 3;
 
 /// The seeds of one layer on a tile and around it.
 struct Field {
-    layer: u64,
     wide: usize,
     all: Vec<Seed>,
 }
@@ -233,8 +217,8 @@ impl Grove {
             lush: Lush::default(),
         }
     }
-    /// For a land that is slow to work out: then the rule may answer for the few metres around
-    /// a place, and `holds` is asked once for each tree that could stand.
+    /// For a land that is slow to work out: the rule may answer for the few metres around a place,
+    /// and `holds` is asked once for each tree that could stand.
     pub fn where_it_holds(self, holds: impl Fn(Location) -> bool + Send + Sync + 'static) -> Self {
         Self {
             holds: Some(Box::new(holds)),
@@ -249,8 +233,8 @@ impl Grove {
     pub fn stand(&self, tile: Tile) -> Vec<Stem> {
         self.taller(tile, 0.)
     }
-    /// The same for eyes that are far away: without layers whose trees are lower than that, m.
-    /// Some few of them may turn out to have no hold when one comes near.
+    /// The same without layers whose trees are lower than that, m. Some may turn out to have no
+    /// hold when one comes near.
     pub fn stand_far(&self, tile: Tile, least: f64) -> Vec<Stem> {
         self.taller(tile, least.max(1e-3))
     }
@@ -262,80 +246,66 @@ impl Grove {
         let mut stems = vec![];
         // A rule can be slow, so it is asked once for each block and not for each layer.
         let blocks = PLACES / BLOCK;
-        let covers: Vec<_> = (0..blocks * blocks)
-            .map(|i| {
-                let [x, z] = [i % blocks, i / blocks].map(|v| v * BLOCK);
-                let half = 0.5 * BLOCK as f64 * STEP;
-                let middle = self
-                    .corner([first[0] + x, first[1] + z])
-                    .translated([half, 0., half]);
-                let cover = (self.rule)(middle)?.turned(&self.lush);
-                let gaps: Vec<_> = cover
-                    .layers
-                    .iter()
-                    .map(|l| distance(l.stems.max(1e-3), l.even))
-                    .collect();
-                Some((cover, gaps))
-            })
-            .collect();
-        for place in 0..(PLACES * PLACES) as usize {
-            let [x, z] =
-                [place % PLACES as usize, place / PLACES as usize].map(|v| v + EDGE as usize);
-            let [a, b] = [x, z].map(|v| (v as i128 - EDGE) / BLOCK);
-            let Some((cover, gaps)) = &covers[(b * blocks + a) as usize] else {
+        let cover = |i: i128| {
+            let [x, z] = [i % blocks, i / blocks].map(|v| v * BLOCK);
+            let half = 0.5 * BLOCK as f64 * STEP;
+            let corner = self.corner([first[0] + x, first[1] + z]);
+            let cover = (self.rule)(corner.translated([half, 0., half]))?.turned(&self.lush);
+            let gap = |l: &Layer| distance(l.stems.max(1e-3), l.even);
+            let gaps: Vec<_> = cover.layers.iter().map(gap).collect();
+            Some((cover, gaps))
+        };
+        let covers: Vec<_> = (0..blocks * blocks).map(cover).collect();
+        for place in 0..PLACES * PLACES {
+            let [a, b] = [place % PLACES, place / PLACES];
+            let [x, z] = [a, b].map(|v| (v + EDGE) as usize);
+            let Some((cover, gaps)) = &covers[(b / BLOCK * blocks + a / BLOCK) as usize] else {
                 continue;
             };
             for (k, layer) in cover.layers.iter().enumerate() {
                 if fields.len() == k {
-                    let of = |i: usize| [(i % wide) as i128, (i / wide) as i128];
-                    let seed =
-                        |p: [i128; 2]| self.seed([0, 1].map(|j| first[j] - EDGE + p[j]), k as u64);
-                    fields.push(Field {
-                        layer: k as u64,
-                        wide,
-                        all: (0..wide * wide).map(|i| seed(of(i))).collect(),
-                    });
+                    let seed = |i: usize| {
+                        let [x, z] = [i % wide, i / wide].map(|v| v as i128 - EDGE);
+                        self.seed([first[0] + x, first[1] + z], k as u64)
+                    };
+                    let all = (0..wide * wide).map(seed).collect();
+                    fields.push(Field { wide, all });
                 }
-                if layer.stems <= 0. || layer.mix.is_empty() || !fields[k].stays(x, z, gaps[k]) {
+                if layer.is_bare() || !fields[k].stays(x, z, gaps[k]) {
                     continue;
                 }
-                if least > 0.
-                    && layer.mix.iter().all(|(kind, _)| {
-                        Tree::lit(kind, layer.years, layer.open).crown_top() < least
-                    })
-                {
+                let high = |kind| Tree::lit(kind, layer.years, layer.open).crown_top();
+                if least > 0. && layer.mix.iter().all(|(kind, _)| high(kind) < least) {
                     continue;
                 }
                 let own = fields[k].all[z * wide + x];
                 // Stems of the layers above are as thick as those are old.
                 let nearest = |j: usize| {
                     let off = OFF as usize;
-                    let near = (0..(2 * off + 1).pow(2))
-                        .map(|i| [x + i % (2 * off + 1) - off, z + i / (2 * off + 1) - off]);
-                    let mut best: Option<(f64, Location)> = None;
-                    for [a, b] in near {
+                    let near =
+                        (z - off..=z + off).flat_map(|b| (x - off..=x + off).map(move |a| (a, b)));
+                    let mut best = (OFF as f64 * STEP, None);
+                    for (a, b) in near {
                         let at = fields[j].all[b * wide + a].at;
                         let gap = between(at, own.at);
-                        let less = best.is_none_or(|(least, _)| gap < least);
-                        if less && gap < OFF as f64 * STEP && fields[j].stays(a, b, gaps[j]) {
-                            best = Some((gap, at));
+                        if gap < best.0 && fields[j].stays(a, b, gaps[j]) {
+                            best = (gap, Some(at));
                         }
                     }
                     best
                 };
-                let mut lean = None;
+                let mut lean = (f64::INFINITY, None);
                 let mut shut = false;
                 for (j, above) in cover.layers[..k].iter().enumerate() {
-                    if above.stems <= 0. || above.mix.is_empty() {
+                    if above.is_bare() {
                         continue;
                     }
                     // Old trees shade out what stands at their feet.
                     let clear = (0.5 + 0.012 * (above.years - layer.years)).clamp(0.5, 2.6);
-                    if let Some((gap, at)) = nearest(j) {
-                        shut |= gap < clear;
-                        if lean.is_none_or(|(least, _)| gap < least) {
-                            lean = Some((gap, at));
-                        }
+                    let near = nearest(j);
+                    shut |= near.1.is_some() && near.0 < clear;
+                    if near.1.is_some() && near.0 < lean.0 {
+                        lean = near;
                     }
                 }
                 // None on a road that begins within the block.
@@ -346,11 +316,8 @@ impl Grove {
                 if shut || !holds() {
                     continue;
                 }
-                let name = Name {
-                    tile,
-                    place: place as u32 + fields[k].layer as u32 * (PLACES * PLACES) as u32,
-                };
-                stems.push(self.grown(name, own, layer, lean.map(|l| l.1)));
+                let place = (place + k as i128 * PLACES * PLACES) as u32;
+                stems.push(self.grown(Name { tile, place }, own, layer, lean.1));
             }
         }
         stems
@@ -365,14 +332,11 @@ impl Grove {
             mix.0 ^= (k as u64).wrapping_mul(0xD6E8FEB86659FD93);
         }
         mix.next();
-        let seed = mix.0;
-        let mut draw = Draw(seed);
-        let at = self
-            .corner(place)
-            .translated([draw.next() * STEP, 0., draw.next() * STEP]);
+        let (seed, mut draw) = (mix.0, mix);
+        let within = [draw.next() * STEP, 0., draw.next() * STEP];
         Seed {
             seed,
-            at,
+            at: self.corner(place).translated(within),
             rank: draw.next(),
         }
     }
@@ -381,30 +345,25 @@ impl Grove {
         let mut draw = Draw(own.seed ^ 0x5851F42D4C957F2D);
         let all: f64 = layer.mix.iter().map(|m| m.1).sum();
         let mut pick = draw.next() * all;
-        let kind = layer
-            .mix
-            .iter()
-            .find(|m| {
-                pick -= m.1;
-                pick <= 0.
-            })
-            .unwrap_or(&layer.mix[layer.mix.len() - 1])
-            .0;
+        let picks = |m: &&(&Species, f64)| {
+            pick -= m.1;
+            pick <= 0.
+        };
+        let kind = layer.mix.iter().find(picks).or(layer.mix.last());
+        let kind = kind.expect("a layer that is not bare").0;
         let mut years = layer.years * draw.factor(layer.spread);
         if kind.name == HAZEL.name {
             // Its canes die at 25 and others follow (Pajtik et al. 2025).
             years = years.min(9. + 13. * draw.next());
         }
-        // Halves of it are enough to tell trees apart, and chance decides between two, so
-        // that crowns get shorter little by little into a wood.
+        // Halves tell trees apart, and chance decides between two so that crowns change gradually.
         let open = (0.5 * (2. * layer.open + draw.next()).floor()).min(1.);
         let mut tree = Tree::lit(kind, years, open);
         let mut yaw = 2. * PI * draw.next();
         if draw.next() < layer.dead && kind.palm == 0. {
             // It died in the shade, so it is as slender as any.
             tree = Tree::aged(kind, years).died(0.5 + 15. * draw.next().powf(0.8));
-            // Snags break off, birch first (Storaunet and Rolstad 2004), and some hang in
-            // the crown of a neighbour.
+            // Snags break off, birch first (Storaunet and Rolstad 2004), or hang in a neighbour.
             let gone = tree.dead * if kind.name == "birch" { 1.6 } else { 1. };
             match near {
                 Some(near) if tree.rests() && draw.next() < 0.5 => {
@@ -441,8 +400,8 @@ impl Grove {
 const ODD: f64 = 0.16;
 /// No tree that stands leans more, 17 degrees.
 const STEEPEST: f64 = 0.3;
-/// How far a tree leans, as a slope along X and Z: most by a degree or two, some by many, and
-/// the trees of a place to the same side, where the soil crept or light came from.
+/// How far a tree leans, as a slope along X and Z: a little by chance, and the trees of a place to
+/// the same side.
 fn leans(tree: &Tree, at: Location, draw: &mut Draw) -> [f64; 2] {
     let much = match tree.kind.shape {
         "spruce" => 0.5,
@@ -452,8 +411,9 @@ fn leans(tree: &Tree, at: Location, draw: &mut Draw) -> [f64; 2] {
     };
     // Rayleigh: what comes of many small pushes.
     let own = 0.022 * (-2. * (1. - draw.next()).ln()).sqrt();
+    let much_more = draw.next() < 0.07;
     let own = own
-        + if draw.next() < 0.07 {
+        + if much_more {
             0.05 + 0.10 * draw.next()
         } else {
             0.
@@ -461,9 +421,8 @@ fn leans(tree: &Tree, at: Location, draw: &mut Draw) -> [f64; 2] {
     let (s, c) = (2. * PI * draw.next()).sin_cos();
     // Waves that fit into this many cells, so it is the same everywhere on a planet.
     const ROUND: i128 = 1 << 16;
-    let [x, z] = at
-        .cell
-        .map(|v| v.rem_euclid(ROUND) as f64 / ROUND as f64 * 2. * PI);
+    let round = |v: i128| v.rem_euclid(ROUND) as f64 / ROUND as f64 * 2. * PI;
+    let [x, z] = at.cell.map(round);
     let group = [
         (173. * x + 61. * z).sin() + (47. * x - 211. * z).sin(),
         (83. * x - 157. * z).sin() + (229. * x + 29. * z).sin(),

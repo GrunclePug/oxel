@@ -1,9 +1,8 @@
-//! Only stems somebody has sawn. Slots are local to a running world.
-//! Save by name and height, with the original growth of those stems.
-//! Changing forest density after a cut cannot grow different wood in it.
+//! Only stems somebody has sawn, by name and height and with their original growth, so that another
+//! forest density cannot grow different wood in them.
 use super::*;
 use crate::{
-    forest::{Cuts, Forest, drawn::Break},
+    forest::{Cuts, Forest, drawn::Break, piece::Past},
     moving::motion::Motion,
     species::{BIRCH, HAZEL, OAK, PALM, PINE, SITKA, SPRUCE},
 };
@@ -20,19 +19,7 @@ struct Part {
     breaks: [Option<Break>; 2],
     work: Option<Box<Sawing>>,
     perch: Option<f64>,
-    draw: u64,
-    gust: f64,
-    sways: f64,
-    stood: f64,
-    blown: bool,
-    tears: f64,
-    /// Earth already lifted from the same terrain transaction.
-    pit: (DVec3, f64),
-    clod: Option<Clod>,
-    up: f64,
-    dug: f64,
-    gave: [f64; 2],
-    loose: f64,
+    past: Past,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,85 +82,66 @@ impl StemRecord {
 
 impl Part {
     fn valid(&self, stem: &Stem, from: f64) -> bool {
-        let h = self.work.as_ref().map(|w| w.height());
+        let (h, past) = (self.work.as_ref().map(|w| w.height()), &self.past);
+        let broke = |b: Break| b.energy.is_finite() && b.long.is_finite() && b.age.is_finite();
+        let broke = |b: Break| broke(b) && b.age >= 0.;
+        let end =
+            |(b, e): (Option<Break>, Edge)| (e == Edge::Torn) == b.is_some() && b.is_none_or(broke);
+        let volume = |c: &Clod| c.soil.iter().sum::<f64>();
+        let clod = |c: Clod| {
+            let [a, b, d, e] = c.soil;
+            volume(&c) <= past.dug + 1e-10
+                && [a, b, d, e, c.water]
+                    .into_iter()
+                    .all(|x| x.is_finite() && x >= 0.)
+                && c.turf.into_iter().chain([c.moisture]).all(f64::is_finite)
+        };
+        let [a, b] = past.gave;
+        let known = [past.stood, past.tears, past.up, past.dug, past.loose, a, b];
+        let (pit, own) = (past.pit.1, past.clod);
+        let most = (i128::MAX / 2) as u128;
         self.motion.valid(from, &stem.tree, h)
             && self.origin.chart == stem.at.chart
             && self.origin.local == [0.; 3]
-            && self
-                .origin
-                .cell
-                .iter()
-                .all(|x| x.unsigned_abs() <= (i128::MAX / 2) as u128)
+            && self.origin.cell.iter().all(|x| x.unsigned_abs() <= most)
             && self.work.as_ref().is_none_or(|w| w.valid(stem))
             && self.end_cuts.iter().flatten().all(|c| c.valid(&stem.tree))
-            && self.breaks.into_iter().zip(self.ends).all(|(b, e)| {
-                (e == Edge::Torn) == b.is_some()
-                    && b.is_none_or(|b| {
-                        b.energy.is_finite()
-                            && b.long.is_finite()
-                            && b.age.is_finite()
-                            && b.age >= 0.
-                    })
-            })
-            && (0.0..=1.).contains(&self.gust)
-            && (0.0..=1.).contains(&self.sways)
-            && [
-                self.stood,
-                self.tears,
-                self.up,
-                self.dug,
-                self.loose,
-                self.gave[0],
-                self.gave[1],
-            ]
-            .into_iter()
-            .all(f64::is_finite)
-            && self.pit.0.is_finite()
-            && match (self.motion.plate(), self.clod) {
+            && self.breaks.into_iter().zip(self.ends).all(end)
+            && (0.0..=1.).contains(&past.gust)
+            && (0.0..=1.).contains(&past.sways)
+            && known.into_iter().all(f64::is_finite)
+            && past.pit.0.is_finite()
+            && match (self.motion.plate(), own) {
                 (None, Some(_)) => false,
-                (Some(p), _) if p.roots.is_none() => self
-                    .clod
-                    .is_some_and(|c| self.pit.1 == -p.radius && (p.soil - c.mass()).abs() < 1e-8),
-                (Some(p), Some(_)) => (-p.radius..=p.radius).contains(&self.pit.1),
-                (_, None) => self.pit.1 == f64::INFINITY && self.dug == 0.,
+                (Some(p), c) if p.roots.is_none() => {
+                    c.is_some_and(|c| pit == -p.radius && (p.soil - c.mass()).abs() < 1e-8)
+                }
+                (Some(p), Some(_)) => (-p.radius..=p.radius).contains(&pit),
+                (_, None) => pit == f64::INFINITY && past.dug == 0.,
             }
-            && self.clod.is_none_or(|c| {
-                c.soil.iter().sum::<f64>() <= self.dug + 1e-10
-                    && c.soil
-                        .into_iter()
-                        .chain([c.water])
-                        .all(|x| x.is_finite() && x >= 0.)
-                    && c.turf.into_iter().chain([c.moisture]).all(f64::is_finite)
-            })
+            && own.is_none_or(clod)
     }
 }
 
 impl Forest {
     pub const CUT_VERSION: u32 = 1;
 
-    /// Begin holding the terrain as soon as the very first order for
-    /// work is queued, before it changes the wood in the coming step.
+    /// Begin holding the terrain as soon as the first order for work is queued.
     pub fn keeps_record(&self, world: &Domain) -> bool {
-        let woods = world.graph().look(&self.woods);
-        !woods.sawn.is_empty()
-            || woods
-                .orders
-                .iter()
-                .any(|order| matches!(order, Order::Work { .. }))
+        let woods = self.see(world);
+        let works = |order: &Order| matches!(order, Order::Work(_));
+        !woods.sawn.is_empty() || woods.orders.iter().any(works)
     }
 
     /// A new record when work was done, a cut tree moved, or a log settled.
     pub fn cut_record(&self, world: &mut Domain) -> io::Result<Option<Vec<u8>>> {
-        if !world.graph().look(&self.woods).saw_dirty {
+        if !self.see(world).saw_dirty {
             return Ok(None);
         }
-        let mut woods = world.graph_mut().edit(&self.woods);
+        let mut woods = self.edit(world);
         let mut records = BTreeMap::new();
-        for (_, p) in woods
-            .pieces
-            .iter()
-            .filter(|(_, p)| woods.sawn.contains(&p.name))
-        {
+        let sawn = woods.pieces.iter().map(|p| p.1);
+        for p in sawn.filter(|p| woods.sawn.contains(&p.name)) {
             let t = p.body.tree;
             let stem = records.entry(p.name).or_insert_with(|| StemRecord {
                 name: p.name,
@@ -189,11 +157,8 @@ impl Forest {
                 tough: p.body.tough,
                 parts: Vec::new(),
             });
-            let perch = p
-                .perch
-                .and_then(|s| woods.pieces.get(s))
-                .filter(|below| below.name == p.name)
-                .map(|below| below.body.span()[1]);
+            let below = p.perch.and_then(|s| woods.pieces.get(s));
+            let perch = below.filter(|b| b.name == p.name).map(|b| b.body.span()[1]);
             stem.parts.push(Part {
                 origin: p.origin,
                 motion: Motion::of(&p.body),
@@ -202,25 +167,14 @@ impl Forest {
                 work: p.sawing.clone(),
                 perch,
                 breaks: p.breaks,
-                draw: p.draw.0,
-                gust: p.gust,
-                sways: p.sways,
-                stood: p.stood,
-                blown: p.blown,
-                tears: p.tears,
-                pit: p.pit,
-                clod: p.clod,
-                up: p.up,
-                dug: p.dug,
-                gave: p.gave,
-                loose: p.loose,
+                past: p.past,
             });
         }
         let mut records: Vec<_> = records.into_values().collect();
-        for stem in &mut records {
-            stem.parts
-                .sort_unstable_by(|a, b| a.motion.high().total_cmp(&b.motion.high()));
-        }
+        let order = |a: &Part, b: &Part| a.motion.high().total_cmp(&b.motion.high());
+        records
+            .iter_mut()
+            .for_each(|stem| stem.parts.sort_unstable_by(order));
         let bytes = postcard::to_allocvec(&records).map_err(invalid)?;
         woods.saw_dirty = false;
         Ok(Some(bytes))
@@ -231,46 +185,42 @@ impl Forest {
         if version != Self::CUT_VERSION {
             return Err(invalid(format!("unknown version {version}")));
         }
-        let (records, tail) =
-            postcard::take_from_bytes::<Vec<StemRecord>>(bytes).map_err(invalid)?;
+        let (records, tail): (Vec<StemRecord>, _) =
+            postcard::take_from_bytes(bytes).map_err(invalid)?;
         if !tail.is_empty() {
             return Err(invalid("extra bytes"));
         }
-        let woods = world.graph().look(&self.woods);
+        let woods = self.see(world);
         let existing: BTreeSet<_> = woods.pieces.iter().map(|(_, p)| p.name).collect();
         let mut last: Option<Name> = None;
         let mut ready = Vec::with_capacity(records.len());
         for record in records {
             let name = record.name;
-            if name
-                .tile
-                .iter()
-                .any(|x| x.unsigned_abs() > (i128::MAX / (4 * SIDE)) as u128)
-                || last.is_some_and(|n| n >= name)
-                || existing.contains(&name)
-            {
+            let far = |x: &i128| x.unsigned_abs() > (i128::MAX / (4 * SIDE)) as u128;
+            let again = last.is_some_and(|n| n >= name) || existing.contains(&name);
+            if again || name.tile.iter().any(far) {
                 return Err(invalid("invalid or repeated tree name"));
             }
             last = Some(name);
-            let stem = record
-                .stem()
-                .ok_or_else(|| invalid(format!("invalid tree {name:?}")))?;
+            let stem = record.stem();
+            let stem = stem.ok_or_else(|| invalid(format!("invalid tree {name:?}")))?;
             let mut from = 0.;
             let mut cuts = None;
             let mut edge = Edge::Grown;
             let mut splinter = None;
             let fracture = |b: Option<Break>| b.map(|b| (b.long, b.energy));
             for (i, part) in record.parts.iter().enumerate() {
+                let under = |h| {
+                    record.parts[..i]
+                        .iter()
+                        .any(|below| h == below.motion.high())
+                };
                 if !part.valid(&stem, from)
                     || part.end_cuts[0].as_deref() != cuts
                     || fracture(part.breaks[0]) != splinter
                     || part.ends[0] != edge
                     || (i > 0 && edge == Edge::Grown)
-                    || part.perch.is_some_and(|h| {
-                        !record.parts[..i]
-                            .iter()
-                            .any(|below| h == below.motion.high())
-                    })
+                    || !part.perch.is_none_or(under)
                 {
                     return Err(invalid(format!("invalid piece of {name:?} at {from:.3} m")));
                 }
@@ -288,44 +238,30 @@ impl Forest {
     }
 
     pub fn restore_cuts(&self, world: &mut Domain, records: SavedCuts) {
-        let mut woods = world.graph_mut().edit(&self.woods);
+        let mut woods = self.edit(world);
         for (stem, record) in records.0 {
             woods.sawn.insert(record.name);
-            woods.changed.insert(record.name);
-            *woods.changes.entry(record.name.tile).or_default() += 1;
+            woods.mark(record.name, true);
+            let (gravity, grip) = (woods.gravity, woods.hold.wood);
             let mut ends = Vec::new();
             for part in record.parts {
                 let high = part.motion.high();
-                let mut body =
-                    part.motion
-                        .restore(&stem.tree, woods.gravity, record.tough, woods.hold.wood);
+                let motion = part.motion;
+                let mut body = motion.restore(&stem.tree, gravity, record.tough, grip);
                 if let Some(w) = &part.work {
                     body.sawn = Some(w.section(&stem.tree, record.tough));
                 }
-                let mut piece = Piece::new(&stem, body, part.origin);
-                piece.canopy = record.canopy;
-                piece.sawing = part.work;
-                piece.ends = part.ends;
-                piece.end_cuts = part.end_cuts;
-                piece.breaks = part.breaks;
-                piece.gust = part.gust;
-                piece.sways = part.sways;
-                piece.stood = part.stood;
-                piece.blown = part.blown;
-                piece.draw = Draw(part.draw);
-                piece.tears = part.tears;
-                piece.pit = part.pit;
-                piece.clod = part.clod;
-                piece.up = part.up;
-                piece.dug = part.dug;
-                piece.gave = part.gave;
-                piece.loose = part.loose;
-                piece.perch = part.perch.map(|h| {
-                    ends.iter()
-                        .find_map(|&(z, s)| (h == z).then_some(s))
-                        .expect("checked support")
+                let under = |h| ends.iter().find(|end: &&(f64, Slot)| h == end.0);
+                let slot = woods.pieces.add(Piece {
+                    canopy: record.canopy,
+                    sawing: part.work,
+                    ends: part.ends,
+                    end_cuts: part.end_cuts,
+                    breaks: part.breaks,
+                    past: part.past,
+                    perch: part.perch.map(|h| under(h).expect("checked support").1),
+                    ..Piece::new(&stem, body, part.origin)
                 });
-                let slot = woods.pieces.add(piece);
                 ends.push((high, slot));
                 woods.awake.insert(slot);
             }
@@ -401,8 +337,8 @@ mod tests {
             let slot = w.slot(which).unwrap();
             let piece = w.pieces.get_mut(slot).unwrap();
             piece.body.plate.as_mut().unwrap().roots = None;
-            piece.gust = 0.73;
-            piece.sways = 0.27;
+            piece.past.gust = 0.73;
+            piece.past.sways = 0.27;
         }
         world.step_empty(dt, at);
         let dug = world.sample(at).height;
@@ -411,10 +347,10 @@ mod tests {
             let w = world.graph().look(&f.woods);
             let p = w.pieces.get(w.slot(which).unwrap()).unwrap();
             (
-                p.dug,
-                p.clod.unwrap().mass(),
-                p.gust,
-                p.sways,
+                p.past.dug,
+                p.past.clod.unwrap().mass(),
+                p.past.gust,
+                p.past.sways,
                 p.body.tree.dbh,
             )
         };
@@ -426,8 +362,8 @@ mod tests {
             // its own growth data even when stand density was turned off.
             let (mut world, f) = empty();
             let mut bad: Vec<StemRecord> = postcard::from_bytes(&record).unwrap();
-            let frontier = bad[0].parts[0].pit.1;
-            bad[0].parts[0].clod.as_mut().unwrap().soil[1] += 1.;
+            let frontier = bad[0].parts[0].past.pit.1;
+            bad[0].parts[0].past.clod.as_mut().unwrap().soil[1] += 1.;
             assert!(
                 f.read_cuts(
                     &world,
@@ -436,8 +372,8 @@ mod tests {
                 )
                 .is_err()
             );
-            bad[0].parts[0].clod.as_mut().unwrap().soil[1] -= 1.;
-            bad[0].parts[0].pit.1 = frontier / 2.;
+            bad[0].parts[0].past.clod.as_mut().unwrap().soil[1] -= 1.;
+            bad[0].parts[0].past.pit.1 = frontier / 2.;
             assert!(
                 f.read_cuts(
                     &world,

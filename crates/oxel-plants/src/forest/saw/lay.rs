@@ -1,5 +1,4 @@
-//! Size up the standing tree and its surroundings once, when chosen. The
-//! working bearing then belongs to the stem, including across interruptions.
+//! Size up the standing tree and its surroundings once. The bearing then belongs to the stem.
 use super::{STUMP, Sawing, Survey};
 use crate::{
     forest::{Forest, Which, site, woods},
@@ -16,9 +15,7 @@ pub struct Lay {
 }
 
 impl Survey {
-    /// Stump height along the stem. On a bank the throttle hand reaches
-    /// another handle length uphill of the bark. A level cut that just
-    /// clears the collar can bury that hand when making the lower face.
+    /// Stump height along the stem, with room for the hand on the throttle uphill of the bark.
     pub fn stump(stem: &Stem, rise: impl Fn(DVec3) -> f64) -> f64 {
         let radius = 0.5 * stem.tree.diameter(STUMP);
         let mut high = 0f64;
@@ -34,28 +31,20 @@ impl Survey {
 
 impl Forest {
     pub fn lay(&self, world: &Domain, which: Which, wanted: DVec3) -> Option<Lay> {
-        let woods = world.graph().look(&self.woods);
+        let woods = self.see(world);
         let mut stem = if let Some(slot) = woods.slot(which) {
             let p = woods.pieces.get(slot)?;
             if !p.body.is_rooted() || p.body.span()[1] < 0.8 || p.body.lean() > 0.3 {
                 return None;
             }
-            Stem {
-                name: p.name,
-                at: p.origin.translated(p.body.at.to_array()),
-                tree: p.body.tree,
-                yaw: p.yaw,
-                leans: p.leans,
-                seed: p.seed,
-            }
+            let at = p.origin.translated(p.body.at.to_array());
+            Stem { at, ..p.grew() }
         } else {
             let Which::Stem(name) = which else {
                 return None;
             };
-            woods
-                .standing(name.tile)
-                .into_iter()
-                .find(|s| s.name == name)?
+            let mut stems = woods.standing(name.tile).into_iter();
+            stems.find(|s| s.name == name)?
         };
         stem.at.local[1] = site::soil(&world.sample(stem.at));
         let reach = stem.tree.height;
@@ -84,35 +73,28 @@ impl Forest {
         }
         drop(woods);
         let clear = |way: DVec3, length: f64, width: f64| {
-            neighbours
-                .iter()
-                .all(|&(p, r)| (p - way * p.dot(way).clamp(0., length)).length() > width + r)
+            let off = |p: DVec3| (p - way * p.dot(way).clamp(0., length)).length();
+            neighbours.iter().all(|&(p, r)| off(p) > width + r)
         };
+        let sample = |p: DVec3| world.sample(stem.at.translated(p.to_array()));
         let escape = |way: DVec3| {
             let across = way.cross(DVec3::Y);
-            [1., -1.]
+            let free = |&out: &DVec3| {
+                let mut way = (1..=4).map(|m| sample(f64::from(m) * out));
+                clear(out, 4., 0.42) && way.all(|s| s.water < 0.3 && s.normal[1] > 0.8)
+            };
+            let mut ways = [1., -1.]
                 .into_iter()
-                .map(|sign| (sign * across - way).normalize())
-                .find(|&out| {
-                    clear(out, 4., 0.42)
-                        && (1..=4).all(|m| {
-                            let sample =
-                                world.sample(stem.at.translated((f64::from(m) * out).to_array()));
-                            sample.water < 0.3 && sample.normal[1] > 0.8
-                        })
-                })
+                .map(|s| (s * across - way).normalize());
+            ways.find(free)
         };
         let work = if let Some(held) = self.sawing(world, which) {
             held.work
         } else {
-            let height = Survey::stump(&stem, |p| {
-                site::soil(&world.sample(stem.at.translated(p.to_array()))) - stem.at.local[1]
-            });
+            let height = Survey::stump(&stem, |p| site::soil(&sample(p)) - stem.at.local[1]);
             let wind = DVec3::from_array(world.wind_at(stem.at, stem.tree.height));
-            let gravity = world
-                .graph()
-                .look(&self.ports.gravity)
-                .down(stem.at, world.graph().now());
+            let graph = world.graph();
+            let gravity = graph.look(&self.ports.gravity).down(stem.at, graph.now());
             let survey = Survey::new(&stem, height, wind, gravity);
             let way = survey.direction(wanted, |way| {
                 clear(way, reach, radius)
@@ -121,10 +103,7 @@ impl Forest {
             })?;
             survey.lay(&stem, way)
         };
-        Some(Lay {
-            stem,
-            work,
-            escape: escape(work.way)?,
-        })
+        let escape = escape(work.way)?;
+        Some(Lay { stem, work, escape })
     }
 }

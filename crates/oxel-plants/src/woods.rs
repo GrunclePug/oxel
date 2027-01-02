@@ -1,5 +1,4 @@
-//! Trees of a world: what grows on a map, what a frame has to know of it,
-//! torn floors, flying bits and the winch. Drawing is in `oxel_scene_render::plants`.
+//! Trees of a world: what grows on a map, what frames know of it, flying bits and the winch.
 pub use crate::winch::Line;
 use crate::winch::{self, Winch};
 
@@ -7,7 +6,7 @@ use crate::{
     Tree,
     bits::{Bit, Bits, Flies, Under},
     floor::Site,
-    forest::{BlastWave, Drawn, Exhaust, Forest, Hold, Meet},
+    forest::{BlastWave, Drawn, Exhaust, Forest, Found, Hold, Meet, Which},
     grove::{Cover, Grove, Lush, Name, Stem, Tile},
     math::DVec3,
     shape::EndGrain,
@@ -29,8 +28,7 @@ pub struct Flown {
     pub lasts: f64,
 }
 
-/// Light that gravel, sand, dirt and mud send back, dry, and over that when they are wet, as
-/// the ground has them.
+/// Light that dry gravel, sand, dirt and mud send back, and over that when they are wet.
 const SOILS: [[f64; 3]; 4] = [
     [0.183, 0.166, 0.144],
     [0.364, 0.238, 0.123],
@@ -88,14 +86,13 @@ impl Place {
         let moist = around.iter().map(|s| 0.25 * s.moisture).sum::<f64>();
         // Below the first hand it is never quite dry.
         let wet = (0.12 + moist).clamp(0., 1.);
-        let damp =
-            |c: [f64; 3], wet: f64| std::array::from_fn(|k| c[k] * (1. + wet * (WET[k] - 1.)));
-        let soil = damp(mixed(SOILS, minerals), wet);
+        let own = mixed(SOILS, minerals);
+        let damp = |wet: f64| std::array::from_fn(|k| own[k] * (1. + wet * (WET[k] - 1.)));
         let covered = turf.iter().sum::<f64>().clamp(0., 1.);
-        let bare = damp(mixed(SOILS, minerals), (1.1 * moist).min(1.));
+        let bare: [f64; 3] = damp((1.1 * moist).min(1.));
         let turf = mixed(TURFS, turf);
         Some(Self {
-            soil,
+            soil: damp(wet),
             floor: std::array::from_fn(|k| turf[k] + (1. - covered) * bare[k]),
             stones: minerals[0],
         })
@@ -140,8 +137,7 @@ impl Plan {
     }
 }
 pub const SEED: u64 = 11;
-/// Trees on bare rock would have nothing that holds them, so none grows on less loose soil
-/// than this, m.
+/// No tree grows on less loose soil than this, m.
 const SHALLOW: f64 = 0.1;
 /// Whether there is enough soil for a tree.
 pub fn feeds(land: &Column) -> bool {
@@ -183,11 +179,9 @@ pub struct Woods {
     flies: Tuned<Flies>,
     grain: Tuned<EndGrain>,
     meet: Tuned<Meet>,
-    applied_meet: Meet,
     exhaust: Tuned<Exhaust>,
-    applied_exhaust: Exhaust,
     hold: Tuned<Hold>,
-    applied_hold: Hold,
+    applied: (Meet, Exhaust, Hold),
     flown: [Arc<Flown>; 3],
     time: Option<Time>,
 }
@@ -288,7 +282,7 @@ const SAW_HIGH: f64 = 2.2;
 #[derive(Clone, Copy, Debug)]
 pub struct SawTarget {
     pub at: Location,
-    pub which: crate::forest::Which,
+    pub which: Which,
     pub radius: f64,
     pub dbh: f64,
 }
@@ -301,7 +295,8 @@ impl Under for Land<'_> {
     }
     fn normal(&self, at: Location) -> DVec3 {
         let s = self.0.sample(at);
-        if s.water > 0.02 {
+        let wet = s.water > 0.02;
+        if wet {
             DVec3::Y
         } else {
             DVec3::from_array(s.normal)
@@ -318,8 +313,7 @@ impl Woods {
         }
         Self::with_forest(forest, plan)
     }
-    /// Follow a forest already owned by a rig. Its trees, cables and simulation
-    /// ports stay in that world, just like those of a newly settled grove.
+    /// Follow a forest already owned by a rig.
     pub fn with_forest(forest: Forest, plan: &'static Plan) -> Self {
         Self {
             plan,
@@ -335,17 +329,14 @@ impl Woods {
             flies: Tuned::default(),
             grain: Tuned::default(),
             meet: Tuned::default(),
-            applied_meet: Meet::default(),
             exhaust: Tuned::default(),
-            applied_exhaust: Exhaust::default(),
             hold: Tuned::default(),
-            applied_hold: Hold::default(),
+            applied: Default::default(),
             flown: Default::default(),
             time: None,
         }
     }
-    /// Before a tick. A wood takes a while to draw, so it grows anew once nobody has turned its
-    /// numbers for a moment, and at once in a new world.
+    /// Before a tick. A wood takes a while to draw, so it grows anew once its numbers have rested.
     pub fn grow(&mut self, world: &mut Domain) {
         const RESTS: f64 = 0.4;
         let (want, now) = (*self.lush, world.graph().now());
@@ -357,25 +348,19 @@ impl Woods {
             self.forest.turn(world, want);
             self.grows = want;
         }
-        if *self.meet != self.applied_meet {
-            self.forest.set_meet(world, *self.meet);
-            self.applied_meet = *self.meet;
-        }
-        if *self.exhaust != self.applied_exhaust {
-            self.forest.set_exhaust(world, *self.exhaust);
-            self.applied_exhaust = *self.exhaust;
-        }
-        if *self.hold != self.applied_hold {
-            self.forest.set_hold(world, *self.hold);
-            self.applied_hold = *self.hold;
+        let laws = (*self.meet, *self.exhaust, *self.hold);
+        if laws != self.applied {
+            self.forest.set_meet(world, laws.0);
+            self.forest.set_exhaust(world, laws.1);
+            self.forest.set_hold(world, laws.2);
+            self.applied = laws;
         }
     }
     /// The craft on the line, even while it is slack.
     pub fn tied(&self) -> Option<Slot> {
         self.winch.as_ref().map(|w| w.body)
     }
-    /// Tie a cable from one of these hooks of a body, or let go of the one that
-    /// is tied.
+    /// Tie a cable from one of these hooks of a body, or let go of the one that is tied.
     pub fn cable(
         &mut self,
         world: &mut Domain,
@@ -390,113 +375,61 @@ impl Woods {
             }
         }
     }
-    /// Find the nearest tree stem within walk-up reach to saw, returning the trunk axis
-    /// at cut height along with its handle, bark radius, and dbh.
+    /// Find the nearest stem within walk-up reach to saw.
     pub fn find_saw(
         &self,
         world: &Domain,
         from: Location,
         aim: Option<(Location, [f64; 3])>,
     ) -> Option<SawTarget> {
-        let near = |at: Location| {
+        let near = |(at, _): &(Location, Found)| {
             let [x, y, z] = at.relative_to(from);
-            (x.hypot(z) < SAW_ARMS && (-0.5..SAW_HIGH).contains(&y)).then_some(())
+            x.hypot(z) < SAW_ARMS && (-0.5..SAW_HIGH).contains(&y)
         };
-        let seen = aim
-            .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
-            .filter(|(at, _)| near(*at).is_some());
+        let seen = aim.and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.));
         const MIN_CUT: f64 = 0.15;
-        let (hint, found) = if let Some((at, found)) = seen {
-            (Some(at), found)
+        let (hint, found) = if let Some(seen) = seen.filter(near) {
+            seen
         } else {
             let mut knee = from;
             knee.local[1] = world.sample(from).height + 0.6;
-            (None, self.forest.find(world, knee, SAW_ARMS)?)
+            (from, self.forest.find(world, knee, SAW_ARMS)?)
         };
-        let cut_h = found.height.max(MIN_CUT);
-        let radius = 0.5 * found.tree.diameter(cut_h);
+        let high = found.height.max(MIN_CUT);
         let at = match found.which {
-            crate::forest::Which::Stem(name) => {
-                let mut p = self
-                    .forest
-                    .standing(world, name.tile)
-                    .into_iter()
-                    .find(|s| s.name == name)
-                    .map_or(hint.unwrap_or(from), |s| s.at);
-                p.local[1] = world.sample(p).height + cut_h;
-                p
+            Which::Stem(name) => {
+                let stem = self.forest.stem(world, name);
+                let mut at = stem.map_or(hint, |s| s.at);
+                at.local[1] = world.sample(at).height + high;
+                at
             }
-            crate::forest::Which::Piece(slot) => self
-                .forest
-                .moved(world)
-                .into_iter()
-                .find(|d| d.slot == slot)
-                .and_then(|d| {
-                    let link = d
-                        .links
-                        .iter()
-                        .find(|l| cut_h >= l.span[0] && cut_h <= l.span[1])
-                        .or_else(|| d.links.first())?;
-                    let axis = link.body.1 * DVec3::Y;
-                    let off = link.body.0 + axis * (cut_h - link.span[0]);
-                    Some(d.origin.translated(off.to_array()))
-                })
-                .unwrap_or_else(|| hint.unwrap_or(from)),
+            Which::Piece(slot) => self.forest.piece(world, slot).map_or(hint, |d| {
+                let on = d
+                    .links
+                    .iter()
+                    .find(|l| high >= l.span[0] && high <= l.span[1]);
+                let link = on.unwrap_or(&d.links[0]);
+                let (at, turn) = link.body;
+                let off = at + turn * DVec3::Y * (high - link.span[0]);
+                d.origin.translated(off.to_array())
+            }),
         };
         Some(SawTarget {
             at,
             which: found.which,
-            radius,
+            radius: 0.5 * found.tree.diameter(high),
             dbh: found.tree.dbh,
         })
     }
-    /// Stem coordinate (m from root) corresponding to a world-space saw bar position.
-    pub fn stem_height(
-        &self,
-        world: &Domain,
-        which: crate::forest::Which,
-        cut_at: Location,
-        bar_at: Location,
-        min_height: f64,
-    ) -> f64 {
-        match which {
-            crate::forest::Which::Stem(_) => {
-                (bar_at.local[1] - world.sample(cut_at).height).max(min_height)
-            }
-            crate::forest::Which::Piece(slot) => self
-                .forest
-                .moved(world)
-                .into_iter()
-                .find(|d| d.slot == slot)
-                .and_then(|d| {
-                    let p = glam::DVec3::from_array(bar_at.relative_to(d.origin));
-                    d.links
-                        .iter()
-                        .map(|l| {
-                            let axis = l.body.1 * glam::DVec3::Y;
-                            let len = (l.span[1] - l.span[0]).max(0.);
-                            let t = (p - l.body.0).dot(axis).clamp(0., len);
-                            let dist_sq = (p - (l.body.0 + axis * t)).length_squared();
-                            (dist_sq, l.span[0] + t)
-                        })
-                        .min_by(|a, b| a.0.total_cmp(&b.0))
-                        .map(|(_, h)| h)
-                })
-                .unwrap_or(min_height),
-        }
-    }
     /// Finish a chainsaw cut on a previously found stem.
-    pub fn cut(&self, world: &mut Domain, which: crate::forest::Which, height: f64, heading: f64) {
+    pub fn cut(&self, world: &mut Domain, which: Which, height: f64, heading: f64) {
         let away = [heading.sin(), 0., heading.cos()];
         self.forest.saw(world, which, height, away);
     }
-    /// Wind the cable in or let it out, before a tick. It is gone when somebody
-    /// has put the craft elsewhere.
+    /// Wind the cable in or let it out, before a tick. It goes when the craft is elsewhere.
     pub fn wind(&mut self, world: &mut Domain, way: f64) {
-        if let Some(winch) = self
-            .winch
-            .take_if(|w| w.is_too_far(world, &self.forest, self.tuning.reach))
-        {
+        let far = |w: &mut Winch| w.is_too_far(world, &self.forest, self.tuning.reach);
+        if let Some(winch) = self.winch.take_if(far) {
             winch.untie(world, &self.forest);
         }
         if let Some(winch) = &self.winch {
@@ -512,19 +445,18 @@ impl Woods {
         cold: bool,
     ) -> Arc<Flown> {
         let now = world.graph().now();
-        let dt = self
-            .time
-            .replace(now)
-            .map(|then| Time(now.0 - then.0).seconds());
+        let then = self.time.replace(now).unwrap_or(now);
         // Nothing flew through a time that was skipped.
-        let dt = dt.unwrap_or(0.).clamp(0., 0.25);
-        self.bits.watch(pieces, dt, cold, &self.flies, blasts);
-        let air = world.ports().air.clone();
-        let air = world.graph().look(&air);
-        let wind = DVec3::from_array(air.at(self.bits.origin, 2., now).wind);
-        let gravity = pulls(world, self.bits.origin);
-        self.bits
-            .step(dt, wind, blasts, gravity, &self.flies, &Land(world));
+        let dt = Time(now.0 - then.0).seconds().clamp(0., 0.25);
+        let (bits, law) = (&mut self.bits, &self.flies);
+        bits.watch(pieces, dt, cold, law, blasts);
+        let air = world
+            .graph()
+            .look(&world.ports().air)
+            .at(bits.origin, 2., now);
+        let wind = DVec3::from_array(air.wind);
+        let gravity = pulls(world, bits.origin);
+        bits.step(dt, wind, blasts, gravity, law, &Land(world));
         // One that no frame shows any more.
         let mut free = self.flown.iter_mut().filter(|f| Arc::strong_count(f) == 1);
         let mut other = Arc::default();
@@ -551,13 +483,9 @@ impl Woods {
                 Arc::make_mut(&mut self.places).insert(piece.name, place);
             }
         }
-        let line = self
-            .winch
-            .as_ref()
-            .and_then(|w| w.see(world, &self.forest, &pieces));
-        if line.is_none() {
-            self.winch = None;
-        }
+        let winch = self.winch.as_ref();
+        let line = winch.and_then(|w| w.see(world, &self.forest, &pieces));
+        self.winch = self.winch.take().filter(|_| line.is_some());
         let blasts: Arc<[BlastWave]> = self.forest.blasts(world).into();
         let mut chains = vec![];
         if self.time != Some(world.graph().now()) {

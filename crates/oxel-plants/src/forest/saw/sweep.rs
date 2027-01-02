@@ -1,6 +1,5 @@
-//! Project the guide rail through the stem. Between the entry and the hinge
-//! use the secant of both the taper and the bowed centre line. Their cut by
-//! the plane is an ellipse whose midpoint can drift to one side of the bar.
+//! Project the guide rail through the stem, along the secant of its taper and bow: an ellipse whose
+//! midpoint can drift to one side of the bar.
 use super::{Bow, Cut, Tree, segment};
 use crate::math::*;
 
@@ -27,8 +26,8 @@ impl Sweep {
             drift.dot(side),
             (r - 0.5 * tree.diameter(h + dh)) / dh,
         );
-        // In (advance, rail, radius) the surface is x² + y² − r² = 0.
-        // Substitute the plane p + s*u + t*v and complete the square in t.
+        // In (advance, rail, radius) the surface is x² + y² − r² = 0. Substitute the plane p + s*u
+        // + t*v and complete the square in t.
         let p = dvec3(-r, 0., r);
         let u = DVec3::X - cut.climbs * slope;
         let v = DVec3::Y - cut.bank * slope;
@@ -57,8 +56,7 @@ impl Sweep {
         (half + side * self.middle(at)).max(0.)
     }
 
-    /// Maximum side * t over both rails and the sprocket. The peak of
-    /// the ellipse is displaced from its centre by its linear drift.
+    /// Maximum side * t over both rails and the sprocket.
     pub fn widest(self, low: f64, high: f64, side: f64) -> f64 {
         let slope = self.shift[1] * side;
         let peak = self.centre + self.radius * slope / slope.hypot(self.stretch);
@@ -74,12 +72,9 @@ impl Sweep {
     /// Area swept out to this depth, in the projection normal to the trunk.
     pub fn area(self, at: f64, half: bool, side: f64) -> f64 {
         let from = self.radius - self.centre;
-        let full =
-            self.stretch * (segment(2. * self.radius, from + at) - segment(2. * self.radius, from));
-        if half {
-            0.5 * full + side * at * self.middle(0.5 * at)
-        } else {
-            full
-        }
+        let under = |depth| segment(2. * self.radius, depth);
+        let full = self.stretch * (under(from + at) - under(from));
+        let own = || 0.5 * full + side * at * self.middle(0.5 * at);
+        if half { own() } else { full }
     }
 }

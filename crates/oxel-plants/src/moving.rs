@@ -1,81 +1,69 @@
-//! A tree, or a piece of one, that moves: a few stiff links with springs between
-//! them, solved in one go with everything that holds, hits, floats or blows at
-//! them. A step is implicit, so soil as hard as rock needs no shorter one.
-//!
-//! The unknowns are the speed of the lowest end and the spin of each link.
-//! Everything outside acts as a force at a point of a link and says how fast it
-//! falls with the speed there. Both sides of each force are added up while the
-//! tree steps, and whoever asked for the step hands them on.
+//! A tree, or a piece of one, that moves: stiff links with springs between them, solved in one
+//! implicit go with all that holds, hits, floats or blows at them. The unknowns are the speed of
+//! the lowest end and the spin of each link.
 mod fronds;
 pub(crate) mod motion;
 use crate::{
-    around::{Around, Bed, Flow, Form, Guest, Press},
+    around::{Around, Flow, Form, Guest, Press},
     beam::{Chain, part},
     forest::saw::Section,
-    limbs::{Limbs, RUNGS, WAYS},
+    limbs::{Limbs, RUNGS, WAYS, yielding},
     math::*,
-    roots::{Roots, Strand},
+    roots::{Roots, Stiffness, Strand},
     species::Tree,
     water,
 };
 use fronds::Crown;
 pub use fronds::{Frond, Release};
 
+/// A stem breaks at a joint that is as close as this, m.
+const NATURAL: f64 = 0.15;
 const MOST: usize = 12;
 const SIZE: usize = 3 + 3 * MOST;
-/// Share of the critical damping in the slowest sway. Lone spruces lose 2 to
-/// 5 % in their wood and roots, the wind on the needles comes on top (Milne 1991).
+/// Share of the critical damping in the slowest sway, by wood and roots alone (Milne 1991).
 pub(crate) const DAMPING: f64 = 0.03;
-/// Green stems yield and break at 2.4 times the strain at which that begins:
-/// 15 spruces hit by a trolley, Lundström 2009.
+/// Green stems break at 2.4 times the strain at which they yield (Lundström 2009, 15 spruces).
 const YIELDS: f64 = 1.4;
-/// Time for which both parts of a stem whip about after it broke, s, and need the
-/// steps of a blow.
+/// Time for which both parts of a broken stem need the steps of a blow, s.
 const WHIPS: f64 = 0.3;
 /// Wood sliding on a wet bed (Ishikawa 1989).
 pub const SLIDES: f64 = 0.466;
 /// Limbs hook into the ground. A guess.
 const HOOKS: f64 = 0.7;
-/// Damping over stiffness of the limbs that a tree lies on, s. A guess: a felled
-/// spruce bounces once or twice on its crown.
+/// Damping over stiffness of the limbs that a tree lies on, s. A guess from how spruces bounce.
 const TWIGS: f64 = 0.1;
-/// Share of their push that they lose while they let go, and take more while they are bent,
-/// however slowly: without it a crown rocks on its limbs for half a minute. A guess.
+/// Share of their push that they lose as they let go and take more as they bend. A guess: without
+/// it a crown rocks for half a minute.
 const CREAKS: f64 = 0.3;
 /// Slower than this what creaks has no way to go, m/s.
 const SLOW: f64 = 0.05;
-/// Share of its strength that a broken stem keeps in the fibres that still hold, while it
-/// begins to fold. They part one after another. By eye, from films of green trunks.
+/// Share of its strength that a broken stem keeps as it begins to fold. By eye, from films.
 const FIBRES: f64 = 0.3;
-/// Shear strength of green wood along its grain over its rupture stress: 0.13 to 0.15 for
-/// spruce, pine, birch and oak (Wood Handbook 2010, table 5-3). Fibres that are pulled
-/// sideways out of a break peel off at that.
+/// Shear strength of green wood along its grain over its rupture stress (Wood Handbook 2010, 5-3).
 const SHEARS: f64 = 0.13;
-/// Longitudinal crushing stress relative to bending rupture stress, green
-/// spruce and pine (Wood Handbook 2010, tables 5–3, 5–4).
+/// Crushing stress along the grain over rupture stress, spruce and pine (Wood Handbook 2010, 5–3).
 const CRUSHES: f64 = 0.45;
-/// A stem splits along its rings under a shear of this share of its rupture stress: 2.6 to
-/// 3.8 MPa where it broke at 44 to 63 (Lundström 2009, table 1, 15 spruces). That is less
-/// than half of what small clear pieces bear, and it begins to give way at 0.91 of it.
+/// Shear at which a stem splits along its rings over its rupture stress (Lundström 2009, table 1).
 const SPLITS: f64 = 0.058 * 0.91;
 /// Shear in the middle of a round stem over its mean, from the same.
 const ROUND: f64 = 1.1;
 /// Of the splinters of a break this share is too thin to carry anything.
 const FRAYS: f64 = 0.5;
-/// Leaning farther than this, a tree has none of its roots left on the side to which it
-/// fell: they were bent over the edge of the pit and broke (Coutts 1986), rad.
+/// Leaning farther, a tree has broken the roots over the edge of its pit (Coutts 1986), rad.
 const TIPS: f64 = 1.13;
 /// Time in which limbs spring back that nothing holds any more, s.
 const SPRINGS: f64 = 0.15;
-/// One of eight sides of a root plate against a body: stiffness, N/m, and the load under
-/// which its soil crumbles, N. As firm soil under a boot of a tenth of a square metre.
+/// One of eight sides of a root plate: stiffness, N/m, and the load that crumbles its soil, N.
 const CLOD: [f64; 2] = [2e5, 1.5e4];
-/// Ground as in `roots`, Pa/m.
 const SOIL: f64 = crate::roots::SOIL_PA_M;
 /// Share of crown drag left on bare branches once leaves or needles are stripped.
 const BARE_DRAG: f64 = 0.5;
+/// Shorter limbs hold nothing, m.
+const STUB: f64 = 0.05;
+/// What lies as close to the height of a saw cut is at the cut, m.
+pub(crate) const AT_CUT: f64 = 1e-5;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Link {
     /// Height on the tree at which it begins, and its length, m.
     pub from: f64,
@@ -83,20 +71,16 @@ pub struct Link {
     pub mass: f64,
     /// Mass of its limbs and leaves alone.
     pub crown: f64,
-    /// Its centre above its lower end, and the inertia about that, across and
-    /// along the stem.
+    /// Its centre above its lower end, and the inertia about that, across and along the stem.
     centre: f64,
     inertia: [f64; 2],
-    /// Spring in the joint below it, N m/rad, and the moment at which its wood
-    /// yields. It breaks after `YIELDS` times the turn at which that began.
+    /// Spring in the joint below it, N m/rad, and the moment at which its wood yields.
     spring: f64,
     yields: f64,
-    /// Turn that stays, in the axes of the link below, and the most of it so far. A stem that
-    /// whips to and fro is bent no farther by each swing, so it does not add up.
+    /// Turn that stays, in the axes of the link below, and the most of it so far.
     set: DVec3,
     bent: f64,
-    /// The part of that which strains no fibre: half of it where the stem split along its rings,
-    /// and all of it once the stem broke somewhere else, which spares the rest.
+    /// The part of that which strains no fibre, as the stem split or broke somewhere else.
     spared: DVec3,
     pub turn: DQuat,
     pub spin: DVec3,
@@ -128,6 +112,15 @@ pub struct Tear {
     pub energy: f64,
 }
 impl Tear {
+    fn new(parts: f64, way: DVec3, energy: f64) -> Self {
+        Self {
+            open: 0.,
+            most: 0.,
+            parts,
+            way,
+            energy,
+        }
+    }
     /// Share of its strength that is left.
     fn holds(&self) -> f64 {
         FIBRES * (1. - self.most / self.parts).clamp(0., 1.)
@@ -139,8 +132,7 @@ enum Contact {
     Limbs([usize; 2]),
     Frond(usize),
 }
-/// Limbs of one height and side, or a side of the plate, that something presses. It is found
-/// at the start of a step and stays the same place on the link until the end of it.
+/// Limbs of one height and side, or a side of the plate, that something presses for a step.
 #[derive(Clone, Copy, Debug)]
 struct Comb {
     link: usize,
@@ -151,9 +143,9 @@ struct Comb {
     out: DVec3,
     deep: f64,
     across: f64,
-    /// Distance from the stem axis where the load acts on the branch, m (0 uses the branch tip).
+    /// Distance from the stem axis where the load acts on the branch, m. 0 is its tip.
     lever: f64,
-    /// Speed of the shape there, whose it is, and the grip on it.
+    /// Speed of the shape there, and whose it is.
     speed: DVec3,
     guest: usize,
 }
@@ -195,13 +187,10 @@ pub struct Plate {
 const RIM: usize = 9;
 /// Rounding of its edge, m.
 const EDGE: f64 = 0.02;
-/// Shares of a plate in its pit that go along with the foot, and of its inertia that turn with
-/// it. Its rim bends and lags: films of 15 blows show 0.7 of its volume follow, smaller in all
-/// three ways (Lundström 2009). And on the side to which it leans it folds at 0.7 of its radius
-/// (Lundström 2007), which leaves 0.85 of the area and 0.67 of what resists a turn.
+/// Shares of a plate in its pit that go along with the foot, and of its inertia. Its rim lags by
+/// 0.3 of its volume (Lundström 2009), and the side to which it leans folds (Lundström 2007).
 const FOLLOWS: [f64; 2] = [0.7 * 0.85, 0.55 * 0.67];
-/// A tipped plate stays with its lower side within a quarter of its radius of
-/// where it grew. Farther than this share it has left its pit.
+/// A tipped plate stays within a quarter of its radius. Farther than this it has left its pit.
 const LEAVES: f64 = 0.4;
 
 #[derive(Clone, Debug)]
@@ -218,15 +207,13 @@ pub struct Moving {
     lag: f64,
     calming: bool,
     slow: f64,
-    /// From the axis to where a sawn butt stands on its stump. A notch takes the
-    /// wood on the side to which it shall fall.
+    /// From the axis to where a sawn butt stands on its stump.
     pub stands: DVec3,
     /// Wood that still connects the two sides of a saw cut.
     pub(crate) sawn: Option<Section>,
     /// Strength of this one's wood over that of its species.
     pub tough: f64,
-    /// Added up since the last `begin`, N s: from the roots, with the moment
-    /// about the foot's home, from gravity, wind and water.
+    /// Added up since the last `begin`.
     pub books: Books,
     /// Time for which it still whips about, s.
     whips: f64,
@@ -234,8 +221,7 @@ pub struct Moving {
     bumps: Vec<Bump>,
     combs: Vec<Comb>,
     fronds: Option<Box<Crown>>,
-    /// What other trees gave to each link since the last step: impulse, N s, and its moment
-    /// about the middle of the link.
+    /// What others gave to each link since the last step, N s, and its moment about the middle.
     given: [[DVec3; 2]; MOST],
     /// How far the splinters of a break go into its lower and its upper end, m.
     pub splits: [f64; 2],
@@ -253,10 +239,10 @@ struct Bump {
     hard: f64,
     /// The way out of that dent, in the axes of the shape.
     came: DVec3,
-    /// The stem broke since. Its parts are not as deep in there as the whole was, but
-    /// they have come out of the dent as far.
+    /// The stem broke since, so its parts are less deep in there but as far out of the dent.
     parted: bool,
 }
+/// Impulses by who gave them, N s, and of the roots the moment about the home of the foot.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Books {
     pub roots: DVec3,
@@ -294,6 +280,9 @@ pub struct Cable {
     pub pull: f64,
 }
 
+/// What lies around a tree, and the guests and the cables that it meets in a step.
+pub(crate) struct Met<'a>(pub &'a Around, pub &'a mut [Guest], pub &'a mut [Cable]);
+
 impl Link {
     fn new(tree: &Tree, from: f64, long: f64, spring: f64) -> Self {
         let (mass, crown, centre, inertia) = part(tree, from, from + long, 24);
@@ -306,33 +295,25 @@ impl Link {
             inertia,
             spring,
             yields: tree.breaks_at(from),
-            set: DVec3::ZERO,
-            bent: 0.,
-            spared: DVec3::ZERO,
-            turn: DQuat::IDENTITY,
-            spin: DVec3::ZERO,
             limbs: Limbs::new(tree, from, long),
-            press: [DVec3::ZERO; WAYS],
             leaves: 1.,
-            tear: None,
-            touch: Default::default(),
-            brush: Touch::default(),
-            hooks: [DVec3::ZERO; WAYS],
-            wet: DVec3::ZERO,
+            ..Self::default()
         }
     }
     pub fn axis(&self) -> DVec3 {
         self.turn * DVec3::Y
+    }
+    /// How far the joint below it has come towards parting, 0 to 1.
+    fn damage(&self) -> f64 {
+        self.tear.map_or(0., |t| (t.most / t.parts).min(1.))
     }
     /// Take the plate in.
     fn joined(&mut self, mass: f64, centre: f64, inertia: [f64; 2]) {
         let all = self.mass + mass;
         let mid = (self.mass * self.centre + mass * centre) / all;
         let far = self.mass * (self.centre - mid).powi(2) + mass * (centre - mid).powi(2);
-        self.inertia = [
-            self.inertia[0] + inertia[0] + far,
-            self.inertia[1] + inertia[1],
-        ];
+        let [across, along] = self.inertia;
+        self.inertia = [across + inertia[0] + far, along + inertia[1]];
         (self.mass, self.centre) = (all, mid);
     }
 }
@@ -358,7 +339,7 @@ impl Plate {
         let [goes, turns] = self.roots.as_ref().map_or([1.; 2], |_| FOLLOWS);
         (goes * m, -h / 3., [across, along].map(|i| turns * i))
     }
-    /// The rest of it, kg: it weighs on the foot and does not go along at once.
+    /// The rest of it, kg, which weighs on the foot and does not go along.
     fn lags(&self) -> f64 {
         self.soil + self.wood - self.body().0
     }
@@ -372,8 +353,7 @@ struct System {
     /// All forces on each link, until they go down the stem in one go.
     on: [Load; MOST],
 }
-/// Sum of the forces on a link, their moment about its lower end, and how both
-/// fall with the speed of that end and with its spin.
+/// Forces on a link, their moment about its lower end, and how both fall with speed and spin.
 #[derive(Clone, Copy)]
 struct Load {
     f: DVec3,
@@ -414,26 +394,34 @@ impl System {
             self.b[row + r] += v;
         }
     }
+    /// Note a force on its link.
+    fn put(&mut self, dt: f64, x: &Force) {
+        let load = &mut self.on[x.link];
+        let falls = dt * x.falls;
+        let arm = crossing(x.arm);
+        let across = arm * falls;
+        load.f += dt * x.f;
+        load.moment += dt * x.arm.cross(x.f);
+        load.moves += falls;
+        load.across += across;
+        // The speed at the point falls by arm × spin, so columns are too.
+        load.turns -= across * arm;
+    }
     /// Cholesky. False where the matrix is not positive.
     fn solve(&mut self) -> bool {
         let (n, a) = (self.n, &mut self.a);
         for i in 0..n {
-            for j in 0..=i {
-                let (upper, lower) = a.split_at_mut(i);
-                let row = &mut lower[0];
-                let other = if j < i { &upper[j][..j] } else { &[][..] };
-                if j < i {
-                    let s: f64 = row[..j].iter().zip(other).map(|(x, y)| x * y).sum();
-                    row[j] = (row[j] - s) / upper[j][j];
-                } else {
-                    let s: f64 = row[..i].iter().map(|x| x * x).sum();
-                    let rest = row[i] - s;
-                    if rest <= 0. || !rest.is_finite() {
-                        return false;
-                    }
-                    row[i] = rest.sqrt();
-                }
+            let (upper, lower) = a.split_at_mut(i);
+            let row = &mut lower[0];
+            for (j, other) in upper.iter().enumerate() {
+                let s: f64 = row[..j].iter().zip(&other[..j]).map(|(x, y)| x * y).sum();
+                row[j] = (row[j] - s) / other[j];
             }
+            let rest = row[i] - row[..i].iter().map(|x| x * x).sum::<f64>();
+            if rest <= 0. || !rest.is_finite() {
+                return false;
+            }
+            row[i] = rest.sqrt();
         }
         for i in 0..n {
             let s: f64 = (0..i).map(|j| a[i][j] * self.b[j]).sum();
@@ -447,8 +435,9 @@ impl System {
     }
 }
 
-/// Where the links are at the end of a step.
+/// Where the links are at the end of a step of so many seconds.
 struct Pose {
+    dt: f64,
     turn: [DQuat; MOST],
     /// Lower end of each link and its upper end from there.
     foot: [DVec3; MOST + 1],
@@ -471,6 +460,25 @@ struct Force {
     arm: DVec3,
     f: DVec3,
     falls: DMat3,
+}
+impl Force {
+    fn new(link: usize, arm: DVec3, f: DVec3, falls: DMat3) -> Self {
+        Self {
+            link,
+            arm,
+            f,
+            falls,
+        }
+    }
+}
+/// A part of it that lies on the ground as a log does, and the footprint that it would have, m.
+struct Round<'a> {
+    from: From,
+    touch: &'a Touch,
+    link: usize,
+    arm: DVec3,
+    radius: f64,
+    size: [f64; 2],
 }
 
 impl Moving {
@@ -497,8 +505,7 @@ impl Moving {
         });
         moving
     }
-    /// A trunk that nothing holds, its thick end at a place. `turn` takes the
-    /// vertical to where it points.
+    /// A trunk that nothing holds, its thick end at a place, turned there from the vertical.
     pub fn trunk(tree: &Tree, at: DVec3, turn: DQuat) -> Self {
         Self::loose(Chain::few(tree, 1e15), tree, at, turn, STANDARD_GRAVITY)
     }
@@ -510,18 +517,14 @@ impl Moving {
     }
     fn loose(chain: Chain, tree: &Tree, at: DVec3, turn: DQuat, gravity: f64) -> Self {
         let slow = chain.period(gravity).min(10.);
-        let links = chain
-            .joints
-            .windows(2)
-            .zip(chain.spring)
-            .map(|(w, spring)| Link {
-                turn,
-                ..Link::new(tree, w[0], w[1] - w[0], spring)
-            })
-            .collect();
+        let links = chain.joints.windows(2).zip(chain.spring);
+        let links = links.map(|(w, spring)| Link {
+            turn,
+            ..Link::new(tree, w[0], w[1] - w[0], spring)
+        });
         Self {
             tree: *tree,
-            links,
+            links: links.collect(),
             at,
             speed: DVec3::ZERO,
             plate: None,
@@ -564,16 +567,17 @@ impl Moving {
     }
     fn pose(&self, u: &[f64; SIZE], dt: f64) -> Pose {
         let mut p = Pose {
+            dt,
             turn: [DQuat::IDENTITY; MOST],
             foot: [DVec3::ZERO; MOST + 1],
             reach: [DVec3::ZERO; MOST],
             speed: [DVec3::ZERO; MOST + 1],
             spin: [DVec3::ZERO; MOST],
         };
-        p.speed[0] = dvec3(u[0], u[1], u[2]);
+        p.speed[0] = DVec3::from_slice(u);
         p.foot[0] = self.at + dt * p.speed[0];
         for (i, l) in self.links.iter().enumerate() {
-            let w = dvec3(u[3 + 3 * i], u[4 + 3 * i], u[5 + 3 * i]);
+            let w = DVec3::from_slice(&u[3 + 3 * i..]);
             p.spin[i] = w;
             p.turn[i] = (DQuat::from_scaled_axis(dt * w) * l.turn).normalize();
             p.reach[i] = p.turn[i] * dvec3(0., l.long, 0.);
@@ -584,9 +588,9 @@ impl Moving {
     }
     fn unknowns(&self) -> [f64; SIZE] {
         let mut u = [0.; SIZE];
-        u[..3].copy_from_slice(&self.speed.to_array());
+        self.speed.write_to_slice(&mut u);
         for (i, l) in self.links.iter().enumerate() {
-            u[3 + 3 * i..6 + 3 * i].copy_from_slice(&l.spin.to_array());
+            l.spin.write_to_slice(&mut u[3 + 3 * i..]);
         }
         u
     }
@@ -606,38 +610,32 @@ impl Moving {
     }
     /// The link at a height on the tree, and how far up on it.
     fn link_at(&self, z: f64) -> (usize, f64) {
-        let i = self
-            .links
-            .iter()
-            .rposition(|l| l.from <= z)
-            .unwrap_or_default();
-        (i, (z - self.links[i].from).clamp(0., self.links[i].long))
+        let below = self.links.iter().rposition(|l| l.from <= z);
+        let (i, l) = below.map_or((0, &self.links[0]), |i| (i, &self.links[i]));
+        (i, (z - l.from).clamp(0., l.long))
+    }
+    /// How it moves now.
+    fn now(&self) -> Pose {
+        self.pose(&self.unknowns(), 0.)
     }
     /// Place and speed of a point of the stem.
     pub fn point(&self, z: f64) -> [DVec3; 2] {
         let (i, up) = self.link_at(z);
-        let p = self.pose(&self.unknowns(), 0.);
-        let (at, speed) = p.point(i, up * self.links[i].axis());
-        [at, speed]
+        self.now().point(i, up * self.links[i].axis()).into()
     }
     /// Momentum, and that of turning about a point.
     pub fn momentum(&self, about: DVec3) -> [DVec3; 2] {
-        let p = self.pose(&self.unknowns(), 0.);
-        self.links
-            .iter()
-            .enumerate()
-            .fold([DVec3::ZERO; 2], |[sum, turning], (i, l)| {
-                let (at, v) = p.point(i, l.centre * l.axis());
-                let own = self.inertia(i, l.turn) * l.spin;
-                [
-                    sum + l.mass * v,
-                    turning + (at - about).cross(l.mass * v) + own,
-                ]
-            })
+        let (p, mut sum) = (self.now(), [DVec3::ZERO; 2]);
+        for (i, l) in self.links.iter().enumerate() {
+            let (at, v) = p.point(i, l.centre * l.axis());
+            sum[0] += l.mass * v;
+            sum[1] = sum[1] + (at - about).cross(l.mass * v) + self.inertia(i, l.turn) * l.spin;
+        }
+        sum
     }
     /// Energy of motion, of height and of the bent stem, J.
     pub fn energy(&self) -> [f64; 3] {
-        let p = self.pose(&self.unknowns(), 0.);
+        let p = self.now();
         let [weight, arm] = self.lags(self.links[0].turn);
         let mut e = [0., -weight.y * (self.at + arm).y, 0.];
         for (i, l) in self.links.iter().enumerate() {
@@ -651,7 +649,6 @@ impl Moving {
         }
         e
     }
-    /// Scale branch breaking strength across every link along with wood strength.
     pub fn scale_limbs(&mut self, factor: f64) {
         for link in &mut self.links {
             link.limbs.scale_strength(factor);
@@ -659,7 +656,7 @@ impl Moving {
     }
     /// Energy of motion of the plate and the stub on it, J.
     pub fn foot_goes(&self) -> f64 {
-        self.goes(&self.pose(&self.unknowns(), 0.), 0)
+        self.goes(&self.now(), 0)
     }
     /// The same of a link.
     fn goes(&self, p: &Pose, i: usize) -> f64 {
@@ -681,73 +678,63 @@ impl Moving {
         self.links[0].axis().y.clamp(-1., 1.).acos()
     }
 
-    /// The joint of the stem that has yielded most, as the height and the share
-    /// of what breaks it.
+    /// The joint that has yielded most: its height and the share of what breaks it.
     pub fn strain(&self) -> [f64; 2] {
         let used = |l: &Link| l.bent * l.spring / (YIELDS * self.tough * l.yields).max(1e-9);
-        self.links[1..]
-            .iter()
-            .filter(|l| l.tear.is_none())
+        let whole = self.links[1..].iter().filter(|l| l.tear.is_none());
+        whole
             .map(|l| [l.from, used(l)])
             .fold([0.; 2], |a, b| if b[1] > a[1] { b } else { a })
     }
-    /// Part it at a height, by a saw or because it broke. This stays the lower
-    /// part, and both go on just as they moved. None where it does not reach
-    /// that height.
+    /// Part it at a height where it reaches that. This stays the lower part.
     pub fn part(&mut self, z: f64) -> Option<Self> {
-        let i = if self.sawn.is_some_and(|c| (c.height - z).abs() < 1e-5) {
-            self.links.iter().position(|l| (l.from - z).abs() < 1e-5)?
+        let sawn = self.sawn.is_some_and(|c| (c.height - z).abs() < AT_CUT);
+        let i = if sawn {
+            self.cut()?.0
         } else {
-            self.joint_at(z)?
+            self.insert_joint(z, NATURAL)?
         };
         self.free(i)
     }
-    /// Cut at the named height in a scene set up with already severed
-    /// wood. The hinge solver uses the very same tolerance.
+    /// The same at just that height.
     pub(crate) fn sever(&mut self, z: f64) -> Option<Self> {
-        let i = self.insert_joint(z, 1e-5)?;
+        let i = self.insert_joint(z, AT_CUT)?;
         self.free(i)
     }
-    /// Put the beam joint where the saw is. A natural break can choose a
-    /// neighbouring joint, but that would shift a low back cut up to 30 cm.
+    /// Put a joint just where the saw is.
     pub(crate) fn saw(&mut self, section: Section) -> bool {
-        if self.sawn.is_none() && self.insert_joint(section.height, 1e-5).is_none() {
-            return false;
+        let fits = self.sawn.is_some() || self.insert_joint(section.height, AT_CUT).is_some();
+        if fits {
+            self.sawn = Some(section);
         }
-        self.sawn = Some(section);
-        true
+        fits
+    }
+    /// What a saw has left of the joint below a link.
+    pub(crate) fn sawn_at(&self, i: usize) -> Option<&Section> {
+        let at = |c: &&Section| (c.height - self.links[i].from).abs() < AT_CUT;
+        self.sawn.as_ref().filter(at)
+    }
+    /// The joint at the saw cut.
+    fn cut(&self) -> Option<(usize, &Section)> {
+        (0..self.links.len()).find_map(|i| Some((i, self.sawn_at(i)?)))
     }
     pub(crate) fn remaining_cut(&self) -> Option<Section> {
-        let cut = self.sawn?;
-        let at = self
-            .links
-            .iter()
-            .find(|l| (l.from - cut.height).abs() < 1e-5)?;
-        let damage = at.tear.map_or(0., |t| (t.most / t.parts).min(1.));
-        Some(cut.remaining(damage))
+        let (i, cut) = self.cut()?;
+        Some(cut.remaining(self.links[i].damage()))
     }
-    /// A small rebound can open daylight over the wedge and close it
-    /// again. Withdraw for good when the crown's own weight will keep
-    /// turning the hinge even if the gust dies and the tool is removed.
+    /// Whether the crown's own weight will keep turning the hinge without gust or tool.
     pub(crate) fn tipping(&self, cut: &Section) -> bool {
-        let Some(i) = self
-            .links
-            .iter()
-            .position(|l| (l.from - cut.height).abs() < 1e-5)
-        else {
+        let Some((i, _)) = self.cut().filter(|(i, _)| *i > 0) else {
             return false;
         };
-        let Some(tear) = self.links[i].tear else {
-            return false;
-        };
-        if i == 0 || (self.links[i].spin - self.links[i - 1].spin).dot(cut.axis) <= 0. {
-            return false;
-        }
-        let bend = self.bend(i);
-        if !cut.off_wedge(bend.dot(cut.axis)) {
+        let (bend, spin) = (self.bend(i), self.links[i].spin - self.links[i - 1].spin);
+        if self.links[i].tear.is_none()
+            || spin.dot(cut.axis) <= 0.
+            || !cut.off_wedge(bend.dot(cut.axis))
+        {
             return false;
         }
-        let damage = (tear.most / tear.parts).min(1.);
+        let damage = self.links[i].damage();
         let (mut moment, _) = cut.answer(bend, DVec3::ZERO, 0., damage, self.gravity);
         let mut at = DVec3::ZERO;
         for link in &self.links[i..] {
@@ -758,17 +745,9 @@ impl Moving {
         moment.dot(cut.axis) > 0.
     }
     pub(crate) fn opening(&self) -> f64 {
-        let Some(cut) = self.sawn else { return 0. };
-        self.links
-            .iter()
-            .position(|l| (l.from - cut.height).abs() < 1e-5)
-            .map_or(0., |i| self.bend(i).dot(cut.axis))
+        self.cut().map_or(0., |(i, cut)| self.bend(i).dot(cut.axis))
     }
-    /// The number of the link that begins at a height, where a new joint is made if there is
-    /// none. None where it does not reach that height.
-    fn joint_at(&mut self, z: f64) -> Option<usize> {
-        self.insert_joint(z, 0.15)
-    }
+    /// The link that begins as close as `least` to a height, with a new joint if there is none.
     fn insert_joint(&mut self, z: f64, least: f64) -> Option<usize> {
         let [low, high] = self.span();
         if z < low + least || z > high - least {
@@ -788,32 +767,32 @@ impl Moving {
         // The lowest one stands on the spring of the ground.
         let above = self.links.get(i + 1).filter(|_| i == 0);
         let spring = above.map_or(l.spring, |l| l.spring);
-        let mut pieces = [(l.from, up), (z, l.long - up)].map(|(from, long)| Link {
-            turn: l.turn,
-            spin: l.spin,
+        let widest = l.limbs.widest.max(1e-9);
+        let part = |from, long, spring| {
+            let mut part = Link {
+                turn: l.turn,
+                spin: l.spin,
+                press: l.press,
+                leaves: l.leaves,
+                ..Link::new(&self.tree, from, long, spring)
+            };
+            part.limbs.shorten(|way| l.limbs.reach[way] / widest);
+            part
+        };
+        let mut lower = Link {
             yields: l.yields,
             set: l.set,
             bent: l.bent,
             spared: l.spared,
-            press: l.press,
-            leaves: l.leaves,
             tear: l.tear,
-            ..Link::new(&self.tree, from, long, l.spring)
-        });
-        for piece in &mut pieces {
-            let widest = l.limbs.widest.max(1e-9);
-            piece.limbs.shorten(|way| l.limbs.reach[way] / widest);
-        }
-        // The joint between them is new.
-        let upper = &mut pieces[1];
-        (upper.set, upper.bent, upper.spared, upper.tear) = (DVec3::ZERO, 0., DVec3::ZERO, None);
-        upper.spring = spring;
-        upper.yields = self.tree.breaks_at(z);
+            ..part(l.from, up, l.spring)
+        };
+        let upper = part(z, l.long - up, spring);
         if let Some(plate) = self.plate.as_ref().filter(|_| i == 0) {
             let (m, c, inertia) = plate.body();
-            pieces[0].joined(m, c, inertia);
+            lower.joined(m, c, inertia);
         }
-        self.links.splice(i..=i, pieces);
+        self.links.splice(i..=i, [lower, upper]);
         Some(i + 1)
     }
     /// Let everything from a link on go on by itself.
@@ -823,7 +802,7 @@ impl Moving {
         }
         self.bumps.iter_mut().for_each(|b| b.parted = true);
         self.combs.clear();
-        let joint = self.pose(&self.unknowns(), 0.);
+        let joint = self.now();
         let mut top = Self {
             links: self.links.split_off(i),
             at: joint.foot[i],
@@ -837,8 +816,8 @@ impl Moving {
         };
         top.links[0].tear = None;
         let high = top.links[0].from;
-        self.sawn = self.sawn.filter(|c| c.height < high - 1e-5);
-        top.sawn = top.sawn.filter(|c| c.height > high + 1e-5);
+        self.sawn = self.sawn.filter(|c| c.height < high - AT_CUT);
+        top.sawn = top.sawn.filter(|c| c.height > high + AT_CUT);
         self.top = Touch::default();
         self.splits[1] = 0.;
         // Each sways faster than the whole.
@@ -848,11 +827,11 @@ impl Moving {
     }
     /// Find the time of its slowest sway, held at its lower end.
     fn pace(&mut self) {
-        let joints = [self.links[0].from].into_iter();
-        let joints = joints.chain(self.links.iter().map(|l| l.from + l.long));
-        let springs = [1e15].into_iter();
-        let springs = springs.chain(self.links[1..].iter().map(|l| l.spring));
-        let chain = Chain::with(&self.tree, joints.collect(), springs.collect());
+        let mut joints = vec![self.links[0].from];
+        joints.extend(self.links.iter().map(|l| l.from + l.long));
+        let mut springs = vec![1e15];
+        springs.extend(self.links[1..].iter().map(|l| l.spring));
+        let chain = Chain::with(&self.tree, joints, springs);
         self.slow = chain.period(self.gravity).clamp(0.02, 10.);
         self.calm(1.);
     }
@@ -882,19 +861,13 @@ impl Moving {
     pub fn gives(&self) -> bool {
         self.strain()[1] >= 1. || self.parted().is_some()
     }
-    /// Break it where the wood has given way, if it has. First it only gets a joint there, that
-    /// folds until its last fibres part, and then this returns the upper part. `place`, from 0
-    /// to 1, says where in the stretch that the joint of the chain stands for.
+    /// Break it where the wood gave way: first a joint that folds, and once its fibres part this
+    /// returns the upper part. `place`, from 0 to 1, says where in the stretch of that joint.
     pub fn snap(&mut self, place: f64) -> Option<Self> {
         if let Some(i) = self.parted() {
-            let height = self.links[i].from;
-            let clean = self
-                .sawn
-                .is_some_and(|c| !c.split && (c.height - height).abs() < 1e-5);
-            let long = if clean {
-                0.
-            } else {
-                self.tree.splits(self.tree.diameter(height))
+            let long = match self.sawn_at(i) {
+                Some(cut) if !cut.split => 0.,
+                _ => self.tree.splits(self.tree.diameter(self.links[i].from)),
             };
             let mut top = self.free(i)?;
             (self.splits[1], top.splits[0]) = (long, long);
@@ -909,28 +882,19 @@ impl Moving {
         let l = &mut self.links[i];
         (l.bent, l.spared) = (0., l.set);
         self.whips = WHIPS;
-        let mid = |l: &Link| l.from + 0.5 * l.long;
-        let [low, high] = [mid(&self.links[i - 1]), mid(&self.links[i])];
+        let [low, high] = [i - 1, i].map(|i| self.links[i].from + 0.5 * self.links[i].long);
         let energy = self.energy()[2];
-        let full = self.links.len() >= MOST;
-        let at = (!full).then_some(low + place * (high - low));
-        let i = at.and_then(|z| self.joint_at(z)).unwrap_or(i);
+        let at = (self.links.len() < MOST).then_some(low + place * (high - low));
+        let joint = at.and_then(|z| self.insert_joint(z, NATURAL));
+        let i = joint.unwrap_or(i);
         let way = self.bend(i).normalize_or_zero();
-        self.links[i].tear = Some(Tear {
-            open: 0.,
-            most: 0.,
-            parts: self.tree.folds(),
-            way,
-            energy,
-        });
+        self.links[i].tear = Some(Tear::new(self.tree.folds(), way, energy));
         None
     }
     /// The strands of its roots, also once they hold no more.
     pub fn strands(&self) -> &[Strand] {
-        self.plate.as_ref().map_or(&[], |p| match &p.roots {
-            Some(roots) => &roots.strands,
-            None => &p.grew,
-        })
+        let Some(plate) = &self.plate else { return &[] };
+        plate.roots.as_ref().map_or(&plate.grew, |r| &r.strands)
     }
     /// Something was pressed into its stem in the last step.
     pub fn is_touched(&self) -> bool {
@@ -946,8 +910,7 @@ impl Moving {
         let combed = |i: usize| self.combs.iter().any(|c| c.guest == i && c.deep > 0.);
         (0..guests.len()).filter(move |&i| own(&guests[i]) || combed(i))
     }
-    /// Another tree gives an impulse to the link at a height, with its moment about the middle
-    /// of that link. It takes it in its next step.
+    /// Another tree gives an impulse, with its moment about the middle of the link at a height.
     pub fn give(&mut self, height: f64, [push, moment]: [DVec3; 2]) {
         let (link, _) = self.link_at(height);
         let own = &mut self.given[link];
@@ -973,11 +936,11 @@ impl Moving {
         if let Some(plate) = &mut self.plate {
             plate.home -= by;
         }
-        let far = self
-            .links
-            .iter_mut()
-            .flat_map(|l| l.touch.iter_mut().chain([&mut l.brush]));
-        far.chain([&mut self.top]).for_each(|t| t.at -= by);
+        for l in &mut self.links {
+            l.touch.iter_mut().for_each(|t| t.at -= by);
+            l.brush.at -= by;
+        }
+        self.top.at -= by;
     }
     /// Whether its roots still hold it.
     pub fn is_rooted(&self) -> bool {
@@ -985,17 +948,13 @@ impl Moving {
     }
     /// Whether it stands as it grew, whatever shook it.
     pub fn is_sound(&self) -> bool {
-        let loose = |p: &Plate| p.roots.as_ref().map(Roots::loosened);
-        let roots = self.plate.as_ref().and_then(loose);
         let whole = |l: &Link| l.tear.is_none() && l.limbs.left() > 0.999;
-        roots.is_some_and(|w| w < 2e-3)
+        let fronds = self.fronds.as_ref();
+        self.held().is_some_and(|(r, _)| r.loosened() < 2e-3)
             && self.strain()[1] == 0.
             && self.lean() < 1.5e-3
             && self.links.iter().all(whole)
-            && self
-                .fronds
-                .as_ref()
-                .is_none_or(|c| !c.damaged() && !c.moving())
+            && fronds.is_none_or(|c| !c.damaged() && !c.moving())
     }
     /// Other soil around its roots than before. They keep what they went through.
     pub fn regrow(&mut self, now: Roots) {
@@ -1003,11 +962,11 @@ impl Moving {
             roots.replace(now);
         }
     }
-    /// How far the plate is from its pit over its radius. 1 or more once it has
-    /// left.
+    /// How far the plate is from its pit over its radius. 1 or more once it has left.
     pub fn strayed(&self) -> f64 {
-        let Some(plate) = &self.plate else { return 1. };
-        let Some(roots) = &plate.roots else { return 1. };
+        let Some((roots, plate)) = self.held() else {
+            return 1.;
+        };
         let turn = DMat3::from_quat(self.links[0].turn);
         roots.strayed(self.at - plate.home, &turn) / plate.radius
     }
@@ -1020,8 +979,8 @@ impl Moving {
     pub fn push(&mut self, impulse: DVec3) {
         self.speed += impulse / self.goes_along();
     }
-    /// The part of the ground around its home that its plate has raised by more than `by`: the
-    /// way to its side, of length 1, and how far from the home it begins against that way, m.
+    /// The ground that its plate has raised by more than `by`: the way to its side, and how far
+    /// from the home it begins against that way, m.
     pub fn raised(&self, by: f64) -> Option<(DVec3, f64)> {
         let plate = self.plate.as_ref()?;
         let turn = self.links[0].turn;
@@ -1052,43 +1011,26 @@ impl Moving {
     /// Forget what was given so far.
     pub fn begin(&mut self) {
         self.books = Books::default();
-        let mut clear = |t: &mut Touch| (t.gave, t.long) = (DVec3::ZERO, 0.);
-        for l in &mut self.links {
-            l.touch.iter_mut().for_each(&mut clear);
-            clear(&mut l.brush);
-            l.wet = DVec3::ZERO;
+        self.links.iter_mut().for_each(|l| l.wet = DVec3::ZERO);
+        for t in self.contacts() {
+            (t.gave, t.long) = (DVec3::ZERO, 0.);
         }
-        if let Some(p) = &mut self.plate {
-            p.rim.iter_mut().for_each(&mut clear);
-        }
-        clear(&mut self.top);
     }
-    /// All contacts with the ground that gave something since `begin`.
-    pub fn touches(&self) -> impl Iterator<Item = &Touch> {
-        let rim = self.plate.iter().flat_map(|p| &p.rim);
-        self.links
-            .iter()
-            .flat_map(|l| l.touch.iter().chain([&l.brush]))
-            .chain([&self.top])
-            .chain(rim)
-            .filter(|t| t.gave != DVec3::ZERO)
-    }
-
-    /// The same, for whoever hands them on and clears them.
+    /// All contacts that gave something since `begin`, for whoever hands them on and clears them.
     pub fn touches_mut(&mut self) -> impl Iterator<Item = &mut Touch> {
+        self.contacts().filter(|t| t.gave != DVec3::ZERO)
+    }
+    fn contacts(&mut self) -> impl Iterator<Item = &mut Touch> {
         let rim = self.plate.iter_mut().flat_map(|p| &mut p.rim);
         self.links
             .iter_mut()
             .flat_map(|l| l.touch.iter_mut().chain([&mut l.brush]))
             .chain([&mut self.top])
             .chain(rim)
-            .filter(|t| t.gave != DVec3::ZERO)
     }
 
-    /// The longest step that keeps what it does within a few per cent of what it
-    /// does at 1/480 s, and in a blow of what it does at 1/1920 s. The rigs
-    /// `plants/sways`, `falls`, `lands` and `hit` found them, and `plants/steps`
-    /// watches over them.
+    /// The longest step within a few per cent of 1/480 s, and in a blow of 1/1920 s. The rig
+    /// `plants/steps` watches over that.
     pub fn holds(&self, hit: bool) -> f64 {
         const HIT: f64 = 1. / 480.;
         const LANDS: f64 = 1. / 120.;
@@ -1101,8 +1043,7 @@ impl Moving {
         let fast = self.energy()[0] > 0.5 * self.mass();
         let stands = self.is_rooted() && self.lean() < 0.3;
         let long = match (hit || self.whips > 0., stands, fast) {
-            // The petiole is short. At 10 m/s keep its travel below
-            // half the depth of the stalk during a contact solve.
+            // The petiole is short: at 10 m/s this is less than half the depth of the stalk.
             (true, ..) if self.tree.kind.palm > 0. => 1. / 720.,
             (true, ..) => HIT,
             (_, true, false) => (SWAYS * self.slow).clamp(falls * MOVES, 0.05),
@@ -1110,53 +1051,42 @@ impl Moving {
             _ => falls * MOVES,
         };
         // A splinter that whirls about turns by no more than this in a step, rad.
-        let spin = self
-            .links
-            .iter()
-            .map(|l| l.spin.length())
-            .fold(0., f64::max);
-        long.min((0.2 / spin).max(1. / 1920.))
+        let spins = self.links.iter().map(|l| l.spin.length());
+        long.min((0.2 / spins.fold(0., f64::max)).max(1. / 1920.))
     }
-    /// Move on by any time, in as many steps as that takes. What lies around it
-    /// stays as it is all the while, and guests go on as fast as it lets them.
+    /// Move on by any time in as many steps as that takes, while what lies around it stays.
     pub fn step(&mut self, dt: f64, around: &Around, guests: &mut [Guest], cables: &mut [Cable]) {
         let mut left = dt;
         while left > 1e-9 * dt {
             // Even steps, so that no short one is left over.
-            let parts = (left / self.holds(!guests.is_empty()) - 1e-6)
-                .ceil()
-                .max(1.);
-            let h = left / parts;
-            self.advance(h, around, guests, cables, &mut |part, guests| {
+            let parts = (left / self.holds(!guests.is_empty()) - 1e-6).ceil();
+            let h = left / parts.max(1.);
+            let met = &mut Met(around, guests, cables);
+            self.advance(h, met, &mut |part, guests| {
                 guests.iter_mut().for_each(|g| g.drift(part));
             });
             left -= h;
         }
     }
-    /// The same in one step, no longer than it [holds](Self::holds). It leaves the
-    /// guests where they are, for others to meet them, and the caller lets them
-    /// [drift](Guest::drift) on.
+    /// The same in one step, no longer than it [holds](Self::holds), with guests that stay where
+    /// they are until the caller lets them [drift](Guest::drift) on.
     pub fn once(&mut self, dt: f64, around: &Around, guests: &mut [Guest], cables: &mut [Cable]) {
-        self.timed(dt, around, guests, cables, |_, _, _| {});
+        self.timed(dt, Met(around, guests, cables), |_, _, _| {});
     }
-    /// As in `once`, also tell the caller which impulses arrived after
-    /// the start, and how far into the step they came.
+    /// As `once`, and tell which impulses arrived after the start, and how late.
     pub(crate) fn timed(
         &mut self,
         dt: f64,
-        around: &Around,
-        guests: &mut [Guest],
-        cables: &mut [Cable],
+        mut met: Met,
         mut later: impl FnMut(usize, f64, [DVec3; 2]),
     ) {
         let mut saved = Vec::new();
         let mut elapsed = 0.;
-        self.advance(dt, around, guests, cables, &mut |part, guests| {
+        self.advance(dt, &mut met, &mut |part, guests| {
             if part == dt {
                 return;
             }
-            // Only a split step needs the intermediate poses. The first
-            // impulse acts for the whole step, later ones for its tail.
+            // The first impulse acts for the whole step, later ones for its tail.
             if elapsed == 0. {
                 saved.extend(guests.iter().map(|g| (g.at, g.turn, g.got)));
             } else {
@@ -1170,45 +1100,29 @@ impl Moving {
             guests.iter_mut().for_each(|g| g.drift(part));
             elapsed += part;
         });
-        for (g, (at, turn, _)) in guests.iter_mut().zip(saved) {
+        for (g, (at, turn, _)) in met.1.iter_mut().zip(saved) {
             (g.at, g.turn) = (at, turn);
         }
     }
-    /// Let guests move once for each accepted interval, even when a
-    /// half needs splitting again.
-    fn advance(
-        &mut self,
-        dt: f64,
-        around: &Around,
-        guests: &mut [Guest],
-        cables: &mut [Cable],
-        accepted: &mut impl FnMut(f64, &mut [Guest]),
-    ) {
-        if self.try_once(dt, around, guests, cables) {
-            accepted(dt, guests);
+    /// Let guests move once for each accepted interval, however often that was split.
+    fn advance(&mut self, dt: f64, met: &mut Met, accepted: &mut impl FnMut(f64, &mut [Guest])) {
+        if self.try_once(dt, met) {
+            accepted(dt, met.1);
         } else {
             let half = 0.5 * dt;
-            self.advance(half, around, guests, cables, accepted);
-            self.advance(half, around, guests, cables, accepted);
+            self.advance(half, met, accepted);
+            self.advance(half, met, accepted);
         }
     }
     /// Ask for a shorter interval before booking any impulses.
-    fn try_once(
-        &mut self,
-        dt: f64,
-        around: &Around,
-        guests: &mut [Guest],
-        cables: &mut [Cable],
-    ) -> bool {
+    fn try_once(&mut self, dt: f64, met: &mut Met) -> bool {
+        let Met(around, guests, _) = met;
         if around.gravity != self.gravity {
             self.feel(around.gravity);
         }
         if self.tree.kind.palm > 0. {
-            if self.fronds.is_none()
-                && guests
-                    .iter()
-                    .any(|g| !g.is_tree() && self.nears(g.at, g.size))
-            {
+            let near = |g: &Guest| !g.is_tree() && self.nears(g.at, g.size);
+            if self.fronds.is_none() && guests.iter().any(near) {
                 self.face_fronds(0, DQuat::IDENTITY);
             }
             if let Some(crown) = &mut self.fronds {
@@ -1225,9 +1139,9 @@ impl Moving {
         for turn in 0..12 {
             let p = self.pose(&u, dt);
             let mut s = System::new(n);
-            self.masses(&p, &start, &u, dt, &mut s);
-            self.springs(&p, dt, &mut s);
-            self.outside(&p, dt, around, guests, cables, &mut s);
+            self.masses(&p, &start, &u, &mut s);
+            self.springs(&p, &mut s);
+            self.outside(&p, met, &mut s);
             if !s.solve() {
                 break;
             }
@@ -1237,9 +1151,7 @@ impl Moving {
                 ease = (0.5f64 * ease).max(0.1);
             }
             last = size;
-            // The forces from turning grow as spin squared. Beyond one
-            // radian their change can outweigh the inertia in the solve.
-            // Shorten the whole correction, then form the forces again.
+            // Beyond one radian the forces from turning can outweigh the inertia in the solve.
             let mut by = ease;
             for &spin in s.b[3..s.n].as_chunks::<3>().0 {
                 let [x, y, z] = spin.map(|w| dt * w);
@@ -1257,51 +1169,42 @@ impl Moving {
             }
         }
         let p = self.pose(&u, dt);
-        // A light piece can alternate between missing a tyre and pressing
-        // deep into it. Booking that last trial would give the whole impulse
-        // to the piece even though its motion never answered the blow.
-        // Retry only loose wood. A palm crown has already advanced here.
-        if !settled
-            && self.plate.is_none()
-            && self.fronds.is_none()
-            && self.needs_shorter(&p, dt, guests)
-        {
+        // A light loose piece can jump between missing a tyre and pressing deep into it, and that
+        // last trial would give an impulse that its motion never answered.
+        let loose = self.plate.is_none() && self.fronds.is_none();
+        if !settled && loose && self.needs_shorter(&p, met.1) {
             return false;
         }
         let (had, before) = (self.momentum(self.at)[0], self.books.sum());
-        self.keep(&p, dt, around, guests, cables);
+        self.keep(&p, met);
         self.at = p.foot[0];
         self.speed = p.speed[0];
         for (i, l) in self.links.iter_mut().enumerate() {
             (l.turn, l.spin) = (p.turn[i], p.spin[i]);
         }
-        // Turning in circles is only right to the order of the step. What came
-        // in from outside is exact, so the tree gets just that.
+        // Turning in circles is only right to the order of the step, but what came in is exact.
         let want = had + self.books.sum() - before;
         self.speed += (want - self.momentum(self.at)[0]) / self.goes_along();
         true
     }
-    /// Does a contact spring respond faster than this step? A blow across
-    /// the link moves the point of contact by translation and rotation.
-    /// The spring unloads over only the part of the dent that springs back,
-    /// so its fastest response has stiffness `hard / springs`.
-    fn needs_shorter(&self, p: &Pose, dt: f64, guests: &[Guest]) -> bool {
-        // A neighbouring stem takes its impulse on its own step. Only
-        // independently moving guests can follow both halves of a blow.
+    /// Whether a contact spring responds faster than this step. It unloads over only the part of
+    /// the dent that springs back, so its stiffness is `hard / springs`.
+    fn needs_shorter(&self, p: &Pose, guests: &[Guest]) -> bool {
+        // A neighbouring stem takes its impulse on its own step.
         guests.iter().filter(|g| !g.is_tree()).any(|g| {
             let mut stiff = false;
-            self.meets(p, dt, g, &mut |x, _, bump| {
+            self.meets(p, g, &mut |x, _, bump| {
                 let link = &self.links[x.link];
                 let arm = x.arm - link.centre * (p.turn[x.link] * DVec3::Y);
                 let mobility = link.mass.recip() + arm.length_squared() / link.inertia[0];
-                stiff |= bump.hard * dt * dt * mobility > g.shapes[bump.shape].springs;
+                stiff |= bump.hard * p.dt * p.dt * mobility > g.shapes[bump.shape].springs;
             });
             stiff
         })
     }
     /// Inertia, weight and what turning in circles asks for.
-    fn masses(&self, p: &Pose, start: &[f64; SIZE], u: &[f64; SIZE], dt: f64, s: &mut System) {
-        let n = self.links.len();
+    fn masses(&self, p: &Pose, start: &[f64; SIZE], u: &[f64; SIZE], s: &mut System) {
+        let (n, dt) = (self.links.len(), p.dt);
         // For each link: what hangs on its upper end, as mass and first moment.
         let mut above = 0.;
         let mut first = [DVec3::ZERO; MOST];
@@ -1345,55 +1248,47 @@ impl Moving {
             s.add(row, row, &second[k]);
         }
         // Minus the mass times what changed so far.
-        let size = s.n;
-        for r in 0..size {
+        for r in 0..s.n {
             let mut sum = 0.;
-            for c in 0..size {
+            for c in 0..s.n {
                 let m = if c <= r { s.a[r][c] } else { s.a[c][r] };
                 sum += m * (u[c] - start[c]);
             }
             s.b[r] -= sum;
         }
     }
-    /// The largest difference of the moments at both ends of a link, N m: a short stub that is
-    /// pushed aside at its upper end splits before it breaks.
+    /// The largest difference of the moments at both ends of a link, N m, before it splits.
     fn shears(&self, i: usize) -> f64 {
         let l = &self.links[i];
         let area = 0.25 * PI * self.tree.diameter(l.from + 0.5 * l.long).powi(2);
         let most = SPLITS * self.tree.kind.rupture * self.tree.sound();
         self.tough * most * area / ROUND * l.long
     }
-    fn springs(&self, p: &Pose, dt: f64, s: &mut System) {
+    fn springs(&self, p: &Pose, s: &mut System) {
         let mut above = DVec3::ZERO;
         for i in (1..self.links.len()).rev() {
-            let (moment, falls, ..) = self.joint(p, dt, i, above);
+            let (moment, falls, ..) = self.joint(p, i, above);
             above = moment;
             let (a, b) = (3 * i, 3 + 3 * i);
-            s.push(b, dt * moment);
-            s.push(a, -dt * moment);
+            s.push(b, p.dt * moment);
+            s.push(a, -p.dt * moment);
             s.add(a, a, &falls);
             s.add(b, b, &falls);
             s.add(b, a, &-falls);
         }
     }
-    /// Moment of the joint below a link on it, how it falls with the spin of the
-    /// link, times `dt`, the turn beyond what the wood bears, and whether it has split along its
-    /// rings by that and not bent. `above` is the moment of the joint at its other end.
-    fn joint(&self, p: &Pose, dt: f64, i: usize, above: DVec3) -> (DVec3, DMat3, DVec3, bool) {
-        let l = &self.links[i];
+    /// Moment of the joint below a link, how it falls with the spin of the link, times `dt`, the
+    /// turn beyond what the wood bears, and whether it split by that. `above` is the moment at its
+    /// other end.
+    fn joint(&self, p: &Pose, i: usize, above: DVec3) -> (DVec3, DMat3, DVec3, bool) {
+        let (l, dt) = (&self.links[i], p.dt);
         let turn = between(p.turn[i - 1], p.turn[i]) - p.turn[i - 1] * l.set;
-        let lag = lag(self.lag, dt);
-        if let Some(cut) = self
-            .sawn
-            .as_ref()
-            .filter(|c| (c.height - l.from).abs() < 1e-5)
-        {
-            let damage = l.tear.map_or(0., |t| (t.most / t.parts).min(1.));
-            let spin = p.spin[i] - p.spin[i - 1];
-            let (moment, rate) = cut.answer(turn, spin, lag, damage, self.gravity);
+        let (lag, spin) = (lag(self.lag, dt), p.spin[i] - p.spin[i - 1]);
+        if let Some(cut) = self.sawn_at(i) {
+            let (moment, rate) = cut.answer(turn, spin, lag, l.damage(), self.gravity);
             return (moment, dt * (dt + lag) * rate, DVec3::ZERO, false);
         }
-        let want = l.spring * (turn + lag * (p.spin[i] - p.spin[i - 1]));
+        let want = l.spring * (turn + lag * spin);
         let left = l.tear.map_or(1., |t| t.holds());
         let (size, most) = (want.length(), left * self.tough * l.yields);
         let falls = dt * l.spring * (dt + lag);
@@ -1415,35 +1310,19 @@ impl Moving {
         } else {
             (DVec3::ZERO, 0., off / far)
         };
-        // With no crown or further link to turn, a yielding joint can
-        // send the light stub past straight into the opposite bend. Use
-        // the secant stiffness there to let it unload in the same step.
+        // A light last stub would jump straight into the opposite bend: the secant stiffness there
+        // lets it unload in the same step.
         let falls = if i + 1 == self.links.len() && l.crown == 0. {
             falls * share * DMat3::IDENTITY
         } else {
             falls * share * (DMat3::IDENTITY - outer(way)) + 0.02 * falls * outer(way)
         };
-        // The spring keeps of the turn what gives the moment, and the wood has given way by the
-        // rest. Where only the speed of a swing asks for more it has not.
+        // Where only the speed of a swing asks for more the wood has not given way.
         let over = turn + moment / l.spring;
         let gives = over.dot(turn) > 0.;
         (moment, falls, if gives { over } else { DVec3::ZERO }, slips)
     }
-    /// Note a force on its link.
-    fn put(dt: f64, x: &Force, s: &mut System) {
-        let load = &mut s.on[x.link];
-        let falls = dt * x.falls;
-        let arm = crossing(x.arm);
-        let across = arm * falls;
-        load.f += dt * x.f;
-        load.moment += dt * x.arm.cross(x.f);
-        load.moves += falls;
-        load.across += across;
-        // The speed at the point falls by arm × spin, so columns are too.
-        load.turns -= across * arm;
-    }
-    /// Hand all of them down the stem: what pushes a link pushes those below it
-    /// at their upper ends.
+    /// Hand all of them down the stem: what pushes a link pushes those below it.
     fn spread(&self, p: &Pose, s: &mut System) {
         let (mut force, mut moves) = (DVec3::ZERO, DMat3::ZERO);
         for k in (0..self.links.len()).rev() {
@@ -1464,48 +1343,52 @@ impl Moving {
         s.push(0, force);
         s.add(0, 0, &moves);
     }
-    fn outside(
-        &self,
-        p: &Pose,
-        dt: f64,
-        around: &Around,
-        guests: &[Guest],
-        cables: &[Cable],
-        s: &mut System,
-    ) {
-        if let Some((roots, home)) = self.held() {
-            let (a, k) = roots.answer_and_slope(p.foot[0] - home, &DMat3::from_quat(p.turn[0]));
-            let extra = if self.calming { lag(self.lag, dt) } else { 0. };
-            let damp_f = extra * (k.moves * p.speed[0] + k.across * p.spin[0]);
-            let damp_m = extra * (k.across.transpose() * p.speed[0] + k.turns * p.spin[0]);
-            s.push(0, dt * (a.force - damp_f));
-            s.push(3, dt * (a.moment - damp_m));
+    fn outside(&self, p: &Pose, Met(around, guests, cables): &Met, s: &mut System) {
+        let dt = p.dt;
+        if let Some(([force, moment], k, extra)) = self.rooted(p) {
+            s.push(0, dt * force);
+            s.push(3, dt * moment);
             let h = dt * (dt + extra);
             s.add(0, 0, &(h * k.moves));
             s.add(3, 0, &(h * k.across.transpose()));
             s.add(3, 3, &(h * k.turns));
         }
-        self.each(p, dt, around, &mut |x, _| Self::put(dt, &x, s));
+        self.each(p, around, &mut |x, _| s.put(dt, &x));
         for (i, [push, moment]) in self.given[..self.links.len()].iter().enumerate() {
             s.on[i].f += *push;
             s.on[i].moment += 0.5 * p.reach[i].cross(*push) + *moment;
         }
-        for g in guests {
-            self.meets(p, dt, g, &mut |x, _, _| Self::put(dt, &x, s));
+        for g in guests.iter() {
+            self.meets(p, g, &mut |x, _, _| s.put(dt, &x));
         }
         for c in &self.combs {
-            Self::put(dt, &self.combed(p, dt, c).0, s);
+            s.put(dt, &self.combed(p, c).0);
         }
-        for c in cables {
-            if let Some((x, ..)) = self.pulls(p, dt, c, guests) {
-                Self::put(dt, &x, s);
+        for c in cables.iter() {
+            if let Some((x, ..)) = self.pulls(p, c, guests) {
+                s.put(dt, &x);
             }
         }
         self.spread(p, s);
     }
+    /// Force and moment of the roots on the foot, how they fall, and the lag of their damping, s.
+    fn rooted(&self, p: &Pose) -> Option<([DVec3; 2], Stiffness, f64)> {
+        let (roots, plate) = self.held()?;
+        let moved = p.foot[0] - plate.home;
+        let (a, k) = roots.answer_and_slope(moved, &DMat3::from_quat(p.turn[0]));
+        let extra = if self.calming {
+            lag(self.lag, p.dt)
+        } else {
+            0.
+        };
+        let (v, w) = (p.speed[0], p.spin[0]);
+        let force = a.force - extra * (k.moves * v + k.across * w);
+        let moment = a.moment - extra * (k.across.transpose() * v + k.turns * w);
+        Some(([force, moment], k, extra))
+    }
     /// Where it wants to know the ground, and where the water and the wind.
     pub fn spots(&self) -> [Vec<DVec3>; 2] {
-        let p = self.pose(&self.unknowns(), 0.);
+        let p = self.now();
         let n = self.links.len();
         let mids: Vec<_> = (0..n).map(|i| p.foot[i] + 0.5 * p.reach[i]).collect();
         let mut spots: Vec<_> = (0..n).flat_map(|i| [p.foot[i], mids[i]]).collect();
@@ -1522,150 +1405,117 @@ impl Moving {
             From::Limbs(i, _) => 2 * i + 1,
             From::Top => 2 * n,
             From::Rim(k) => 2 * n + 1 + k,
-            From::Wind(_) | From::Water(_) => unreachable!("no ground there"),
+            From::Wind | From::Water => unreachable!("no ground there"),
         }
     }
-    /// The ground under a [spot](Self::spots) shows by so much more or less now what the tree
-    /// has pressed into it, m. That moves nothing: a log that lies still is not thrown up by the
-    /// edge of its own rut.
+    /// What the contact at a [spot](Self::spots) remembers.
+    fn touch_mut(&mut self, spot: usize) -> Option<&mut Touch> {
+        match spot.checked_sub(2 * self.links.len()) {
+            None => Some(&mut self.links[spot / 2].touch[spot % 2]),
+            Some(0) => Some(&mut self.top),
+            Some(k) => Some(&mut self.plate.as_mut()?.rim[k - 1]),
+        }
+    }
+    /// The ground under a [spot](Self::spots) shows more or less now of what the tree pressed into
+    /// it, m, which must not throw a log up.
     pub fn lies_on(&mut self, spot: usize, rose: f64) {
-        let n = self.links.len();
-        let touch = match (spot.checked_sub(2 * n), &mut self.plate) {
-            (None, _) => &mut self.links[spot / 2].touch[spot % 2],
-            (Some(0), _) => &mut self.top,
-            (Some(k), Some(plate)) => &mut plate.rim[k - 1],
-            _ => return,
-        };
-        if touch.sunk > 0. {
+        if let Some(touch) = self.touch_mut(spot).filter(|t| t.sunk > 0.) {
             touch.sunk = (touch.sunk + rose).max(0.);
         }
     }
-    fn held(&self) -> Option<(&Roots, DVec3)> {
+    /// The roots that hold it, and their plate.
+    fn held(&self) -> Option<(&Roots, &Plate)> {
         let plate = self.plate.as_ref()?;
-        Some((plate.roots.as_ref()?, plate.home))
+        Some((plate.roots.as_ref()?, plate))
+    }
+    /// The foot, the middle and the top of a link, and after the last one the rim of a loose plate.
+    fn round(&self, p: &Pose, i: usize, k: usize) -> Option<Round<'_>> {
+        let n = self.links.len();
+        if i == n {
+            let plate = self.plate.as_ref().filter(|p| p.roots.is_none())?;
+            return Some(Round {
+                from: From::Rim(k),
+                touch: &plate.rim[k],
+                link: 0,
+                arm: p.turn[0] * plate.corner(k),
+                radius: EDGE,
+                size: [0.7 * plate.radius, 0.5 * plate.depth],
+            });
+        }
+        let (l, up) = (&self.links[i], 0.5 * k as f64);
+        let (from, touch, long) = match k {
+            0 if i == 0 && self.plate.is_some() => return None,
+            0 | 1 => (From::Stem(i, k), &l.touch[k], 0.5),
+            2 if i + 1 == n => (From::Top, &self.top, 0.25),
+            _ => return None,
+        };
+        let d = self.tree.diameter(l.from + up * l.long).max(0.02);
+        Some(Round {
+            from,
+            touch,
+            link: i,
+            arm: up * p.reach[i],
+            radius: 0.5 * d,
+            size: [long * l.long, d],
+        })
     }
 
     /// Every force of ground, water and air, with who gives it.
-    fn each(&self, p: &Pose, dt: f64, around: &Around, put: &mut impl FnMut(Force, From)) {
+    fn each(&self, p: &Pose, around: &Around, put: &mut impl FnMut(Force, From)) {
         let n = self.links.len();
-        for (i, l) in self.links.iter().enumerate() {
-            let [low, mid] = [0., 0.5].map(|s| s * p.reach[i]);
-            let foot = i == 0 && self.plate.is_some();
-            for (k, mut arm) in [low, mid].into_iter().enumerate() {
-                if k == 0 && foot {
-                    continue;
+        for i in 0..=n {
+            for round in (0..RIM).filter_map(|k| self.round(p, i, k)) {
+                if let Some(force) = self.stem(p, around, &round) {
+                    put(force, round.from);
                 }
-                if i + k == 0 {
-                    arm += self.stands;
-                }
-                let d = self
-                    .tree
-                    .diameter(l.from + 0.5 * k as f64 * l.long)
-                    .max(0.02);
-                let size = [0.5 * l.long, d];
-                let from = From::Stem(i, k);
-                self.stem(p, dt, around, i, arm, 0.5 * d, size, &l.touch[k], from, put);
             }
-            if i + 1 == n {
-                let d = self.tree.diameter(l.from + l.long).max(0.02);
-                let size = [0.25 * l.long, d];
-                self.stem(
-                    p,
-                    dt,
-                    around,
-                    i,
-                    p.reach[i],
-                    0.5 * d,
-                    size,
-                    &self.top,
-                    From::Top,
-                    put,
-                );
-            }
-            self.brush(p, dt, around, i, put);
-            self.fluids(p, dt, around, i, put);
-        }
-        if let Some(plate) = self.plate.as_ref().filter(|p| p.roots.is_none()) {
-            for (k, touch) in plate.rim.iter().enumerate() {
-                let arm = p.turn[0] * plate.corner(k);
-                let size = [0.7 * plate.radius, 0.5 * plate.depth];
-                self.stem(p, dt, around, 0, arm, EDGE, size, touch, From::Rim(k), put);
+            if i < n {
+                self.brush(p, around, i, put);
+                self.fluids(p, around, i, put);
             }
         }
     }
-    /// A round part of a size against the ground.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a stem, its touch and where the force goes"
-    )]
-    fn stem(
-        &self,
-        p: &Pose,
-        dt: f64,
-        around: &Around,
-        link: usize,
-        arm: DVec3,
-        radius: f64,
-        size: [f64; 2],
-        touch: &Touch,
-        from: From,
-        put: &mut impl FnMut(Force, From),
-    ) {
+    /// A round part against the ground.
+    fn stem(&self, p: &Pose, around: &Around, r: &Round) -> Option<Force> {
+        let (touch, link, radius) = (r.touch, r.link, r.radius);
+        let stands = r.from == From::Stem(0, 0);
+        let arm = if stands { r.arm + self.stands } else { r.arm };
         let (at, _) = p.point(link, arm);
-        let bed = around.bed(self.spot(from));
+        let bed = &around.beds[self.spot(r.from)];
         let deep = radius - (at - bed.at).dot(bed.normal);
         if deep <= 0. {
-            return;
+            return None;
         }
-        let area = size[0] * size[1];
+        let area = r.size[0] * r.size[1];
         let k = SOIL * area;
         let most = area * bed.bears(deep);
         let trial = k * (deep - touch.sunk).max(0.);
         let push = trial.min(most);
         // In a dent that it does not touch nothing holds it, and the solver has to know that.
-        let hard = if trial <= 0. {
-            0.
-        } else if trial < most {
-            k
-        } else {
-            0.7 * most / deep.max(1e-3)
+        let hard = match trial {
+            trial if trial <= 0. => 0.,
+            trial if trial < most => k,
+            _ => 0.7 * most / deep.max(1e-3),
         };
-        // Soil piles up in front of a log that rolls, so it pushes ahead of the
-        // axis, by up to half the length of the footprint.
+        // Soil or a stone piles up in front of a log that rolls, by up to half the footprint.
         let rolls = p.spin[link].cross(radius * bed.normal);
-        // A stone on the way does the same.
         let ahead = (0.5 * (2. * radius * (bed.rut + deep)).sqrt())
             .max(bed.rough)
             .min(0.5 * radius);
         let arm = arm - radius * bed.normal + ahead * rolls / (rolls.length() + 0.05);
         let (_, v) = p.point(link, arm);
-        let (f, falls) = rub(dt, bed.normal, push, bed.grip, k, touch.grip, v);
-        let normal = outer(bed.normal);
-        put(
-            Force {
-                link,
-                arm,
-                f: push * bed.normal + f,
-                falls: dt * hard * normal + falls,
-            },
-            from,
-        );
+        let (f, falls) = rub(p.dt, bed.normal, push, bed.grip, k, touch.grip, v);
+        let falls = p.dt * hard * outer(bed.normal) + falls;
+        Some(Force::new(link, arm, push * bed.normal + f, falls))
     }
-    fn brush(
-        &self,
-        p: &Pose,
-        dt: f64,
-        around: &Around,
-        i: usize,
-        put: &mut impl FnMut(Force, From),
-    ) {
+    fn brush(&self, p: &Pose, around: &Around, i: usize, put: &mut impl FnMut(Force, From)) {
         let l = &self.links[i];
         if l.limbs.count == 0. {
             return;
         }
         let mid = 0.5 * p.reach[i];
         let (at, _) = p.point(i, mid);
-        let bed = around.bed(self.spot(From::Limbs(i, 0)));
+        let bed = &around.beds[self.spot(From::Limbs(i, 0))];
         let high = (at - bed.at).dot(bed.normal);
         if high >= l.limbs.longest() {
             return;
@@ -1677,150 +1527,86 @@ impl Moving {
             if deep <= 0. || reach <= 0. {
                 continue;
             }
-            // The tip, up on the ground. With an arm as short as the bent limb the work of the
-            // force would not be that of its spring, and a log would roll to and fro for ever.
+            // The tip on the ground: with a shorter arm its work would not be that of the spring.
             let arm = mid + reach * way + deep * bed.normal;
             let (_, v) = p.point(i, arm);
-            // Broken limbs give no push back. The rest is a spring that loses
-            // work in twigs and needles.
-            let lag = lag(TWIGS, dt);
+            let into = -v.dot(bed.normal);
+            let lag = lag(TWIGS, p.dt);
             let felt = (deep - lag * v.dot(bed.normal)).max(0.);
             let [push, hard] = l.limbs.holds(k, felt, way.cross(bed.normal).length());
-            let into = -v.dot(bed.normal);
-            let slow = into.abs() + SLOW;
-            let (push, creaks) = (
-                push * (1. + CREAKS * into / slow),
-                push * CREAKS * SLOW / (slow * slow),
-            );
-            // What hooks in stays where it is until it is torn out. Without that memory a crown
-            // would creep down every slope.
-            let (f, falls) = rub(dt + lag, bed.normal, push, HOOKS, hard, l.hooks[k], v);
-            let hard = if felt > 0. { (dt + lag) * hard } else { 0. };
-            let hard = hard + creaks;
-            put(
-                Force {
-                    link: i,
-                    arm,
-                    f: push * bed.normal + f,
-                    falls: hard * outer(bed.normal) + falls,
-                },
-                From::Limbs(i, k),
-            );
+            let (push, creaks) = creaking(push, into);
+            // What hooks in stays there until it is torn out, or a crown would creep down every
+            // slope.
+            let (f, falls) = rub(p.dt + lag, bed.normal, push, HOOKS, hard, l.hooks[k], v);
+            let hard = if felt > 0. { (p.dt + lag) * hard } else { 0. };
+            let falls = (hard + creaks) * outer(bed.normal) + falls;
+            let force = Force::new(i, arm, push * bed.normal + f, falls);
+            put(force, From::Limbs(i, k));
         }
     }
-    fn fluids(
-        &self,
-        p: &Pose,
-        dt: f64,
-        around: &Around,
-        i: usize,
-        put: &mut impl FnMut(Force, From),
-    ) {
-        let l = &self.links[i];
+    fn fluids(&self, p: &Pose, around: &Around, i: usize, put: &mut impl FnMut(Force, From)) {
+        let (l, dt) = (&self.links[i], p.dt);
         let along = p.turn[i] * DVec3::Y;
         // Wind on what is above the water, at the middle of the limbs.
         let mid = 0.5 * p.reach[i];
         let (at, v) = p.point(i, mid);
-        let flow = around.water(i);
-        let wide = l.limbs.widest;
+        let flow = around.water[i];
         // Share of the limbs below the water.
-        let half = (wide * (1. - along.y * along.y).max(0.).sqrt() + 0.5 * l.long * along.y.abs())
-            .max(0.05);
+        let rises = l.limbs.widest * (1. - along.y * along.y).max(0.).sqrt();
+        let half = (rises + 0.5 * l.long * along.y.abs()).max(0.05);
         let under = flow.map_or(0., |w| (0.5 + 0.5 * (w.level - at.y) / half).clamp(0., 1.));
         let foliage = BARE_DRAG + (1. - BARE_DRAG) * l.leaves;
         let area = self.tree.crown_side(l.from, l.from + l.long) * l.limbs.left() * foliage;
-        if area > 0. {
-            for (share, fluid, dense, from) in [
-                (1. - under, around.wind(i), AIR, From::Wind(i)),
-                (
-                    under,
-                    flow.map_or(DVec3::ZERO, |w| w.speed),
-                    WATER,
-                    From::Water(i),
-                ),
-            ] {
-                if share <= 0. {
-                    continue;
-                }
-                let past = fluid - v;
-                let size = past.length();
-                let drag = 0.5 * dense * share * area * self.tree.drag(size, dense);
-                let f = drag * size * past;
-                put(
-                    Force {
-                        link: i,
-                        arm: mid,
-                        f,
-                        falls: 1.5 * drag * size * DMat3::IDENTITY,
-                    },
-                    from,
-                );
+        let past = flow.map_or(DVec3::ZERO, |w| w.speed);
+        for (share, fluid, dense, from) in [
+            (1. - under, around.wind[i], AIR, From::Wind),
+            (under, past, WATER, From::Water),
+        ] {
+            if area <= 0. || share <= 0. {
+                continue;
             }
+            let past = fluid - v;
+            let size = past.length();
+            let drag = 0.5 * dense * share * area * self.tree.drag(size, dense);
+            let falls = 1.5 * drag * size * DMat3::IDENTITY;
+            put(Force::new(i, mid, drag * size * past, falls), from);
         }
         let Some(flow) = flow else { return };
+        let (up, heavy) = (outer(DVec3::Y), WATER * self.gravity);
         if under > 0. && l.crown > 0. {
-            // Leaves and twigs weigh about what the stem does per volume. Those that
-            // broke still weigh on the stem, so they still lift it.
+            // Leaves and twigs weigh what the stem does per volume, and broken ones still hang on
+            // it.
             let volume = l.crown / self.tree.kind.green;
-            put(
-                Force {
-                    link: i,
-                    arm: mid,
-                    f: WATER * self.gravity * volume * under * DVec3::Y,
-                    falls: dt * WATER * self.gravity * volume * 0.5 / half * outer(DVec3::Y),
-                },
-                From::Water(i),
-            );
+            let f = heavy * volume * under * DVec3::Y;
+            let falls = dt * WATER * self.gravity * volume * 0.5 / half * up;
+            put(Force::new(i, mid, f, falls), From::Water);
         }
         for s in [0.25, 0.75] {
-            let arm = s * p.reach[i];
-            let (at, v) = p.point(i, arm);
-            let d = self.tree.diameter(l.from + s * l.long).max(1e-3);
-            self.wet(dt, i, arm, at, v, d, 0.5 * l.long, along, flow, put);
+            self.wet(p, i, s, flow, put);
         }
         if let Some(plate) = self.plate.as_ref().filter(|p| i == 0 && p.roots.is_none()) {
             // Water fills the pores of the plate, so only grains and wood float.
-            let (_, down, _) = plate.body();
-            let arm = down * along;
+            let arm = plate.body().1 * along;
             let (at, v) = p.point(0, arm);
             let deep = ((flow.level - at.y) / plate.radius + 0.5).clamp(0., 1.);
             let volume = plate.soil / 2650. + plate.wood / self.tree.kind.green;
             let area = PI * plate.radius * plate.radius * deep;
             let past = flow.speed - v;
             let drag = 0.5 * WATER * area * past.length();
-            put(
-                Force {
-                    link: 0,
-                    arm,
-                    f: WATER * self.gravity * volume * deep * DVec3::Y + drag * past,
-                    falls: 2. * drag * DMat3::IDENTITY
-                        + dt * WATER * self.gravity * volume / plate.radius * outer(DVec3::Y),
-                },
-                From::Water(0),
-            );
+            let f = heavy * volume * deep * DVec3::Y + drag * past;
+            let lifts = dt * WATER * self.gravity * volume / plate.radius * up;
+            let falls = 2. * drag * DMat3::IDENTITY + lifts;
+            put(Force::new(0, arm, f, falls), From::Water);
         }
     }
-    /// A piece of round stem in water: lift, drag and the water it takes along.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a stem, its touch and where the force goes"
-    )]
-    fn wet(
-        &self,
-        dt: f64,
-        link: usize,
-        arm: DVec3,
-        at: DVec3,
-        v: DVec3,
-        d: f64,
-        long: f64,
-        along: DVec3,
-        flow: Flow,
-        put: &mut impl FnMut(Force, From),
-    ) {
+    /// Half of a link in water, by its middle: lift, drag and the water it takes along.
+    fn wet(&self, p: &Pose, i: usize, s: f64, flow: Flow, put: &mut impl FnMut(Force, From)) {
+        let (l, dt) = (&self.links[i], p.dt);
+        let (arm, long, along) = (s * p.reach[i], 0.5 * l.long, p.turn[i] * DVec3::Y);
+        let (at, v) = p.point(i, arm);
+        let d = self.tree.diameter(l.from + s * l.long).max(1e-3);
         // A leaning piece dips in over its length as well.
-        let rises = 0.5 * long * along.y.abs();
-        let half = 0.5 * d + rises;
+        let half = 0.5 * d + 0.5 * long * along.y.abs();
         let deep = flow.level - (at.y - half);
         if deep <= 0. {
             return;
@@ -1829,36 +1615,20 @@ impl Moving {
         let [area, wide] = water::section(d, (deep / scale).min(d));
         let (volume, wide) = (area * long, wide * long / scale);
         let wet = (deep / (2. * half)).min(1.);
-        // Speed of the water past the piece, across it and along it. Drag 0.9
-        // across (Gippel 1996), a tenth of that along the bark.
+        // Drag 0.9 across (Gippel 1996), a tenth of that along the bark.
         let past = flow.speed - v;
         let across = DMat3::IDENTITY - outer(along);
         let past = across * past + 0.1 * past.dot(along) * along;
         let drag = 0.5 * WATER * 0.9 * d * long * wet * past.length();
-        // Water that has to move along weighs as much as what it displaces.
+        let f = WATER * self.gravity * volume * DVec3::Y + drag * past;
+        let falls = dt * WATER * self.gravity * wide * outer(DVec3::Y)
+            + 2. * drag * across
+            + 0.2 * drag * outer(along);
+        put(Force::new(i, arm, f, falls), From::Water);
+        // Water that has to move along only slows a change of speed.
         let taken = WATER * volume / dt;
-        put(
-            Force {
-                link,
-                arm,
-                f: WATER * self.gravity * volume * DVec3::Y + drag * past,
-                falls: dt * WATER * self.gravity * wide * outer(DVec3::Y)
-                    + 2. * drag * across
-                    + 0.2 * drag * outer(along),
-            },
-            From::Water(link),
-        );
-        // Added mass only slows a change of speed.
-        let before = self.speed_before(link, arm);
-        put(
-            Force {
-                link,
-                arm,
-                f: taken * (across * (before - v)),
-                falls: taken * across,
-            },
-            From::Water(link),
-        );
+        let f = taken * (across * (self.speed_before(i, arm) - v));
+        put(Force::new(i, arm, f, taken * across), From::Water);
     }
     /// Speed of a point at the start of the step.
     fn speed_before(&self, link: usize, arm: DVec3) -> DVec3 {
@@ -1869,8 +1639,7 @@ impl Moving {
         v + self.links[link].spin.cross(arm)
     }
 
-    /// Whether anything of it may come as close as `size` to a place: its stem, its limbs or
-    /// its plate.
+    /// Whether its stem, limbs or plate may come as close as `size` to a place.
     pub fn nears(&self, at: DVec3, size: f64) -> bool {
         let mut foot = self.at;
         self.links.iter().enumerate().any(|(i, l)| {
@@ -1887,21 +1656,16 @@ impl Moving {
             gap < size + own
         })
     }
-    /// Find the limbs that stick in a guest, and the sides of the plate once that is out of
-    /// its pit.
+    /// Find the limbs that stick in a guest, and the sides of a plate that is out of its pit.
     fn comb(&mut self, guests: &[Guest]) {
-        const STUB: f64 = 0.05;
         let mut combs = std::mem::take(&mut self.combs);
         combs.clear();
-        if !guests.is_empty()
-            && let Some(crown) = &self.fronds
-        {
+        if let Some(crown) = self.fronds.as_ref().filter(|_| !guests.is_empty()) {
             crown.touch(self, guests, &mut combs);
         }
         let mut foot = self.at;
         for (i, l) in self.links.iter().enumerate() {
             let way = l.long * l.axis();
-            let mid = foot + 0.5 * way;
             let plate = self.plate.as_ref().filter(|p| {
                 let out = p.roots.is_none() || self.plate_lift() > p.depth;
                 i == 0 && out && p.radius > 0.
@@ -1911,15 +1675,12 @@ impl Moving {
                 let hold = |combs: &mut Vec<Comb>, contact, start: DVec3, to: DVec3, reach: f64| {
                     let hit = |shape: &crate::around::Shape| shape.enters(g, start, to, reach);
                     let first = |a: (f64, DVec3), b: (f64, DVec3)| if b.0 < a.0 { b } else { a };
-                    let Some((far, out)) = g.shapes.iter().filter_map(hit).reduce(first) else {
+                    let hit = g.shapes.iter().filter_map(hit).reduce(first);
+                    // What comes at it from behind has no way in there.
+                    let Some((far, out)) = hit.filter(|(_, out)| -to.dot(*out) > 0.) else {
                         return;
                     };
-                    let arm = start + far * to - foot;
-                    // What comes at it from behind has no way in there.
-                    let into = -to.dot(out);
-                    if into <= 0. {
-                        return;
-                    }
+                    let (arm, into) = (start + far * to - foot, -to.dot(out));
                     combs.push(Comb {
                         link: i,
                         contact,
@@ -1932,25 +1693,18 @@ impl Moving {
                         guest,
                     });
                 };
-                if l.limbs.count > 0. && near(mid, 0.5 * l.long + l.limbs.longest()) {
+                let longest = l.limbs.longest();
+                if l.limbs.count > 0. && near(foot + 0.5 * way, 0.5 * l.long + longest) {
                     if g.is_tree() {
-                        self.comb_tree(i, [foot, way], (guest, g), STUB, &mut combs);
+                        self.comb_tree(i, [foot, way], (guest, g), &mut combs);
                     } else if self.tree.kind.palm == 0. {
                         for rung in 0..RUNGS {
                             let at = foot + (rung as f64 + 0.5) / RUNGS as f64 * way;
-                            if !near(at, l.limbs.longest()) {
-                                continue;
-                            }
-                            for (k, out) in Limbs::ways().enumerate() {
-                                let reach = l.limbs.at(rung, k);
-                                if reach > STUB {
-                                    hold(
-                                        &mut combs,
-                                        Contact::Limbs([rung, k]),
-                                        at,
-                                        l.turn * out,
-                                        reach,
-                                    );
+                            let limbs = l.limbs.rungs[rung].into_iter().zip(Limbs::ways());
+                            for (k, (reach, out)) in limbs.enumerate() {
+                                if reach > STUB && near(at, longest) {
+                                    let contact = Contact::Limbs([rung, k]);
+                                    hold(&mut combs, contact, at, l.turn * out, reach);
                                 }
                             }
                         }
@@ -1960,19 +1714,12 @@ impl Moving {
                     let middle = foot + l.turn * dvec3(0., -0.4 * plate.depth, 0.);
                     for k in 0..RIM - 1 {
                         let corner = foot + l.turn * plate.corner(k);
-                        // While still rooted, a rim corner only engages passing-body clod contact
-                        // once lifted clear of the root-plate topsoil depth.
-                        if plate.roots.is_some() && corner.y <= plate.home.y + plate.depth {
-                            continue;
+                        // While rooted, a side only meets what passes once it is clear of its pit.
+                        if plate.roots.is_none() || corner.y > plate.home.y + plate.depth {
+                            let to = corner - middle;
+                            let way = to.normalize_or_zero();
+                            hold(&mut combs, Contact::Plate, middle, way, to.length());
                         }
-                        let to = corner - middle;
-                        hold(
-                            &mut combs,
-                            Contact::Plate,
-                            middle,
-                            to.normalize_or_zero(),
-                            to.length(),
-                        );
                     }
                 }
             }
@@ -1980,201 +1727,136 @@ impl Moving {
         }
         self.combs = combs;
     }
-    /// Catch another tree's stem across the full branch whorl so it hangs up and breaks limbs
-    /// instead of slipping between discrete rays or getting kicked sideways.
+    /// Catch another stem across the full whorls of a link, so that it does not slip between rays.
     fn comb_tree(
         &self,
         i: usize,
         [foot, way]: [DVec3; 2],
         (guest, g): (usize, &Guest),
-        stub: f64,
         combs: &mut Vec<Comb>,
     ) {
         let l = &self.links[i];
-        let Some(shape) = g.shapes.first() else {
-            return;
-        };
-        let Form::Round {
-            low,
-            high,
-            radius: bar_r,
-        } = shape.form
+        let Some((
+            shape,
+            Form::Round {
+                low,
+                high,
+                radius: bar,
+            },
+        )) = g.shapes.first().map(|s| (s, s.form))
         else {
             return;
         };
         let turn = g.turn * shape.turn;
-        let a = g.at + turn * low;
-        let b = g.at + turn * high;
-        let seg = b - a;
+        let (a, b) = (g.at + turn * low, g.at + turn * high);
+        let (seg, axis) = (b - a, l.axis());
         let seg_sq = seg.length_squared();
-        let axis = l.axis();
-        let half_rung = 0.5 * l.long / RUNGS as f64;
+        let half = 0.5 * l.long / RUNGS as f64;
         let upright = axis.y > 0.5;
         for rung in 0..RUNGS {
-            let rung_at = foot + (rung as f64 + 0.5) / RUNGS as f64 * way;
-            let da = (a - rung_at).dot(axis);
-            let db = (b - rung_at).dot(axis);
+            let at = foot + (rung as f64 + 0.5) / RUNGS as f64 * way;
+            let (da, db) = ((a - at).dot(axis), (b - at).dot(axis));
             let s = if (db - da).abs() > 1e-6 {
-                (-da / (db - da)).clamp(0., 1.)
+                -da / (db - da)
             } else {
-                ((rung_at - a).dot(seg) / seg_sq.max(1e-9)).clamp(0., 1.)
+                (at - a).dot(seg) / seg_sq.max(1e-9)
             };
-            let q = a + s * seg;
-            let dy = (q - rung_at).dot(axis);
-            if dy.abs() > half_rung + bar_r {
-                continue;
-            }
-            let rel = (q - rung_at) - dy * axis;
+            let q = a + s.clamp(0., 1.) * seg;
+            let dy = (q - at).dot(axis);
+            let rel = (q - at) - dy * axis;
             let dist = rel.length();
             let local = l.turn.conjugate() * rel;
             let sector = (local.z.atan2(local.x) / (2. * PI) * WAYS as f64).round() as i32;
             let k = sector.rem_euclid(WAYS as i32) as usize;
-            let reach = l.limbs.at(rung, k);
-            if reach <= stub || dist >= reach + bar_r {
+            let reach = l.limbs.rungs[rung][k];
+            if dy.abs() > half + bar || reach <= STUB || dist >= reach + bar {
                 continue;
             }
-            let arm = q - foot;
-            let g_vel = g.speed(q);
+            let (arm, speed) = (q - foot, g.speed(q));
+            let past = speed - self.speed_before(i, arm);
+            let fast = past.length();
+            let cover = ((reach + bar - dist) / (0.5 * reach).max(0.25)).clamp(0., 1.);
+            let hit = (0.25 * (reach + bar - dist)).min(half);
             let (out, deep, across) = if upright {
-                // Horizontal branches carry a falling stem from underneath and break if overloaded;
-                // a flatter stem sweeps across more of the whorl depth than a nearly vertical one.
+                // Level limbs carry a falling stem from below, a flat one on more of them.
                 let flat = (1. - (seg.y / seg_sq.sqrt().max(1e-9)).abs()).clamp(0., 1.);
-                let v_deep = (bar_r + 0.5 * half_rung * flat - dy).clamp(0., half_rung);
-                let cover = ((reach + bar_r - dist) / (0.5 * reach).max(0.25)).clamp(0., 1.);
-                (-DVec3::Y, cover * v_deep, 1.)
+                let under = (bar + 0.5 * half * flat - dy).clamp(0., half);
+                (-DVec3::Y, cover * under, 1.)
             } else if (turn * DVec3::Y).y > 0.5 {
-                // Branches of a falling crown sweep an upright neighbour in the fall direction
-                // while moving, and hang vertically once the crown slows down.
-                let v_rel = g_vel - self.speed_before(i, arm);
-                let speed = v_rel.length();
-                let sweep = (speed / 0.25).clamp(0., 1.);
-                let cover = ((reach + bar_r - dist) / (0.5 * reach).max(0.25)).clamp(0., 1.);
-                let way = (DVec3::Y + sweep * v_rel.normalize_or_zero()).normalize_or(DVec3::Y);
-                let rest = (0.25 * bar_r * cover).min(0.25 * half_rung);
-                let hit = (0.25 * (reach + bar_r - dist)).min(half_rung);
+                // Those of a falling crown sweep an upright neighbour along, and hang down once it
+                // slows.
+                let sweep = (fast / 0.25).clamp(0., 1.);
+                let way = (DVec3::Y + sweep * past.normalize_or_zero()).normalize_or(DVec3::Y);
+                let rest = (0.25 * bar * cover).min(0.25 * half);
                 (way, rest + sweep * (hit - rest), 0.5)
+            } else if fast >= 0.25 {
+                // They oppose their motion through a fallen log.
+                (past / fast, hit, 0.5)
             } else {
-                // Branches of a falling crown oppose their motion through a fallen log.
-                let v_rel = g_vel - self.speed_before(i, arm);
-                let speed = v_rel.length();
-                if speed < 0.25 {
-                    continue;
-                }
-                let deep = (0.25 * (reach + bar_r - dist)).min(half_rung);
-                (v_rel / speed, deep, 0.5)
-            };
-            if deep <= 0. {
                 continue;
-            }
-            combs.push(Comb {
-                link: i,
-                contact: Contact::Limbs([rung, k]),
-                arm,
-                out,
-                deep,
-                across,
-                lever: dist.min(reach),
-                speed: g_vel,
-                guest,
-            });
-            if upright && dist < 0.5 * reach {
-                // Near the stem, a falling tree and its crown load the adjacent whorl branches too.
-                for side in [(k + WAYS - 1) % WAYS, (k + 1) % WAYS] {
-                    let side_reach = l.limbs.at(rung, side);
-                    if side_reach > stub && dist < side_reach + bar_r {
-                        combs.push(Comb {
-                            link: i,
-                            contact: Contact::Limbs([rung, side]),
-                            arm,
-                            out,
-                            deep,
-                            across,
-                            lever: dist.min(side_reach),
-                            speed: g_vel,
-                            guest,
-                        });
-                    }
+            };
+            // Near the stem it loads the limbs beside them too.
+            let sides = [k, (k + WAYS - 1) % WAYS, (k + 1) % WAYS];
+            let many = if upright && dist < 0.5 * reach { 3 } else { 1 };
+            for &side in sides[..many].iter().filter(|_| deep > 0.) {
+                let reach = l.limbs.rungs[rung][side];
+                if reach > STUB && dist < reach + bar {
+                    combs.push(Comb {
+                        link: i,
+                        contact: Contact::Limbs([rung, side]),
+                        arm,
+                        out,
+                        deep,
+                        across,
+                        lever: dist.min(reach),
+                        speed,
+                        guest,
+                    });
                 }
             }
         }
     }
-    /// The force on limbs that a guest presses, and how deep they are in there at the end of
-    /// the step.
-    fn combed(&self, p: &Pose, dt: f64, c: &Comb) -> (Force, f64) {
+    /// The force on limbs that a guest presses, and how deep they are in there after the step.
+    fn combed(&self, p: &Pose, c: &Comb) -> (Force, f64) {
         let (_, v) = p.point(c.link, c.arm);
         let past = v - c.speed;
-        let deep = (c.deep - dt * past.dot(c.out)).max(0.);
-        // Limbs damp with TWIGS; a soil clod scales with its own mass (quarter-critical) so a
-        // light stump does not meet an overdamped wall on a fast grazing touch.
-        let tau = if matches!(c.contact, Contact::Frond(_)) {
-            0.02 + 0.016 * c.lever
-        } else if matches!(c.contact, Contact::Limbs(_)) {
-            TWIGS
-        } else {
-            0.5 * (self.mass() / CLOD[0]).sqrt()
+        let deep = (c.deep - p.dt * past.dot(c.out)).max(0.);
+        // A clod is damped by the mass of the tree, or a light stump would meet a wall.
+        let tau = match c.contact {
+            Contact::Frond(_) => 0.02 + 0.016 * c.lever,
+            Contact::Limbs(_) => TWIGS,
+            Contact::Plate => 0.5 * (self.mass() / CLOD[0]).sqrt(),
         };
-        let lag = lag(tau, dt);
+        let lag = lag(tau, p.dt);
         let felt = (deep - lag * past.dot(c.out)).max(0.);
-        let [push, hard] = match c.contact {
-            Contact::Frond(i) => self
-                .fronds
-                .as_ref()
-                .expect("a frond contact has a crown")
-                .load(i, c, felt),
-            Contact::Limbs([rung, way]) if c.lever > 0. => self.links[c.link]
-                .limbs
-                .bears_at(rung, way, c.lever, felt, c.across),
+        let crown = || self.fronds.as_ref().expect("a frond contact has a crown");
+        let mut stretched = DVec3::ZERO;
+        let ([push, hard], grip) = match c.contact {
+            Contact::Frond(i) => {
+                stretched = crown().drag(i, c);
+                (crown().load(i, c, felt), 0.5 * HOOKS)
+            }
             Contact::Limbs([rung, way]) => {
-                self.links[c.link].limbs.bears(rung, way, felt, c.across)
+                let limbs = &self.links[c.link].limbs;
+                let bears = limbs.bears(rung, way, c.lever, felt, c.across);
+                (bears, if c.lever > 0. { 0.5 * HOOKS } else { HOOKS })
             }
-            Contact::Plate => {
-                let [hard, most] = CLOD;
-                if hard * felt < most {
-                    [hard * felt, hard]
-                } else {
-                    [most, 0.]
-                }
-            }
+            Contact::Plate => (yielding(CLOD[0] * felt, CLOD[0], CLOD[1]), SLIDES),
         };
-        let (push, creaks) = if c.lever > 0. && matches!(c.contact, Contact::Limbs(_)) {
-            let into = -past.dot(c.out);
-            let slow = into.abs() + SLOW;
-            (
-                push * (1. + CREAKS * into / slow),
-                push * CREAKS * SLOW / (slow * slow),
-            )
-        } else {
-            (push, 0.)
+        let (push, creaks) = match c.contact {
+            Contact::Limbs(_) if c.lever > 0. => creaking(push, -past.dot(c.out)),
+            _ => (push, 0.),
         };
-        let grip = if c.lever > 0. {
-            0.5 * HOOKS
-        } else if matches!(c.contact, Contact::Plate) {
-            SLIDES
-        } else {
-            HOOKS
-        };
-        let stretched = if let Contact::Frond(i) = c.contact {
-            self.fronds
-                .as_ref()
-                .expect("a frond contact has a crown")
-                .drag(i, c)
-        } else {
-            DVec3::ZERO
-        };
-        let (f, falls) = rub(dt, c.out, push, grip, hard, stretched, past);
-        let hard = if felt > 0. { (dt + lag) * hard } else { 0. } + creaks;
-        let force = Force {
-            link: c.link,
-            arm: c.arm,
-            f: push * c.out + f,
-            falls: hard * outer(c.out) + falls,
-        };
-        (force, deep)
+        let (f, falls) = rub(p.dt, c.out, push, grip, hard, stretched, past);
+        let hard = if felt > 0. { (p.dt + lag) * hard } else { 0. } + creaks;
+        let falls = hard * outer(c.out) + falls;
+        (Force::new(c.link, c.arm, push * c.out + f, falls), deep)
     }
 
-    fn meets(&self, p: &Pose, dt: f64, g: &Guest, put: &mut impl FnMut(Force, DVec3, Bump)) {
+    fn meets(&self, p: &Pose, g: &Guest, put: &mut impl FnMut(Force, DVec3, Bump)) {
         /// Speed at which a stem comes out of a shape in which it should not be, m/s.
         const EASES: f64 = 0.3;
+        let dt = p.dt;
         if g.name & Guest::LIMBS != 0 {
             return;
         }
@@ -2206,36 +1888,27 @@ impl Moving {
                     let way = g.turn * shape.turn * out;
                     let (_, v) = p.point(i, arm);
                     let past = v - g.speed(from);
-                    // The guest is where it was at the start of the step and the stem where it
-                    // will be at the end, so that is moved back, a light one by half.
+                    // The guest is where the step began and the stem where it ends, so that is
+                    // moved back.
                     let own = 0.05 * (g.mass().min(self.mass()) / k).sqrt();
-                    // Nothing gets deeper than it is pushed. Where the shape says so all at
-                    // once, as another side of the box is the way out now, that would give
+                    // Nothing gets deeper than it is pushed, or another way out of a box would give
                     // work that nobody has done. What is too deep comes out at a crawl.
                     let done = old.map_or(0., |b| b.pressed * (b.hard / k).sqrt());
                     let closing = EASES - past.dot(way);
                     let pressed = deep.min(done + dt * closing).max(0.);
                     let back = own - lag(own, dt);
                     let deep = (pressed + back * v.dot(way)).max(0.);
-                    // A free piece can outrun the guest. At the earlier
-                    // time too, only their relative approach could have
-                    // deepened the dent. Rewinding the piece alone can
-                    // otherwise load a spring they have already left.
+                    // A free piece can outrun the guest, and must not load a spring that it has
+                    // left.
                     let deep = if self.plate.is_none() && !g.is_tree() {
                         deep.min((done + (dt - back) * closing).max(0.))
                     } else {
                         deep
                     };
-                    // Metal and wood give way and stay so. They let go over a shorter way than
-                    // the one that they were pressed in. Bark between two stems crushes no deeper
-                    // than its own thickness; solid wood beneath it springs back.
-                    let dent = old.map_or(0., |b| {
-                        if b.parted {
-                            deep + b.most - b.deep
-                        } else {
-                            b.most
-                        }
-                    });
+                    // Metal and wood stay bent and let go over a shorter way. Bark between two
+                    // stems crushes no deeper than it is thick.
+                    let parted = |b: &Bump| deep + b.most - b.deep;
+                    let dent = old.map_or(0., |b| if b.parted { parted(b) } else { b.most });
                     let dent = if g.is_tree() { dent.min(EDGE) } else { dent };
                     let most = old.map_or(0., |b| dent * (1.5 * b.came.dot(out)).clamp(0., 1.));
                     let (rests, hard) = if deep >= most {
@@ -2262,29 +1935,18 @@ impl Moving {
                         parted: false,
                     };
                     let (f, falls) = rub(dt, way, push, shape.grip, k, DVec3::ZERO, past);
-                    let force = Force {
-                        link: i,
-                        arm,
-                        f: push * way + f,
-                        falls: hard * outer(way) + falls,
-                    };
-                    put(force, from, bump);
+                    let falls = hard * outer(way) + falls;
+                    put(Force::new(i, arm, push * way + f, falls), from, bump);
                 };
             if let Form::Box { .. } = shape.form {
-                // All links together have one push of one box, by the way out from where
-                // they are nearest to it.
-                let radius = |i: usize| {
-                    0.5 * self
-                        .tree
-                        .diameter(self.links[i].from + 0.5 * self.links[i].long)
-                };
+                // All links have one push of one box, by the way out from where they are nearest to
+                // it.
                 let ways = links.clone().map(|i| (i, shape.way_out(g, ends(i))));
                 let Some((i, (far, out))) = ways.reduce(|a, b| if b.1.0 < a.1.0 { b } else { a })
                 else {
                     continue;
                 };
-                // What is past the middle leaves by the way by which it came in. At the
-                // first touch that is where it comes from, if it is fast.
+                // What is past the middle leaves by the way by which it came in.
                 let mid = 0.5 * (p.foot[i] + p.foot[i + 1]);
                 let past = g.speed(mid) - p.point(i, mid - p.foot[i]).1;
                 let came = old.map(|b| b.came).or_else(|| {
@@ -2295,29 +1957,18 @@ impl Moving {
                 let out = came.filter(|_| holds).unwrap_or(out);
                 let mut sum = Press::default();
                 for i in links {
-                    shape.press(
-                        g,
-                        ends(i),
-                        self.links[i].from + cut(i)[0],
-                        radius(i),
-                        (out, holds),
-                        &mut sum,
-                    );
+                    let l = &self.links[i];
+                    let radius = 0.5 * self.tree.diameter(l.from + 0.5 * l.long);
+                    let low = l.from + cut(i)[0];
+                    shape.press(g, ends(i), low, radius, (out, holds), &mut sum);
                 }
                 let Some([deep, share, height]) = sum.mean() else {
                     continue;
                 };
                 let (i, up) = self.link_at(height);
                 let arm = up * (p.turn[i] * DVec3::Y);
-                touch(
-                    i,
-                    arm,
-                    p.point(i, arm).0,
-                    out,
-                    deep,
-                    share * shape.stiff,
-                    holds,
-                );
+                let (from, stiff) = (p.point(i, arm).0, share * shape.stiff);
+                touch(i, arm, from, out, deep, stiff, holds);
                 continue;
             }
             for i in links {
@@ -2335,7 +1986,7 @@ impl Moving {
             }
         }
     }
-    fn pulls(&self, p: &Pose, dt: f64, c: &Cable, guests: &[Guest]) -> Option<(Force, f64, DVec3)> {
+    fn pulls(&self, p: &Pose, c: &Cable, guests: &[Guest]) -> Option<(Force, f64, DVec3)> {
         let (link, up) = self.link_at(c.on);
         let arm = p.turn[link] * dvec3(0., up, 0.);
         let (at, v) = p.point(link, arm);
@@ -2357,37 +2008,26 @@ impl Moving {
         if stretch <= 0. || pull <= 0. {
             return None;
         }
-        let (pull, hard) = if pull > c.most {
-            (c.most, 0.)
+        let hard = if pull > c.most {
+            0.
         } else {
-            (pull, c.stiff * (dt + lag))
+            c.stiff * (p.dt + lag)
         };
-        let side = pull / far * dt;
-        let x = Force {
-            link,
-            arm,
-            f: pull * way,
-            falls: hard * outer(way) + side * (DMat3::IDENTITY - outer(way)),
-        };
-        Some((x, pull, end))
+        let pull = pull.min(c.most);
+        let falls = hard * outer(way) + pull / far * p.dt * (DMat3::IDENTITY - outer(way));
+        Some((Force::new(link, arm, pull * way, falls), pull, end))
     }
 
     /// Book what was given and remember what gave way.
-    fn keep(
-        &mut self,
-        p: &Pose,
-        dt: f64,
-        around: &Around,
-        guests: &mut [Guest],
-        cables: &mut [Cable],
-    ) {
-        let mut books = self.books;
+    fn keep(&mut self, p: &Pose, Met(around, guests, cables): &mut Met) {
+        let (dt, mut books) = (p.dt, self.books);
         books.weight -= self.mass() * self.gravity * dt * DVec3::Y;
         let mut above = DVec3::ZERO;
         for i in (1..self.links.len()).rev() {
-            let (moment, _, over, slips) = self.joint(p, dt, i, above);
+            let (moment, _, over, slips) = self.joint(p, i, above);
             above = moment;
-            let below = p.turn[i - 1].conjugate();
+            let (below, cut) = (p.turn[i - 1].conjugate(), self.sawn_at(i).copied());
+            let bend = between(p.turn[i - 1], p.turn[i]);
             let l = &mut self.links[i];
             l.set += below * over;
             // Split in two halves, a stem bends as far with half the strain in its fibres.
@@ -2395,23 +2035,11 @@ impl Moving {
                 l.spared += below * (0.5 * over);
             }
             l.bent = l.bent.max((l.set - l.spared).length());
-            if l.tear.is_none()
-                && let Some(cut) = self
-                    .sawn
-                    .as_ref()
-                    .filter(|c| (c.height - l.from).abs() < 1e-5)
-                && cut.yields(between(p.turn[i - 1], p.turn[i]))
-            {
-                l.tear = Some(Tear {
-                    open: 0.,
-                    most: 0.,
-                    parts: cut.parts,
-                    way: cut.axis,
-                    energy: 0.5 * moment.length() * between(p.turn[i - 1], p.turn[i]).length(),
-                });
+            if let Some(cut) = cut.filter(|c| l.tear.is_none() && c.yields(bend)) {
+                let energy = 0.5 * moment.length() * bend.length();
+                l.tear = Some(Tear::new(cut.parts, cut.axis, energy));
             }
             if let Some(tear) = &mut l.tear {
-                let bend = between(p.turn[i - 1], p.turn[i]);
                 tear.open = bend.length();
                 tear.most = tear.most.max(tear.open);
                 tear.way = bend.normalize_or(tear.way);
@@ -2422,12 +2050,12 @@ impl Moving {
         let mut pushed = [DVec3::ZERO; MOST];
         let mut given: Vec<(From, DVec3, DVec3, DVec3)> = vec![];
         let mut wet = [DVec3::ZERO; MOST];
-        self.each(p, dt, around, &mut |x, from| {
+        self.each(p, around, &mut |x, from| {
             let (at, v) = p.point(x.link, x.arm);
             pushed[x.link] += dt * x.f;
             match from {
-                From::Wind(_) => books.wind += dt * x.f,
-                From::Water(_) => {
+                From::Wind => books.wind += dt * x.f,
+                From::Water => {
                     books.water += dt * x.f;
                     wet[x.link] += dt * x.f;
                 }
@@ -2448,7 +2076,7 @@ impl Moving {
         let mut bumps: Vec<Bump> = vec![];
         for g in guests.iter_mut() {
             let mut sum = [DVec3::ZERO; 2];
-            self.meets(p, dt, g, &mut |x, from, bump| {
+            self.meets(p, g, &mut |x, from, bump| {
                 let same = |b: &&mut Bump| (b.guest, b.shape) == (bump.guest, bump.shape);
                 match bumps.iter_mut().find(same) {
                     Some(b) if b.most < bump.most => *b = bump,
@@ -2474,46 +2102,37 @@ impl Moving {
         };
         for i in 0..self.combs.len() {
             let c = self.combs[i];
-            let (x, deep) = self.combed(p, dt, &c);
+            let (x, deep) = self.combed(p, &c);
             let g = &mut guests[c.guest];
             let j = dt * x.f;
             pushed[c.link] += j;
             books.guests += j;
             let from = p.foot[c.link] + c.arm;
             g.take([-j, -(from - g.at).cross(j)]);
-            if matches!(c.contact, Contact::Frond(_)) {
+            let (bed, turn) = (self.spot(From::Limbs(c.link, 0)), p.turn[c.link]);
+            let link = &mut self.links[c.link];
+            if let (Contact::Frond(_), Some(crown)) = (c.contact, &mut self.fronds) {
                 let relative = c.speed - p.point(c.link, c.arm).1;
-                let turn = p.turn[c.link];
-                let at = p.foot[c.link] - turn * (self.links[c.link].from * DVec3::Y);
-                let bed = around.bed(self.spot(From::Limbs(c.link, 0)));
-                self.fronds
-                    .as_mut()
-                    .expect("a frond contact has a crown")
-                    .press(&c, deep, x.f, relative, dt, (at, turn, bed));
+                let at = p.foot[c.link] - turn * (link.from * DVec3::Y);
+                let place = (at, turn, &around.beds[bed]);
+                crown.press(&c, deep, x.f, relative, dt, place);
             }
             if let Contact::Limbs([rung, way]) = c.contact {
-                if c.lever > 0. {
-                    self.links[c.link]
-                        .limbs
-                        .bend_at(rung, way, c.lever, deep, c.across);
-                } else {
-                    self.links[c.link].limbs.bend(rung, way, deep, c.across);
-                }
+                link.limbs.bend(rung, way, c.lever, deep, c.across);
                 aside(c.link, way, deep * c.out);
             }
         }
         for c in cables.iter_mut() {
             c.pull = 0.;
             let long = c.long - c.winds * dt;
-            if let Some((x, pull, end)) = self.pulls(p, dt, c, guests) {
+            if let Some((x, pull, end)) = self.pulls(p, c, guests) {
                 c.pull = pull;
                 pushed[x.link] += dt * x.f;
                 books.cable += dt * x.f;
                 if let Some(g) = c.guest {
                     let g = &mut guests[g];
                     let j = -dt * x.f;
-                    let arm = end - g.at;
-                    g.take([j, arm.cross(j)]);
+                    g.take([j, (end - g.at).cross(j)]);
                 }
             }
             if c.pull < c.most {
@@ -2521,29 +2140,21 @@ impl Moving {
             }
         }
         for i in 1..self.links.len() {
-            if self
-                .sawn
-                .is_some_and(|c| (c.height - self.links[i].from).abs() < 1e-5)
-            {
-                let reaction = self.dragged(p, dt, i, &pushed);
+            if self.sawn_at(i).is_some() {
+                let reaction = self.dragged(p, i, &pushed);
                 self.load_cut(i, p.turn[i - 1] * DVec3::Y, reaction);
-            } else if let Some(tear) = self.links[i].tear
-                && self.dragged(p, dt, i, &pushed).length() > self.fibres(i, &tear)
+            } else if let Some(mut tear) = self.links[i].tear
+                && self.dragged(p, i, &pushed).length() > self.fibres(i, &tear)
             {
-                self.links[i].tear = Some(Tear {
-                    most: tear.parts,
-                    ..tear
-                });
+                tear.most = tear.parts;
+                self.links[i].tear = Some(tear);
             }
         }
-        if let Some(plate) = &mut self.plate
+        if let Some(([f, m], ..)) = self.rooted(p)
+            && let Some(plate) = &mut self.plate
             && let Some(roots) = &mut plate.roots
         {
             let (moved, turn) = (p.foot[0] - plate.home, DMat3::from_quat(p.turn[0]));
-            let (a, k) = roots.answer_and_slope(moved, &turn);
-            let extra = if self.calming { lag(self.lag, dt) } else { 0. };
-            let f = a.force - extra * (k.moves * p.speed[0] + k.across * p.spin[0]);
-            let m = a.moment - extra * (k.across.transpose() * p.speed[0] + k.turns * p.spin[0]);
             books.roots += dt * f;
             books.roots_moment += dt * (m + moved.cross(f));
             roots.keep(moved, &turn);
@@ -2553,7 +2164,7 @@ impl Moving {
                 plate.roots = None;
                 for k in 0..RIM {
                     // It lies as deep as it is, and nothing throws it out.
-                    let bed = around.bed(2 * self.links.len() + 1 + k);
+                    let bed = &around.beds[2 * self.links.len() + 1 + k];
                     let high = p.foot[0] + p.turn[0] * plate.corner(k) - bed.at;
                     plate.rim[k].sunk = (EDGE - high.dot(bed.normal)).max(0.);
                 }
@@ -2563,46 +2174,38 @@ impl Moving {
         }
         // What the ground remembers, contact by contact.
         for (from, at, j, v) in given {
-            let bed = around.bed(self.spot(from));
+            let spot = self.spot(from);
+            let bed = &around.beds[spot];
             let push = j.dot(bed.normal) / dt;
             let along = match from {
                 From::Stem(i, _) | From::Limbs(i, _) => p.turn[i] * DVec3::Y,
                 From::Top => p.turn[self.links.len() - 1] * DVec3::Y,
                 _ => DVec3::ZERO,
             };
-            let touch = match from {
-                From::Stem(i, k) => &mut self.links[i].touch[k],
-                From::Rim(k) => &mut self.plate.as_mut().expect("a plate").rim[k],
-                From::Top => &mut self.top,
-                From::Limbs(i, k) => {
-                    let l = &mut self.links[i];
-                    let way = p.turn[i] * Limbs::ways().nth(k).expect("a way");
-                    let (mid, _) = p.point(i, 0.5 * p.reach[i]);
-                    let high = (mid - bed.at).dot(bed.normal);
-                    let deep = -(high + l.limbs.reach[k] * way.dot(bed.normal));
-                    let across = way.cross(bed.normal).length();
-                    let hard = l.limbs.holds(k, deep, across)[1];
-                    if hard > 0. {
-                        let far = (l.hooks[k] + dt * v).reject_from_normalized(bed.normal);
-                        hooks[i][k] = far.clamp_length_max(HOOKS * push / hard);
-                    }
-                    l.limbs.keep(k, deep, across);
-                    aside(i, k, deep.max(0.) * bed.normal);
-                    let wide = l.limbs.widest;
-                    l.brush.size = [l.long, wide];
-                    &mut l.brush
+            let touch = if let From::Limbs(i, k) = from {
+                let l = &mut self.links[i];
+                let way = p.turn[i] * Limbs::ways().nth(k).expect("a way");
+                let (mid, _) = p.point(i, 0.5 * p.reach[i]);
+                let high = (mid - bed.at).dot(bed.normal);
+                let deep = -(high + l.limbs.reach[k] * way.dot(bed.normal));
+                let across = way.cross(bed.normal).length();
+                let hard = l.limbs.holds(k, deep, across)[1];
+                if hard > 0. {
+                    let far = (l.hooks[k] + dt * v).reject_from_normalized(bed.normal);
+                    hooks[i][k] = far.clamp_length_max(HOOKS * push / hard);
                 }
-                From::Wind(_) | From::Water(_) => continue,
+                l.limbs.keep(k, deep, across);
+                aside(i, k, deep.max(0.) * bed.normal);
+                l.brush.size = [l.long, l.limbs.widest];
+                &mut l.brush
+            } else {
+                let touch = self.touch_mut(spot).expect("what gave it is there");
+                touch.grip = -(j / dt - push * bed.normal);
+                touch
             };
             touch.gave += j;
             touch.long += dt;
-            touch.at = at;
-            touch.speed = v;
-            touch.along = along;
-            if matches!(from, From::Limbs(..)) {
-                continue;
-            }
-            touch.grip = -(j / dt - push * bed.normal);
+            (touch.at, touch.speed, touch.along) = (at, v, along);
         }
         for ((l, press), hooks) in self.links.iter_mut().zip(press).zip(hooks) {
             l.hooks = hooks;
@@ -2616,15 +2219,14 @@ impl Moving {
         self.sink(p, around);
         self.books = books;
     }
-    /// Force that the stem below a joint has on all above it in a step, N, from how that changed
-    /// its speed and from what else pushed it.
-    fn dragged(&self, p: &Pose, dt: f64, joint: usize, pushed: &[DVec3; MOST]) -> DVec3 {
+    /// Force that the stem below a joint has on all above it, N, from how its speed changed.
+    fn dragged(&self, p: &Pose, joint: usize, pushed: &[DVec3; MOST]) -> DVec3 {
         let all = self.links.iter().enumerate().skip(joint).map(|(k, l)| {
             let now = p.point(k, p.turn[k] * dvec3(0., l.centre, 0.)).1;
             let was = self.speed_before(k, l.centre * l.axis());
-            l.mass * (now - was + dt * self.gravity * DVec3::Y) - pushed[k]
+            l.mass * (now - was + p.dt * self.gravity * DVec3::Y) - pushed[k]
         });
-        all.sum::<DVec3>() / dt
+        all.sum::<DVec3>() / p.dt
     }
     /// The most that the fibres of a break bear, N.
     fn fibres(&self, joint: usize, tear: &Tear) -> f64 {
@@ -2632,12 +2234,10 @@ impl Moving {
         let shear = SHEARS * self.tree.kind.rupture * self.tree.sound();
         self.tough * shear * area * tear.holds()
     }
-    /// A transverse reaction can split the wood along the grain before
-    /// the hinge yields, or tear what still holds after it starts to bend.
+    /// A reaction across can split the wood before the hinge yields, or tear what still holds.
     pub(crate) fn load_cut(&mut self, joint: usize, normal: DVec3, reaction: DVec3) {
+        let damage = self.links[joint].damage();
         let cut = self.sawn.as_mut().expect("only at the cut");
-        let tear = &mut self.links[joint].tear;
-        let damage = tear.map_or(0., |t| t.most / t.parts);
         if damage >= 1. {
             return;
         }
@@ -2647,64 +2247,30 @@ impl Moving {
         let held = capacity * (1. - damage);
         let crushed = reaction.dot(normal).abs() > CRUSHES * held;
         if across > SPLITS * held || crushed {
-            // Pulling out the last stretched fibres parts the hinge. A
-            // longitudinal split must also overload the sound wood above.
+            // A split must also overload the sound wood above.
             cut.split |= across > SPLITS * capacity;
-            let torn = tear.get_or_insert(Tear {
-                open: 0.,
-                most: 0.,
-                parts: cut.parts,
-                way: cut.axis,
-                energy: 0.5 * reaction.length() * self.tree.diameter(cut.height) * 0.01,
-            });
+            let energy = 0.5 * reaction.length() * self.tree.diameter(cut.height) * 0.01;
+            let new = Tear::new(cut.parts, cut.axis, energy);
+            let torn = self.links[joint].tear.get_or_insert(new);
             torn.most = torn.parts;
         }
     }
     fn sink(&mut self, p: &Pose, around: &Around) {
-        let tree = self.tree;
-        let foot = self.plate.is_some();
-        let settle = |touch: &mut Touch, spot: usize, at: DVec3, radius: f64, size: [f64; 2]| {
-            let bed: &Bed = around.bed(spot);
-            let deep = radius - (at - bed.at).dot(bed.normal);
-            let area = size[0] * size[1];
-            let k = SOIL * area;
+        for (i, k) in (0..=self.links.len()).flat_map(|i| (0..RIM).map(move |k| (i, k))) {
+            let Some(round) = self.round(p, i, k) else {
+                continue;
+            };
+            let (spot, size) = (self.spot(round.from), round.size);
+            let bed = &around.beds[spot];
+            let (at, _) = p.point(round.link, round.arm);
+            let deep = round.radius - (at - bed.at).dot(bed.normal);
+            let touch = self.touch_mut(spot).expect("it is round there");
             touch.size = size;
-            if deep <= 0. {
-                *touch = Touch {
-                    gave: touch.gave,
-                    long: touch.long,
-                    at: touch.at,
-                    size,
-                    speed: touch.speed,
-                    along: touch.along,
-                    ..Touch::default()
-                };
-                return;
-            }
-            let most = bed.bears(deep) / SOIL;
-            touch.sunk = touch.sunk.max(deep - most).min(deep);
-            touch.grip /= k;
-        };
-        let n = self.links.len();
-        for (i, l) in self.links.iter_mut().enumerate() {
-            for (k, touch) in l.touch.iter_mut().enumerate() {
-                if i == 0 && k == 0 && foot {
-                    continue;
-                }
-                let d = tree.diameter(l.from + 0.5 * k as f64 * l.long).max(0.02);
-                let at = p.foot[i] + 0.5 * k as f64 * p.reach[i];
-                settle(touch, 2 * i + k, at, 0.5 * d, [0.5 * l.long, d]);
-            }
-            if i + 1 == n {
-                let d = tree.diameter(l.from + l.long).max(0.02);
-                settle(&mut self.top, 2 * n, p.foot[n], 0.5 * d, [0.25 * l.long, d]);
-            }
-        }
-        if let Some(plate) = self.plate.as_mut().filter(|p| p.roots.is_none()) {
-            let size = [0.7 * plate.radius, 0.5 * plate.depth];
-            for k in 0..RIM {
-                let at = p.foot[0] + p.turn[0] * plate.corner(k);
-                settle(&mut plate.rim[k], 2 * n + 1 + k, at, EDGE, size);
+            if deep > 0. {
+                touch.sunk = touch.sunk.max(deep - bed.bears(deep) / SOIL).min(deep);
+                touch.grip /= SOIL * (size[0] * size[1]);
+            } else {
+                (touch.sunk, touch.grip) = (0., DVec3::ZERO);
             }
         }
     }
@@ -2726,8 +2292,15 @@ enum From {
     Top,
     Rim(usize),
     Limbs(usize, usize),
-    Wind(usize),
-    Water(usize),
+    Wind,
+    Water,
+}
+
+/// A push of what goes in at a speed or lets go, and how it falls with that.
+fn creaking(push: f64, into: f64) -> (f64, f64) {
+    let slow = into.abs() + SLOW;
+    let more = push * CREAKS * SLOW / (slow * slow);
+    (push * (1. + CREAKS * into / slow), more)
 }
 
 /// Friction: a stiff grip that holds up to a share of the push, then slides.
@@ -2750,9 +2323,8 @@ fn rub(
         (-share * want, share * stiff * dt * flat)
     }
 }
-/// Damping over stiffness that a spring still needs. It pulls as it will at the
-/// end of the step, and that alone damps like a lag of `dt`. Up to half a step
-/// too much does not make stiff ones ring.
+/// Damping over stiffness that a spring still needs, as an implicit step damps like a lag of `dt`.
+/// Up to half a step too much does not make stiff ones ring.
 fn lag(own: f64, dt: f64) -> f64 {
     (own - dt).max(-0.5 * dt)
 }

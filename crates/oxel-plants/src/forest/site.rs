@@ -1,5 +1,4 @@
-//! The ground of a [`Domain`](oxel_ground::Domain) as a tree meets it. Nobody else in
-//! this crate asks the ground for anything.
+//! The ground of a [`Domain`](oxel_ground::Domain) as a tree meets it.
 use crate::{
     LAW, Roots,
     around::{Bed, Flow},
@@ -9,7 +8,7 @@ use crate::{
     species::Tree,
 };
 use oxel_ground::{CELL, Land, Location, TerrainSample};
-use oxel_soil::{Plate, grading::surface};
+use oxel_soil::{Plate, Profile, grading::surface};
 use std::{cell::RefCell, collections::BTreeMap};
 
 /// Water that is shallower than this wets the ground and carries nothing, m.
@@ -19,22 +18,7 @@ pub const FILM: f64 = 0.01;
 pub fn soil(s: &TerrainSample) -> f64 {
     s.height - s.snow
 }
-/// Soil in which a tree grew.
-pub fn home(land: &Land, at: Location, gravity: f64) -> Ground {
-    let now = land.virgin_soil(at);
-    let rootable = now.layer.depth().max(0.05);
-    Ground {
-        now,
-        rootable,
-        gone: 0.,
-        gravity,
-    }
-    .damp()
-}
-/// What is there now. The depths count from where the surface was.
-pub fn now(land: &Land, at: Location, gravity: f64) -> Ground {
-    let gone = soil(&land.virgin(at)) - soil(&land.glance(at));
-    let now = land.soil_at(at);
+fn ground(now: Profile, gone: f64, gravity: f64) -> Ground {
     let rootable = (now.layer.depth() + gone).max(0.05);
     Ground {
         now,
@@ -43,6 +27,15 @@ pub fn now(land: &Land, at: Location, gravity: f64) -> Ground {
         gravity,
     }
     .damp()
+}
+/// Soil in which a tree grew.
+pub fn home(land: &Land, at: Location, gravity: f64) -> Ground {
+    ground(land.virgin_soil(at), 0., gravity)
+}
+/// What is there now. The depths count from where the surface was.
+pub fn now(land: &Land, at: Location, gravity: f64) -> Ground {
+    let gone = soil(&land.virgin(at)) - soil(&land.glance(at));
+    ground(land.soil_at(at), gone, gravity)
 }
 /// Roots of a tree that stands at a place, in the soil that is there now.
 pub fn roots(land: &Land, tree: &Tree, at: Location, gravity: f64, grip: f64) -> Roots {
@@ -57,11 +50,7 @@ pub fn roots(land: &Land, tree: &Tree, at: Location, gravity: f64, grip: f64) ->
             now(land, at.translated([x, 0., z]), gravity).strata()
         })
     };
-    let law = crate::roots::Law {
-        section: LAW.section * grip.max(1e-6),
-        ..LAW
-    };
-    Roots::grow(tree, &home(land, at, gravity), here, &law)
+    Roots::grow(tree, &home(land, at, gravity), here, &LAW.gripping(grip))
 }
 
 /// The bed below a point, and the water that stands there.
@@ -86,13 +75,11 @@ pub fn bed(s: &TerrainSample, p: DVec3) -> (Bed, Option<Flow>) {
 pub fn soften(bed: &mut Bed, ground: &dyn oxel_systems::ground::Ground, p: DVec3) {
     let end = ground.sample(p.x, p.z).soil_depth + bed.rut;
     let sinks = |pressure| {
-        ground
-            .strength(p.x, p.z, pressure, 0.3)
-            .map_or(0., |s| s.sinkage)
+        let soil = ground.strength(p.x, p.z, pressure, 0.3);
+        soil.map_or(0., |s| s.sinkage)
     };
-    if let Some(soil) =
-        Plate::of(1e5, end, sinks).filter(|soil| soil.depth(1e5) > bed.soft.depth(1e5))
-    {
+    let softer = |soil: &Plate| soil.depth(1e5) > bed.soft.depth(1e5);
+    if let Some(soil) = Plate::of(1e5, end, sinks).filter(softer) {
         bed.soft = soil;
     }
 }
