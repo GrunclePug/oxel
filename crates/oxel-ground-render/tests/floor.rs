@@ -560,6 +560,22 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     }
 }
 
+/// With a gap of six places and four at the end, four plants and then six have room only if the
+/// four take the end.
+#[test]
+fn a_nearly_full_floor_keeps_both_tiles() {
+    let gpu = Gpu::new(&wgpu::Instance::default(), None)
+        .expect("a graphics driver, which may be Mesa's lavapipe");
+    let mut floor = Floor::default();
+    // All the room that there is.
+    let plants = vec![[0; 3]; 1 << 22];
+    assert!(floor.lay(&gpu, [0, 0], &plants[..6]));
+    assert!(floor.lay(&gpu, [1, 0], &plants[10..]));
+    floor.lift([0, 0]);
+    assert!(floor.lay(&gpu, [2, 0], &plants[..4]));
+    assert!(floor.lay(&gpu, [3, 0], &plants[..6]));
+}
+
 /// A leaf whose stem stands beside a tyre track may hang over it.
 /// The track cannot catch just one corner of that leaf in mid-air.
 #[test]
