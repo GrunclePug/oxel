@@ -211,3 +211,76 @@ fn guest_timing_survives_cancelling_blows() {
         assert!(got[i].distance(0.5 * a[i] + 0.25 * b[i]) < 1e-12);
     }
 }
+
+/// Run through a slender birch. Count motion of the pieces, including
+/// spin, and the energy in their bends as well as motion of the pickup.
+#[test]
+fn snapping_a_birch_does_not_launch_the_pieces() {
+    use crate::{forest::Forest, species::BIRCH};
+    use oxel_ground::{Column, Controls, Domain};
+    let speed = 70. / 3.6;
+    for hz in [30, 60, 240] {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            hardness: 1.,
+            asphalt: 1.,
+            ..Column::default()
+        });
+        let forest = Forest::join(&mut world);
+        world.relocate(Location::ZERO, 0.);
+        let tree = Tree::thick(&BIRCH, 0.1);
+        forest.plant(&mut world, tree, Location::new(0., 0., 6.), 0.);
+        let brake = Controls {
+            brake: true,
+            ..Controls::default()
+        };
+        for _ in 0..60 {
+            world.step(TURN, brake);
+        }
+        let ports = world.ports();
+        let ease = world
+            .graph()
+            .look(&ports.bodies)
+            .last(Domain::PICKUP)
+            .expect("a pickup")[0]
+            .mobility[0][0];
+        let from = world.graph().now();
+        let over = Span {
+            from,
+            to: Time(from.0 + 1),
+        };
+        let push = Push::at(0, [0.; 3], [0., 0., speed / ease]);
+        world
+            .graph_mut()
+            .edit(&ports.pushes)
+            .give(Domain::PICKUP, 0, push, over);
+
+        let (mut last, mut gain, mut peak) = (f64::INFINITY, 0f64, 0f64);
+        let mut broke = false;
+        let dt = 1. / f64::from(hz);
+        for i in 0..3 * hz + 2 {
+            world.step(dt, Controls::default());
+            if i < 2 {
+                continue;
+            }
+            let woods = world.graph().look(&forest.woods);
+            let mut energy = 0.5 / ease * world.pickup().expect("a pickup").speed().powi(2);
+            for (_, p) in woods.pieces.iter() {
+                let [kinetic, _, bent] = p.body.energy();
+                energy += kinetic + bent;
+                peak = peak.max((2. * kinetic / p.body.mass()).sqrt());
+                broke |= p.body.span()[0] > 0.;
+            }
+            gain = gain.max(energy - last);
+            last = energy;
+        }
+        println!("{hz} Hz, most gained in one tick {gain:.1} J, fastest piece {peak:.1} m/s");
+        // A perfectly elastic bounce off a much heavier pickup could
+        // double its speed. Allow gravity the work of dropping the
+        // entire tree that fast over the whole tick.
+        let fall = tree.mass() * world.pickup().expect("a pickup").gravity * 2. * speed * dt;
+        assert!(
+            broke && gain <= fall && peak <= 2. * speed,
+            "{hz} Hz, broke {broke}, {gain} J, {peak} m/s"
+        );
+    }
+}
