@@ -482,8 +482,6 @@ fn inside(c: &Cause, slope: f32, detail: f64) -> f32 {
 mod tests {
     use super::*;
 
-    use oxel_ground::Geology;
-
     /// A planet with cells four times as long. Made in seconds, and once.
     fn small() -> Land {
         static GLOBE: LazyLock<Arc<Globe>> =

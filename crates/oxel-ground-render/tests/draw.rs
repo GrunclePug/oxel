@@ -2827,6 +2827,11 @@ fn region_diff(
     (sum / f64::from(3 * size[0] * size[1]).max(1.), max_d)
 }
 
+/// The upper half of the sky, but for a rim.
+fn sky_diff(a: &RgbaImage, b: &RgbaImage) -> (f64, u8) {
+    region_diff(a, b, 8..SIZE[0] - 8, 8..SIZE[1] / 2)
+}
+
 fn check_flow(stage: &Stage, before: &RgbaImage, image: &RgbaImage, sky: bool) {
     let targets = stage.renderer.targets().expect("motion was requested");
     let flow = read_motion(&stage.gpu, targets.motion);
@@ -2850,6 +2855,165 @@ fn check_flow(stage: &Stage, before: &RgbaImage, image: &RgbaImage, sky: bool) {
         count > 100 && good * 10 > count * 8,
         "{good}/{count} reprojected pixels"
     );
+}
+
+/// A stage on flat sand with weather.
+fn under_open_sky() -> Stage {
+    let mut stage = Stage::new();
+    stage.world = land(sandy());
+    stage.world.set_weather(0., 15., false);
+    stage
+}
+
+/// The picture at a time of the sky, which the renderer follows.
+fn at_time(
+    stage: &mut Stage,
+    camera: &Orbit,
+    clouds: &Clouds,
+    time: f64,
+    actors: &mut dyn Actors,
+) -> RgbaImage {
+    stage.time = time;
+    let sky = Skylight {
+        time,
+        ..skylight(clouds.clone(), camera.eye())
+    };
+    stage.renderer.follow(&stage.gpu, Some(&sky), true);
+    stage.among(camera, SIZE, &[], actors).expect("a picture")
+}
+
+/// A dark box 12 m in front of the camera.
+fn blocker(stage: &Stage, camera: &Orbit, half: [f32; 3], colour: f32) -> Solids {
+    let eye = camera.eye();
+    let way = glam::DVec3::from_array(camera.target.relative_to(eye)).normalize();
+    let at = eye.translated((way * 12.0).to_array());
+    blocks(stage, half, [colour; 3], [at])
+}
+
+/// Reprojected clouds match a fresh march through a passing blocker, turns, jumps and cuts.
+#[test]
+fn cloud_reprojection_matches_fresh_and_clears_disocclusions() {
+    let mut stage = under_open_sky();
+    let clouds = stage.world.clouds();
+    let camera = orbit(Location::new(0., 2., 0.), 0.4, -0.35, 8.);
+
+    // The motion handed to a consumer, apart from the cloud pass's own filter.
+    let mut old = None;
+    for time in [0., 0.5] {
+        let mut sky = Skylight {
+            time,
+            ..skylight(clouds.clone(), camera.eye())
+        };
+        sky.clouds.cover = 0.8;
+        sky.clouds.pattern.drift([12., 0.], time);
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        let settings = Settings {
+            targets: true,
+            time,
+            ..Default::default()
+        };
+        let (image, _) = draw_settings(&mut stage, &camera, SIZE, settings, &mut ());
+        if let Some(before) = old.as_ref() {
+            check_flow(&stage, before, &image, true);
+        }
+        old = Some(image);
+    }
+    let frame = |stage: &mut Stage, camera: &Orbit, step: u32, actors: &mut dyn Actors| {
+        at_time(stage, camera, &clouds, f64::from(step) / 60., actors)
+    };
+    // 1. Fresh baseline reference without any blocker.
+    stage.renderer.reset();
+    let fresh = frame(&mut stage, &camera, 0, &mut ());
+
+    // 2. Build steady temporal history for 4 frames with no blocker -> must match fresh closely.
+    let mut steady = fresh.clone();
+    for step in 1..=4 {
+        steady = frame(&mut stage, &camera, step, &mut ());
+    }
+    let (mean, max) = sky_diff(&fresh, &steady);
+    assert!(
+        mean < 4.0,
+        "temporal drift too high: mean {mean:.2}, max {max}"
+    );
+
+    // 3. Place a dark blocker in front of the center of the sky for 4 frames, then remove it.
+    let mut wall = blocker(&stage, &camera, [2.2, 2.2, 0.5], 0.02);
+    let mut occluded = fresh.clone();
+    for step in 5..=8 {
+        occluded = frame(&mut stage, &camera, step, &mut wall);
+    }
+    let hidden = |a: &RgbaImage| {
+        let middle = (SIZE[0] / 3..SIZE[0] * 2 / 3, SIZE[1] / 5..SIZE[1] / 2);
+        region_diff(&fresh, a, middle.0, middle.1)
+    };
+    // Confirm the blocker actually covered the center sky region.
+    let (mean, _) = hidden(&occluded);
+    assert!(mean > 25.0, "blocker did not cover sky: {mean:.1}");
+
+    // Immediately remove blocker WITHOUT reset: disoccluded sky must recover on frame 1 with no ghost.
+    let disoccluded = frame(&mut stage, &camera, 9, &mut ());
+    let (mean, max) = hidden(&disoccluded);
+    // Check signed brightness bias in the disoccluded box: a dark blocker ghost would drag mean negative.
+    let corner = [SIZE[0] / 3, SIZE[1] / 5];
+    let size = [SIZE[0] * 2 / 3 - corner[0], SIZE[1] / 2 - corner[1]];
+    let pairs = patch(&disoccluded, corner, size).zip(patch(&fresh, corner, size));
+    let signed: f64 = pairs
+        .flat_map(|(a, b)| (0..3).map(move |k| f64::from(a[k]) - f64::from(b[k])))
+        .sum();
+    let bias = signed / f64::from(3 * size[0] * size[1]);
+    assert!(
+        mean < 4.0 && bias.abs() < 2.0,
+        "ghost left after blocker disocclusion: mean {mean:.2}, bias {bias:+.2}, max {max}"
+    );
+    // Over 3 more frames every sub-pixel refreshes and converges back to steady quality.
+    let mut recovered = disoccluded;
+    for step in 10..=12 {
+        recovered = frame(&mut stage, &camera, step, &mut ());
+    }
+    let (mean, max) = hidden(&recovered);
+    assert!(
+        mean < 1.5,
+        "disoccluded region did not converge: mean {mean:.2}, max {max}"
+    );
+
+    // 4. Fast yaw turn (10 deg/frame for 5 frames): compare final frame against fresh reference.
+    let mut turned = camera;
+    let mut after_turn = fresh.clone();
+    for step in 13..=17 {
+        turned.yaw += 10.0_f64.to_radians();
+        after_turn = frame(&mut stage, &turned, step, &mut ());
+    }
+    stage.renderer.reset();
+    let fresh_turned = frame(&mut stage, &turned, 17, &mut ());
+    let (mean, max) = sky_diff(&fresh_turned, &after_turn);
+    assert!(
+        mean < 7.0,
+        "fast turn smeared/ghosted clouds: mean {mean:.2}, max {max}"
+    );
+
+    // 5. Sudden sun jump rejects stale cloud history immediately without reset().
+    stage.sun(2.2, 0.25);
+    let after_jump = frame(&mut stage, &turned, 18, &mut ());
+    stage.renderer.reset();
+    let fresh_jump = frame(&mut stage, &turned, 18, &mut ());
+    let (mean, max) = sky_diff(&fresh_jump, &after_jump);
+    assert!(
+        mean < 1.0,
+        "stale cloud lighting survived sun jump: mean {mean:.2}, max {max}"
+    );
+
+    // 6. G-buffer single-sample depth path (`targets: true`) renders two cloudy frames cleanly.
+    let mut gbuffer = fresh_jump.clone();
+    for step in 19..=20 {
+        let settings = Settings {
+            targets: true,
+            time: f64::from(step) / 60.,
+            ..Settings::default()
+        };
+        gbuffer = draw_settings(&mut stage, &turned, SIZE, settings, &mut ()).0;
+    }
+    let (mean, _) = sky_diff(&fresh_jump, &gbuffer);
+    assert!(mean < 4.0, "gbuffer cloud path diverged: {mean:.2}");
 }
 
 /// Receding water on a sandy beach leaves a darker wet band that dries back over time.

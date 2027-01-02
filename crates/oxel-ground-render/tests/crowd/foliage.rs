@@ -304,6 +304,57 @@ fn near_needles_take_light_before_the_next_tree() {
     }
 }
 
+/// No quarter-covered sheet can own the pixel alone. Three together
+/// hide 58% of the sky and should follow the tree as the car moves.
+#[test]
+fn thin_needles_move_together() {
+    let mut stage = Stage::against("0.", true);
+    let page = Picture {
+        colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
+        relief: image::RgbImage::from_pixel(1, 1, image::Rgb([128, 128, 64])),
+    };
+    let pages = Pictures::new(&stage.gpu.device, &stage.gpu.queue, &[], &[page]).expect("a square");
+    stage.crowd.wear(pages);
+    let coat = stage.crowd.coat(&Coat {
+        skin: Some(Skin::Page(0)),
+        ..GREEN
+    });
+    for layers in [1, 3] {
+        let mut sheet = leafy(coat, layers, 4., f32::INFINITY);
+        for c in &mut sheet.corners {
+            c.position = [c.arm[0], 3.7 + c.arm[1], 0.];
+        }
+        let shape = stage.crowd.shape(&stage.gpu, &[sheet]);
+        stage.crowd.plots = one(shape, None);
+        let mut eye = lens(10.);
+        stage.frame(
+            eye.clone(),
+            VIEW,
+            Settings {
+                cut: true,
+                ..settings(Upscale::Calm)
+            },
+        );
+        eye.target = eye.target.translated([0.1, 0., 0.]);
+        let (picture, _) = stage.frame(eye, VIEW, settings(Upscale::Calm));
+        let green = picture.get_pixel(VIEW[0] / 2, VIEW[1] / 2)[1];
+        let motion = stage.renderer.targets().expect("Calm motion").motion;
+        let bytes = stage.gpu.read_pixels(motion).expect("read motion");
+        let centre = (motion.height() / 2 * motion.width() + motion.width() / 2) as usize;
+        let v = bytemuck::cast_slice::<_, [f32; 2]>(&bytes)[centre];
+        assert!(oxel_ground_render::motion_known(v));
+        assert!(
+            green.abs_diff(if layers == 1 { 64 } else { 148 }) < 5,
+            "{layers} sheets, green {green}"
+        );
+        let expected = if layers == 1 { 0. } else { 4.32 };
+        assert!(
+            (v[0].abs() - expected).abs() < 0.3,
+            "{layers} sheets, motion {v:?}"
+        );
+    }
+}
+
 fn green_sheet(stage: &mut Stage) -> Level {
     let white = Picture {
         colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),
