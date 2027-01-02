@@ -35,7 +35,8 @@ impl Chain {
     pub fn struck(tree: &Tree, ground: f64, height: f64) -> Self {
         const ABOVE: usize = 8;
         // To a tenth of a metre, so that other tick lengths mostly meet the same trunk.
-        let hit = (0.1 * (10. * height).round()).clamp(0.1, 0.3 * tree.height);
+        let hit = (0.1 * (10. * height).round()).max(0.1);
+        let hit = hit.min(0.3 * tree.height);
         let (rest, first) = (tree.height - hit, tree.dbh.min(0.05 * tree.height));
         let sum = |grows: f64| (0..ABOVE).fold(0., |sum, _| sum * grows + 1.) * first;
         let grows = halve(1., 10., 50, |grows| sum(grows) < rest)[0];
@@ -208,6 +209,23 @@ pub(crate) fn part(tree: &Tree, low: f64, high: f64, slices: usize) -> (f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::species::SPRUCE;
+    /// The smallest trees are hit below the tenth of a metre that taller ones round to.
+    #[test]
+    fn a_blow_finds_rising_joints_in_the_smallest_tree() {
+        for high in (5..=50).map(|cm| f64::from(cm) / 100.) {
+            let tree = Tree::new(&SPRUCE, 0.01 * high, high);
+            for height in [0., 0.5 * high, high] {
+                let Chain { joints, .. } = Chain::struck(&tree, 1e15, height);
+                assert!(joints.is_sorted_by(|a, b| a < b), "{high} m: {joints:?}");
+                assert_eq!((joints[0], joints[joints.len() - 1]), (0., high));
+                if high >= 0.34 {
+                    let rounds = 0.1 * (10. * height).round();
+                    assert_eq!(joints[2], rounds.clamp(0.1, 0.3 * high));
+                }
+            }
+        }
+    }
     /// A uniform rod against the textbook: first bending period and the height
     /// at which it buckles under its own weight (Greenhill 1881).
     #[test]

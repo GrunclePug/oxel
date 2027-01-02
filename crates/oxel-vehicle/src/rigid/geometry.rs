@@ -14,12 +14,34 @@ pub(super) struct Hit {
     pub f: Vec3,
     pub gap: f64,
     pub rim_gap: f64,
+    /// A solid receives the reaction instead of the terrain under it.
+    pub solid: bool,
     pub body: Option<usize>,
     pub body_vel: Vec3,
     pub body_drift: Vec3,
     pub body_spin: Vec3,
     pub body_mob: [Vec3; 3],
     pub friction: Option<f64>,
+}
+impl Hit {
+    pub(super) fn on_solid(at: Vec3, hit: SolidHit, gap: f64) -> Self {
+        Self {
+            wheel: None,
+            bed: Surface::default(),
+            point: add(at, hit.arm),
+            n: hit.normal,
+            f: flat_forward(hit.normal),
+            gap,
+            rim_gap: f64::INFINITY,
+            solid: true,
+            body: hit.body,
+            body_vel: hit.velocity,
+            body_drift: hit.drift,
+            body_spin: hit.spin,
+            body_mob: hit.mobility,
+            friction: hit.friction,
+        }
+    }
 }
 pub(super) fn normal(s: Surface) -> Vec3 {
     unit_or(s.normal, Y)
@@ -215,6 +237,33 @@ impl Mould {
     /// normal. The axle, normal and result are in the same orthogonal frame.
     pub fn support(&self, axle: Vec3, outward: Vec3) -> Vec3 {
         self.offset(unit_or(axle, X), scale(unit_or(outward, Y), -1.))
+    }
+
+    /// A round bar with its two ends measured from the hub. In the plane across
+    /// it the two tyre profiles are convex again. Only beyond an end does the
+    /// wheel meet a point instead. Return the witness on the bar and its normal.
+    pub fn bar(&self, axle: Vec3, [a, b]: [Vec3; 2], radius: f64) -> (Vec3, Vec3, f64) {
+        let way = sub(b, a);
+        let len = norm(way);
+        let axis = unit_or(way, axle);
+        let d = sub(scale(axis, dot(axis, a)), a);
+        let radial = unit_or(cross(axis, axle), unit_or(d, flat_forward(axis)));
+        let facing = |u| scale(u, dot(u, d).signum());
+        let mut n =
+            self.separating_normal(axle, d, facing(radial), facing(cross(axis, radial)), radius);
+        let arm = self
+            .shell(axle, sub(d, scale(n, radius)), n, self.offset(axle, n))
+            .1;
+        let along = dot(axis, sub(arm, a));
+        let foot = add(a, scale(axis, along.clamp(0., len)));
+        if !(0. ..=len).contains(&along) {
+            let d = scale(foot, -1.);
+            let side = dot(axle, d);
+            let u = unit_or(sub(d, scale(axle, side)), flat_forward(axle));
+            n = self.separating_normal(axle, d, u, scale(axle, side.signum()), radius);
+        }
+        let point = add(foot, scale(n, radius));
+        (point, n, dot(sub(self.offset(axle, n), point), n))
     }
 
     /// Signed support-plane gap in metres and outward normal at an offset
@@ -430,9 +479,10 @@ impl Mould {
     /// In a meridian (or the plane perpendicular to an extruded edge)
     /// intersect the ray from the hub with the nested envelopes. Strict
     /// convexity gives one outward normal even well inside the empty tyre.
-    fn separating_normal(&self, a: Vec3, d: Vec3, u: Vec3, v: Vec3) -> Vec3 {
+    fn separating_normal(&self, a: Vec3, d: Vec3, u: Vec3, v: Vec3, radius: f64) -> Vec3 {
         let eval = |t: f64| {
             let n = unit_or(add(scale(u, 1. - t), scale(v, t)), u);
+            let d = sub(d, scale(n, radius));
             let res = add(d, self.shell(a, d, n, self.offset(a, n)).1);
             let tau = sub(scale(v, 1. - t), scale(u, t));
             (n, dot(res, tau))
@@ -599,6 +649,7 @@ impl<G: Ground> WheelQuery<'_, G> {
             f: unit_or(cross(self.a, n), flat_forward(n)),
             gap: q.gap,
             rim_gap,
+            solid: false,
             body: None,
             body_vel: [0.; 3],
             body_drift: [0.; 3],
@@ -643,6 +694,7 @@ impl<G: Ground> WheelQuery<'_, G> {
                 d,
                 scale(f, dot(f, d).signum()),
                 scale(b, dot(b, d).signum()),
+                0.,
             );
         }
         let arm = self.mould.offset(self.a, n);
@@ -708,7 +760,7 @@ impl<G: Ground> WheelQuery<'_, G> {
         {
             return None;
         }
-        let n = self.mould.separating_normal(self.a, d, inward, Y);
+        let n = self.mould.separating_normal(self.a, d, inward, Y, 0.);
         let (edge, sidewall) = self.on_plane(edges[0], n);
         Some((edge, sidewall, inward, middle))
     }
@@ -1291,18 +1343,9 @@ pub(super) fn solid_hits(
             let gap = |profile| dot(sub(shape(axle, n, profile), arm), n);
             send(Hit {
                 wheel: Some(i),
-                bed: Surface::default(),
-                point: add(w.position, arm),
-                n,
                 f: unit_or(cross(axle, n), flat_forward(n)),
-                gap: gap(mould.rubber),
                 rim_gap: gap(mould.metal),
-                body: hit.body,
-                body_vel: hit.velocity,
-                body_drift: hit.drift,
-                body_spin: hit.spin,
-                body_mob: hit.mobility,
-                friction: hit.friction,
+                ..Hit::on_solid(w.position, hit, gap(mould.rubber))
             });
         },
     );

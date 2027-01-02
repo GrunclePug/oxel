@@ -75,6 +75,7 @@ fn pair(top: Moving, around: Around, guest: Guest, mut other: Guest) -> HitIslan
             near: vec![1, 0],
             ropes: vec![],
             hard: true,
+            wheels: false,
             since: 0.,
         }],
         bodies: BTreeMap::from([(slot, (top, Location::ZERO))]),
@@ -208,4 +209,40 @@ fn guest_timing_survives_cancelling_blows() {
     for i in 0..2 {
         assert!(got[i].distance(0.5 * a[i] + 0.25 * b[i]) < 1e-12);
     }
+}
+
+/// The last of a row stands for all of it, and a long way to it gets short.
+#[test]
+fn a_row_of_trees_that_touch_is_one_group() {
+    let (_, around) = tip();
+    let hit = |slot, near| Hit {
+        hard: false,
+        wheels: false,
+        slot: Slot::fixed(slot),
+        around: around.clone(),
+        near,
+        ropes: vec![],
+        since: 0.,
+    };
+    let hits = vec![
+        hit(0, vec![]),
+        hit(1, vec![0]),
+        hit(2, vec![]),
+        hit(3, vec![1]),
+    ];
+    let visitors = [0, 1].map(|slot| Visitor {
+        of: Some((Slot::fixed(slot), 0.)),
+        ..Visitor::default()
+    });
+    let groups = split_hit_islands(hits, &visitors).into_iter();
+    let slots = groups.map(|group| group.iter().map(|h| h.slot.index()).collect());
+    let slots: Vec<Vec<u32>> = slots.collect();
+    assert_eq!(slots, [vec![2], vec![0, 1, 3]]);
+
+    const LAST: usize = 1_000_000;
+    let mut parent: Vec<usize> = (1..=LAST).chain([LAST]).collect();
+    for _ in 0..20 {
+        assert_eq!(root(&mut parent, 0), LAST);
+    }
+    assert_eq!(parent[0], LAST);
 }

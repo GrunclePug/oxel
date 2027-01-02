@@ -349,12 +349,17 @@ impl Woods {
             self.grows = want;
         }
         let laws = (*self.meet, *self.exhaust, *self.hold);
-        if laws != self.applied {
+        // One that stays leaves alone what somebody else set in the forest.
+        if laws.0 != self.applied.0 {
             self.forest.set_meet(world, laws.0);
-            self.forest.set_exhaust(world, laws.1);
-            self.forest.set_hold(world, laws.2);
-            self.applied = laws;
         }
+        if laws.1 != self.applied.1 {
+            self.forest.set_exhaust(world, laws.1);
+        }
+        if laws.2 != self.applied.2 {
+            self.forest.set_hold(world, laws.2);
+        }
+        self.applied = laws;
     }
     /// The craft on the line, even while it is slack.
     pub fn tied(&self) -> Option<Slot> {
