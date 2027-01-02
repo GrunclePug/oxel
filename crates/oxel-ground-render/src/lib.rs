@@ -999,8 +999,6 @@ struct BouncePipelines {
     filtered_half: oxel_path::Compiled,
     plain: oxel_path::Compiled,
     direct: oxel_path::Compiled,
-    /// Only for a card that reconstructs rays.
-    fresh_half: Option<oxel_path::Compiled>,
 }
 
 fn compile_bounce(gpu: &Gpu, reused: bool, filtered: bool, half: bool) -> oxel_path::Compiled {
@@ -1059,8 +1057,8 @@ impl Draft {
             }
             let need_rays = rays && !self.had_rays;
             if rays {
-                let fresh = 2 * u32::from(gpu.supports_ray_reconstruction());
-                gpu.compiling.expect(6 + u32::from(need_rays) + fresh);
+                let guides = u32::from(gpu.supports_ray_reconstruction());
+                gpu.compiling.expect(6 + u32::from(need_rays) + guides);
             }
             let shelter = rays.then(|| {
                 let at = &layouts;
@@ -1122,14 +1120,6 @@ impl Draft {
                     })
                 })
             });
-            let bounce_fresh = (rays && gpu.supports_ray_reconstruction()).then(|| {
-                s.spawn(|| {
-                    gpu.compiling.one(|| {
-                        gpu.loading()?;
-                        Ok::<_, anyhow::Error>(compile_bounce(gpu, false, false, true))
-                    })
-                })
-            });
             #[cfg(feature = "dlss")]
             if let Some(runtime) = gpu.dlss.as_deref().filter(|_| rays) {
                 s.spawn(move || {
@@ -1145,28 +1135,22 @@ impl Draft {
             let shelter = shelter.map(join).transpose();
             let mirrors = mirrors.map(join).transpose();
             let ray_scene = ray_scene.map(join).transpose();
-            let fresh_half = bounce_fresh.map(join).transpose();
             let bounce = match (
                 bounce_filtered.map(join),
                 bounce_filtered_half.map(join),
                 bounce_plain.map(join),
                 bounce_direct.map(join),
             ) {
-                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d, fresh_half) {
-                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct), Ok(fresh_half)) => {
+                (Some(f), Some(fh), Some(p), Some(d)) => match (f, fh, p, d) {
+                    (Ok(filtered), Ok(filtered_half), Ok(plain), Ok(direct)) => {
                         Ok(Some(BouncePipelines {
                             filtered,
                             filtered_half,
                             plain,
                             direct,
-                            fresh_half,
                         }))
                     }
-                    (Err(e), ..)
-                    | (_, Err(e), ..)
-                    | (_, _, Err(e), ..)
-                    | (_, _, _, Err(e), _)
-                    | (.., Err(e)) => Err(e),
+                    (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => Err(e),
                 },
                 _ => Ok(None),
             };
@@ -1769,9 +1753,6 @@ impl Renderer {
                 let filtered = s.spawn(|| compile_bounce(gpu, true, true, false));
                 let filtered_half = s.spawn(|| compile_bounce(gpu, true, true, true));
                 let plain = s.spawn(|| compile_bounce(gpu, true, false, false));
-                let fresh_half = gpu
-                    .supports_ray_reconstruction()
-                    .then(|| s.spawn(|| compile_bounce(gpu, false, false, true)));
                 let direct = compile_bounce(gpu, false, false, false);
                 BouncePipelines {
                     filtered: filtered
@@ -1784,8 +1765,6 @@ impl Renderer {
                         .join()
                         .unwrap_or_else(|p| std::panic::resume_unwind(p)),
                     direct,
-                    fresh_half: fresh_half
-                        .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))),
                 }
             }));
         } else if !rays {
@@ -2179,8 +2158,8 @@ impl Renderer {
         }
         let filter = reuse && s.settings.picture.filter;
         let reconstructs_rays = self.reconstructs_rays();
-        let half_bounce =
-            (filter || (reconstructs_rays && path.samples == 1)) && s.settings.picture.half_bounce;
+        // The reconstruction wants a ray of its own in each pixel.
+        let half_bounce = filter && s.settings.picture.half_bounce;
         if path.samples == 0
             || self.bounce.as_ref().is_some_and(|b| {
                 b.reuses() != reuse || b.filter().is_some() != filter || b.half() != half_bounce
@@ -3029,12 +3008,7 @@ impl Renderer {
                     let spare = filter.then_some(&screen.resolved.view);
                     let chart = Some(&self.tables.chart);
                     if let Some(compiled) = self.bounce_pipelines.as_ref() {
-                        let ready = if !reuse && half_bounce {
-                            compiled
-                                .fresh_half
-                                .as_ref()
-                                .expect("prepared with the others on such a card")
-                        } else if !reuse {
+                        let ready = if !reuse {
                             &compiled.direct
                         } else if half_bounce {
                             &compiled.filtered_half
@@ -3302,7 +3276,7 @@ impl Renderer {
             && screen.gbuffer.is_some()
         {
             let bounce = self.bounce.as_mut().expect("prepared with geometry");
-            if bounce.fresh_half().is_none() {
+            {
                 // At native resolution a single centre can fall in a seam.
                 // RR already reconstructs the jittered edges. A cleared depth
                 // tells the bounce there is no second set of actor samples.
@@ -3323,15 +3297,6 @@ impl Renderer {
             bounce.illuminate_sky(cmd, sources, sky_light);
             let mut p = if let Some(filter) = bounce.filter() {
                 filter.begin(cmd, &screen.opaque.view, self.meter.pass("Diffuse bounce"))
-            } else if let Some(fresh) = bounce.fresh_half() {
-                pass(
-                    cmd,
-                    &mut self.meter,
-                    "Diffuse bounce",
-                    Some(&fresh.light),
-                    None,
-                    true,
-                )
             } else {
                 pass(
                     cmd,
@@ -3366,17 +3331,6 @@ impl Renderer {
                 },
             );
             drop(p);
-            if let Some(fresh) = bounce.fresh_half() {
-                let mut p = pass(
-                    cmd,
-                    &mut self.meter,
-                    "Diffuse direct",
-                    Some(&screen.opaque.view),
-                    None,
-                    false,
-                );
-                fresh.combine(&mut p);
-            }
             if let Some(filter) = bounce.filter() {
                 for stage in filter.stages(&screen.opaque.view) {
                     let time = self.meter.pass(stage.label);

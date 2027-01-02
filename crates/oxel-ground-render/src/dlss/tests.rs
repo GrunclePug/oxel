@@ -575,7 +575,10 @@ fn reconstructs_the_output_after_cuts_resizes_and_switching_denoisers() {
         if active {
             let bounce = renderer.bounce.as_ref().unwrap();
             assert!(!bounce.reuses() && bounce.filter().is_none());
-            assert_eq!(bounce.fresh_half().is_some(), half_bounce);
+            assert!(
+                !bounce.half(),
+                "pixels share a ray before the reconstruction"
+            );
             if cut {
                 assert_eq!(renderer.phase, 1);
             }
@@ -593,13 +596,9 @@ fn reconstructs_the_output_after_cuts_resizes_and_switching_denoisers() {
             assert_eq!(ran("DLSS guides"), active);
             assert_eq!(ran("Reconstruct HDR"), upscale == Quality);
             assert_eq!(ran("Diffuse finish"), rays && !active);
-            assert_eq!(ran("Diffuse direct"), rays && half_bounce);
+            assert_eq!(ran("Diffuse direct"), rays && half_bounce && !active);
         }
     }
-    // The game switches with pipelines that another thread prepared.
-    let prepared = renderer.draft().prepare(&gpu, Style::natural(), true);
-    let bounce = prepared.unwrap().bounce.unwrap();
-    assert!(bounce.fresh_half.is_some(), "compiled later, in a frame");
 }
 
 /// How far `a` lies right of and below `b`, px, and how much of the contrast of `b` it has.
