@@ -276,6 +276,9 @@ impl Books {
     }
 }
 
+/// Damping over stiffness of a cable, s. A rope loses a few percent of its work.
+const CABLE_LAG: f64 = 0.01;
+
 /// A cable from a point of the stem to a fixed place or to a guest.
 #[derive(Clone, Copy, Debug)]
 pub struct Cable {
@@ -1264,7 +1267,7 @@ impl Moving {
         if !settled
             && self.plate.is_none()
             && self.fronds.is_none()
-            && self.needs_shorter(&p, dt, guests)
+            && self.needs_shorter(&p, dt, guests, cables)
         {
             return false;
         }
@@ -1285,16 +1288,30 @@ impl Moving {
     /// the link moves the point of contact by translation and rotation.
     /// The spring unloads over only the part of the dent that springs back,
     /// so its fastest response has stiffness `hard / springs`.
-    fn needs_shorter(&self, p: &Pose, dt: f64, guests: &[Guest]) -> bool {
+    fn needs_shorter(&self, p: &Pose, dt: f64, guests: &[Guest], cables: &[Cable]) -> bool {
+        let mobility = |i: usize, arm: DVec3| {
+            let link = &self.links[i];
+            let r = arm - link.centre * (p.turn[i] * DVec3::Y);
+            link.mass.recip() + r.length_squared() / link.inertia[0]
+        };
+        // A cable can go from slack to the limit of the winch in one trial.
+        // As with a blow, split a failed step while the change of pull over
+        // it can reverse the speed of the end that took up the slack.
+        if cables.iter().any(|c| {
+            let (i, up) = self.link_at(c.on);
+            let arm = p.turn[i] * (up * DVec3::Y);
+            dt * (dt + CABLE_LAG) * c.stiff * mobility(i, arm) > 1.
+                && (c.pull > 0. || self.pulls(p, dt, c, guests).is_some())
+        }) {
+            return true;
+        }
         // A neighbouring stem takes its impulse on its own step. Only
         // independently moving guests can follow both halves of a blow.
         guests.iter().filter(|g| !g.is_tree()).any(|g| {
             let mut stiff = false;
             self.meets(p, dt, g, &mut |x, _, bump| {
-                let link = &self.links[x.link];
-                let arm = x.arm - link.centre * (p.turn[x.link] * DVec3::Y);
-                let mobility = link.mass.recip() + arm.length_squared() / link.inertia[0];
-                stiff |= bump.hard * dt * dt * mobility > g.shapes[bump.shape].springs;
+                stiff |=
+                    bump.hard * dt * dt * mobility(x.link, x.arm) > g.shapes[bump.shape].springs;
             });
             stiff
         })
@@ -2351,16 +2368,14 @@ impl Moving {
         let far = way.length().max(1e-6);
         let way = way / far;
         let stretch = far - c.long;
-        // A rope loses a few percent of its work.
-        let lag = 0.01;
-        let pull = c.stiff * (stretch + lag * (there - v).dot(way));
+        let pull = c.stiff * (stretch + CABLE_LAG * (there - v).dot(way));
         if stretch <= 0. || pull <= 0. {
             return None;
         }
         let (pull, hard) = if pull > c.most {
             (c.most, 0.)
         } else {
-            (pull, c.stiff * (dt + lag))
+            (pull, c.stiff * (dt + CABLE_LAG))
         };
         let side = pull / far * dt;
         let x = Force {
