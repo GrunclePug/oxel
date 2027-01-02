@@ -167,6 +167,15 @@ impl Forest {
                 Next::Again
             }
         });
+        graph.add("wheels on wood", Step::new(0), |w| {
+            w.rank(Domain::MEET + 1);
+            let (woods, land) = (w.writes(&woods), w.writes(&ground));
+            move |io: &Io, _: Span| {
+                io.write(&woods).follow_wheels();
+                io.write(&land).set_obstacles(None);
+                Next::Again
+            }
+        });
         Self { woods, ports }
     }
     /// Let a forest grow. The rule says what grows at a place, and the seed makes

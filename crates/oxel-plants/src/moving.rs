@@ -276,6 +276,9 @@ impl Books {
     }
 }
 
+/// Damping over stiffness of a cable, s. A rope loses a few percent of its work.
+const CABLE_LAG: f64 = 0.01;
+
 /// A cable from a point of the stem to a fixed place or to a guest.
 #[derive(Clone, Copy, Debug)]
 pub struct Cable {
@@ -415,7 +418,7 @@ impl System {
         }
     }
     /// Cholesky. False where the matrix is not positive.
-    fn solve(&mut self) -> bool {
+    fn factor(&mut self) -> bool {
         let (n, a) = (self.n, &mut self.a);
         for i in 0..n {
             for j in 0..=i {
@@ -435,15 +438,81 @@ impl System {
                 }
             }
         }
+        true
+    }
+    fn solve(&mut self) -> bool {
+        if !self.factor() {
+            return false;
+        }
+        Self::answer(&self.a, &mut self.b[..self.n]);
+        true
+    }
+    fn answer(a: &[[f64; SIZE]; SIZE], b: &mut [f64]) {
+        let n = b.len();
         for i in 0..n {
-            let s: f64 = (0..i).map(|j| a[i][j] * self.b[j]).sum();
-            self.b[i] = (self.b[i] - s) / a[i][i];
+            let s: f64 = (0..i).map(|j| a[i][j] * b[j]).sum();
+            b[i] = (b[i] - s) / a[i][i];
         }
         for i in (0..n).rev() {
-            let s: f64 = (i + 1..n).map(|j| a[j][i] * self.b[j]).sum();
-            self.b[i] = (self.b[i] - s) / a[i][i];
+            let s: f64 = (i + 1..n).map(|j| a[j][i] * b[j]).sum();
+            b[i] = (b[i] - s) / a[i][i];
         }
-        true
+    }
+}
+
+/// The same linearised equations the stem just used, factored once. Each wheel
+/// sees the inertia of the whole chain and what its joints and supports bear.
+pub(crate) struct Response {
+    system: Box<System>,
+    arms: Vec<DVec3>,
+}
+
+impl Moving {
+    pub(crate) fn response(&self, dt: f64, around: &Around, cables: &[Cable]) -> Response {
+        let u = self.unknowns();
+        let p = self.pose(&u, 0.);
+        let mut s = Box::new(System::new(self.links.len()));
+        self.masses(&p, &u, &u, dt, &mut s);
+        self.springs(&p, dt, &mut s);
+        self.outside(&p, dt, around, &[], cables, &mut s);
+        assert!(s.factor(), "a free stem has positive inertia");
+        Response {
+            system: s,
+            arms: p.reach[..self.links.len()].to_vec(),
+        }
+    }
+}
+impl Response {
+    /// A push on a link also acts at the top of every link below it.
+    /// The first answer is the speed of the foot. The rest are spins.
+    pub(crate) fn take(
+        &self,
+        i: usize,
+        arm: DVec3,
+        push: DVec3,
+    ) -> impl Iterator<Item = DVec3> + use<> {
+        let mut rhs = [0.; SIZE];
+        rhs[..3].copy_from_slice(&push.to_array());
+        for (n, r) in self.arms[..i].iter().copied().chain([arm]).enumerate() {
+            rhs[3 * n + 3..3 * n + 6].copy_from_slice(&r.cross(push).to_array());
+        }
+        System::answer(&self.system.a, &mut rhs[..self.system.n]);
+        (0..self.system.n)
+            .step_by(3)
+            .map(move |row| DVec3::from_slice(&rhs[row..]))
+    }
+    pub(crate) fn mobility(&self, i: usize, arm: DVec3) -> DMat3 {
+        let speed = |force| {
+            let mut du = self.take(i, arm, force);
+            let foot = du.next().expect("the speed of the foot");
+            self.arms[..i]
+                .iter()
+                .copied()
+                .chain([arm])
+                .zip(du)
+                .fold(foot, |v, (r, w)| v + w.cross(r))
+        };
+        DMat3::from_cols(speed(DVec3::X), speed(DVec3::Y), speed(DVec3::Z))
     }
 }
 
@@ -1264,7 +1333,7 @@ impl Moving {
         if !settled
             && self.plate.is_none()
             && self.fronds.is_none()
-            && self.needs_shorter(&p, dt, guests)
+            && self.needs_shorter(&p, dt, guests, cables)
         {
             return false;
         }
@@ -1285,16 +1354,30 @@ impl Moving {
     /// the link moves the point of contact by translation and rotation.
     /// The spring unloads over only the part of the dent that springs back,
     /// so its fastest response has stiffness `hard / springs`.
-    fn needs_shorter(&self, p: &Pose, dt: f64, guests: &[Guest]) -> bool {
+    fn needs_shorter(&self, p: &Pose, dt: f64, guests: &[Guest], cables: &[Cable]) -> bool {
+        let mobility = |i: usize, arm: DVec3| {
+            let link = &self.links[i];
+            let r = arm - link.centre * (p.turn[i] * DVec3::Y);
+            link.mass.recip() + r.length_squared() / link.inertia[0]
+        };
+        // A cable can go from slack to the limit of the winch in one trial.
+        // As with a blow, split a failed step while the change of pull over
+        // it can reverse the speed of the end that took up the slack.
+        if cables.iter().any(|c| {
+            let (i, up) = self.link_at(c.on);
+            let arm = p.turn[i] * (up * DVec3::Y);
+            dt * (dt + CABLE_LAG) * c.stiff * mobility(i, arm) > 1.
+                && (c.pull > 0. || self.pulls(p, dt, c, guests).is_some())
+        }) {
+            return true;
+        }
         // A neighbouring stem takes its impulse on its own step. Only
         // independently moving guests can follow both halves of a blow.
         guests.iter().filter(|g| !g.is_tree()).any(|g| {
             let mut stiff = false;
             self.meets(p, dt, g, &mut |x, _, bump| {
-                let link = &self.links[x.link];
-                let arm = x.arm - link.centre * (p.turn[x.link] * DVec3::Y);
-                let mobility = link.mass.recip() + arm.length_squared() / link.inertia[0];
-                stiff |= bump.hard * dt * dt * mobility > g.shapes[bump.shape].springs;
+                stiff |=
+                    bump.hard * dt * dt * mobility(x.link, x.arm) > g.shapes[bump.shape].springs;
             });
             stiff
         })
@@ -2175,7 +2258,7 @@ impl Moving {
     fn meets(&self, p: &Pose, dt: f64, g: &Guest, put: &mut impl FnMut(Force, DVec3, Bump)) {
         /// Speed at which a stem comes out of a shape in which it should not be, m/s.
         const EASES: f64 = 0.3;
-        if g.name & Guest::LIMBS != 0 {
+        if g.name & Guest::LIMBS != 0 || (g.name & Guest::WHEELS != 0 && !self.is_rooted()) {
             return;
         }
         // Splinters of a break give way to anything.
@@ -2351,16 +2434,14 @@ impl Moving {
         let far = way.length().max(1e-6);
         let way = way / far;
         let stretch = far - c.long;
-        // A rope loses a few percent of its work.
-        let lag = 0.01;
-        let pull = c.stiff * (stretch + lag * (there - v).dot(way));
+        let pull = c.stiff * (stretch + CABLE_LAG * (there - v).dot(way));
         if stretch <= 0. || pull <= 0. {
             return None;
         }
         let (pull, hard) = if pull > c.most {
             (c.most, 0.)
         } else {
-            (pull, c.stiff * (dt + lag))
+            (pull, c.stiff * (dt + CABLE_LAG))
         };
         let side = pull / far * dt;
         let x = Force {

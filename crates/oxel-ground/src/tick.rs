@@ -95,7 +95,14 @@ pub struct Land(pub(crate) Coupling);
 impl Land {
     /// Give wheels the rigid surfaces of this tick, before vehicles take their turn.
     pub fn set_obstacles(&mut self, pieces: Option<Box<dyn oxel_vehicle::rigid::Obstacles>>) {
-        self.0.obstacles = pieces.map(std::sync::Arc::from);
+        self.0.obstacles.0.clear();
+        if let Some(o) = pieces {
+            self.add_obstacles(std::sync::Arc::from(o));
+        }
+    }
+    /// Keep the pieces that another system has already offered this tick.
+    pub fn add_obstacles(&mut self, pieces: std::sync::Arc<dyn crate::Obstacles>) {
+        self.0.obstacles.0.push(pieces);
     }
     pub fn sample(&self, at: Location) -> crate::TerrainSample {
         self.0.map.look(at)

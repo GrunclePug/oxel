@@ -317,7 +317,7 @@ impl Spoil {
 }
 
 pub struct Coupling {
-    pub(crate) obstacles: Option<std::sync::Arc<dyn rig::rigid::Obstacles>>,
+    pub(crate) obstacles: crate::solids::Solids,
     pub map: Atlas,
     pub origin: Location,
     /// The law at the start of this tick, sampled anew wherever a guest meets it.
@@ -387,7 +387,7 @@ impl Coupling {
         Self {
             map,
             origin,
-            obstacles: None,
+            obstacles: Default::default(),
             gravity_field: None,
             gravity: GRAVITY,
             marks: Marks::default(),
@@ -1875,7 +1875,7 @@ impl Ground for Coupling {
 }
 impl Road for Coupling {
     fn obstacles(&self) -> Option<(Location, &dyn rig::rigid::Obstacles)> {
-        Some((self.origin, self.obstacles.as_deref()?))
+        (!self.obstacles.0.is_empty()).then_some((self.origin, &self.obstacles))
     }
     fn chassis(&self, x: f64, z: f64) -> ground::Surface {
         let (height, normal, snow_depth) = self.map.chassis(self.origin.translated([x, 0., z]));

@@ -28,6 +28,7 @@ mod resolution;
 pub use resolution::{Reach, Resolution, ResolutionShape, ResolutionZone};
 mod shared;
 mod site;
+mod solids;
 mod view;
 mod workers;
 pub use inventory::Inventory;
@@ -85,6 +86,7 @@ pub use oxel_soil::{GroundFirmness, GroundKind, Plate, Profile, Soil, THROWS};
 pub use oxel_systems as systems;
 /// What a [`Guest`] meets.
 pub use oxel_systems::ground::{Contact, Ground, Immersion, Jet, Reaction, Underside};
+pub use oxel_vehicle::rigid::{Mould, Obstacles, SolidHit};
 pub use oxel_vehicle::{
     CoatLoad, Controls as VehicleControls, Road, Rolling, Tread, TreadCell, Vehicle,
 };

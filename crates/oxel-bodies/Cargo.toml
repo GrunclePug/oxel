@@ -23,6 +23,7 @@ oxel-vehicle.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+oxel-plants.workspace = true
 rapier2d-f64.workspace = true
 rayon.workspace = true
 serde_json.workspace = true

@@ -861,7 +861,7 @@ pub(super) fn visit_guests<G: Guest + ?Sized>(
     guest_steps: &mut usize,
     #[cfg(test)] widest_wave: &mut usize,
 ) {
-    let loose = land.0.obstacles.as_ref().is_some_and(|o| o.moves());
+    let loose = crate::Obstacles::moves(&land.0.obstacles);
     let can_parallel =
         !serial && !loose && order.len() > 1 && land.0.swell.is_empty() && workers_available();
 
