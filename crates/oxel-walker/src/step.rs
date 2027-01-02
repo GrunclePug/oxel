@@ -1872,7 +1872,7 @@ impl Person {
             for (left, sign) in [(0, -1.), (1, 1.)] {
                 let out = scale(cross(Y, along), sign);
                 let lip = LIPS | (prints << 3) | (2 * i as u32) | left;
-                let gone = self.throw(ground, &b, [out, along], [0.5, 2.], lip, dt);
+                let gone = self.throw(ground, &b, [out, along], [0.5, 2., 0.], lip, dt);
                 // The air has it now, until it lands.
                 let gave = if self.floating {
                     &mut self.washed[i + 1].1
@@ -1889,7 +1889,7 @@ impl Person {
             for (k, out) in [X, Z, scale(X, -1.), scale(Z, -1.)].into_iter().enumerate() {
                 let lip = (2 * LIPS) | (prints << 2) | k as u32;
                 let ways = [out, cross(Y, out)];
-                let gone = self.throw(ground, &body, ways, [0.25, 0.5 * PI], lip, dt);
+                let gone = self.throw(ground, &body, ways, [0.25, 0.5 * PI, 1e-9], lip, dt);
                 self.stirred = sub(self.stirred, gone);
             }
         }
@@ -1903,13 +1903,14 @@ impl Person {
             ground.breathe(at, velocity, b.air, 0.);
         }
     }
-    /// Throw a share of this water from an edge `along` the surface. Returns the push of the jet.
+    /// Throw a share of this water from an edge `along` the surface, so many widths long and over at
+    /// least so much area. Returns the push of the jet.
     fn throw(
         &self,
         ground: &mut dyn Ground,
         b: &Breaks,
         [out, along]: [Vec3; 2],
-        [share, widths]: [f64; 2],
+        [share, widths, least]: [f64; 3],
         lip: u32,
         dt: f64,
     ) -> Vec3 {
@@ -1925,7 +1926,7 @@ impl Person {
             // Outwards as fast as up, by assumption.
             velocity: add(edge_velocity, scale(add(out, Y), up * FRAC_1_SQRT_2)),
             volume,
-            thick: volume / (long * up * dt).max(1e-9),
+            thick: volume / (long * up * dt).max(least),
             from: add(at, scale(out, 0.5 * wide)),
             across: scale(out, wide),
             dt,

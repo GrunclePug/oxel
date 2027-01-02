@@ -103,7 +103,8 @@ pub(super) struct Pin {
 fn over(field: &Field, upon: bool, at: V, radius: f64, gap: f64) -> Option<(usize, usize)> {
     let (p, ahead) = (field.p, field.ahead);
     let at = V::from(p.hip) + at;
-    for (k, d) in p.decks.iter().enumerate() {
+    let there = p.decks.iter().enumerate();
+    for (k, d) in there.filter(|(_, d)| !d.boxes.is_empty()) {
         let from = V::from(d.local(at.to_array(), p.origin, ahead));
         let up = V::from(d.local((at + V::Y).to_array(), p.origin, ahead)) - from;
         for (i, [low, high]) in d.boxes.iter().enumerate() {

@@ -442,6 +442,31 @@ fn who_falls_on_a_pier_over_a_river_gets_up() {
     }
 }
 
+/// A deck without boxes is gone, and may have its place in another chart. Asking where that is
+/// stops the game.
+#[test]
+fn a_deck_that_is_gone_bothers_nobody_who_lies_there() {
+    let gone = crate::Deck {
+        at: Location::ZERO.on(1),
+        sides: false,
+        ..crate::Deck::default()
+    };
+    assert_eq!(gone.top([0.; 3], Location::ZERO, 0.), None);
+    let mut p = Person::new(Location::ZERO, 0.);
+    let back = Rot::from_rotation_x(-1.5).to_array();
+    p.release(Location::new(0., 0.2, 0.), 0., [0.; 3], back, [0.; 3]);
+    p.decks.push(gone);
+    p.decks.push(crate::Deck {
+        at: Location::new(0.1, 0.55, 0.2),
+        boxes: vec![[[-0.5, -0.1, -0.5], [0.5, 0.1, 0.6]]],
+        ..crate::Deck::default()
+    });
+    for _ in 0..30 {
+        p.meet(&mut Pool(0.), Location::ZERO, 1. / 60.);
+    }
+    assert!(p.lies());
+}
+
 /// A player in a shared world sees themselves get up as the host says, and walk on with the
 /// stick held. Their own picture must not drop when the host lets go of the fall.
 #[test]

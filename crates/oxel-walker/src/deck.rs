@@ -60,7 +60,8 @@ impl Deck {
     /// The highest top at or below `y` over a place, and its normal.
     pub fn top(&self, at: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
         let up = inverse(self.turn, Y);
-        if up[1] < 0.5 {
+        // One that is gone may still have its place in another chart.
+        if self.boxes.is_empty() || up[1] < 0.5 {
             return None;
         }
         let from = self.local(at, origin, ahead);
