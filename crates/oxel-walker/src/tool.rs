@@ -875,3 +875,43 @@ impl ToolMesh {
         self.cuboid([0., 0.5 * y, z], latch, m.latch);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shovel_handles_menu_endpoints_and_rate_invariant_bite() {
+        for reach in [0.60, 1.40] {
+            let mut who = Person::new(Location::ZERO, 0.);
+            let mut wield = Wield::default();
+            wield.tuning.shovel_reach = reach;
+            wield.equip(Some(ToolSpec::shovel()));
+            let target = Location::new(0., 0., 0.8);
+            wield.trigger(target);
+            for _ in 0..80 {
+                let _ = wield.step(&mut who, Some(target), false, 1. / 60.);
+            }
+        }
+        let mut totals = [0.; 3];
+        for (idx, rate) in [15., 60., 240.].into_iter().enumerate() {
+            let mut who = Person::new(Location::ZERO, 0.);
+            let mut wield = Wield::default();
+            wield.tuning.shovel_cycle = 0.4;
+            wield.equip(Some(ToolSpec::shovel()));
+            let target = Location::new(0., 0., 0.78);
+            wield.trigger(target);
+            let mut sum = 0.;
+            for _ in 0..(rate as usize) {
+                if let Some(b) = wield.step(&mut who, Some(target), false, 1. / rate) {
+                    sum += b.bite_dt;
+                }
+            }
+            totals[idx] = sum;
+        }
+        assert!(
+            (totals[0] - totals[1]).abs() < 1e-6 && (totals[1] - totals[2]).abs() < 1e-6,
+            "bite_dt should be rate-invariant: {totals:?}"
+        );
+    }
+}

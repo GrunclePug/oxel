@@ -1,6 +1,6 @@
 use super::{store::AREA, *};
 use crate::divide::Scenario;
-use crate::{Controls, Domain};
+use crate::{Controls, Domain, Mesh};
 use oxel_systems::ground::Ground;
 
 const DIRT: Response = Response {
@@ -700,6 +700,39 @@ fn water_over_a_print_has_it_looked_at_less_often_than_work_on_its_ground() {
     );
 }
 
+#[test]
+fn a_guest_wheel_prints_the_same_however_it_divides_the_tick() {
+    let marks = |parts: usize| {
+        let soil = |_: [f64; 2]| crate::Column {
+            soil: [0., 0., 0.6, 0.],
+            ..Default::default()
+        };
+        let mut d = Domain::new_empty(soil);
+        d.step_with(1. / 60., Location::ZERO, |ground, _, dt| {
+            for _ in 0..parts {
+                let dt = dt / parts as f64;
+                ground.apply(Contact {
+                    wheel: Some(5),
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -600. * dt, 0.],
+                    normal_load: 600.,
+                    pressure: 1e4,
+                    length: 0.2,
+                    width: 0.3,
+                    sinkage: 0.03,
+                    dt,
+                    ..Default::default()
+                });
+            }
+        });
+        texels(d.imprints())
+    };
+    let whole = marks(1);
+    assert!(whole.iter().any(|t| t.height() > 0.));
+    assert!(marks(4) == whole);
+}
+
 fn fill(d: &mut Domain, centre: Location, radius: f64, f: impl Fn(&mut crate::ground::GroundCell)) {
     let r = (radius / CELL).ceil() as i128;
     for z in -r..=r {
@@ -912,6 +945,106 @@ fn the_ground_beside_two_boots_stays_where_it_was() {
         assert!(
             low > 0.017 && high < 0.023 && step < 0.0015,
             "{name}: under 20 mm of new snow it stands {low} to {high} m high, with edges of {step} m"
+        );
+    }
+}
+/// Height of the triangle of a mesh below a place, metres.
+fn drawn(mesh: &Mesh, at: Location) -> f64 {
+    let [x, _, z] = at.relative_to(mesh.anchor);
+    mesh.triangles()
+        .iter()
+        .find_map(|t| {
+            let [a, b, c] = t.map(|v| v.position.map(f64::from));
+            let side =
+                |p: [f64; 3], q: [f64; 3]| (q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0]);
+            let all = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+            let [u, v, w] = [side(b, c), side(c, a), side(a, b)].map(|s| s / all);
+            (all != 0. && u >= -1e-9 && v >= -1e-9 && w >= -1e-9)
+                .then(|| u * a[1] + v * b[1] + w * c[1])
+        })
+        .expect("the mesh covers it")
+        + mesh.anchor.local[1]
+}
+/// A picture adds a print to its mesh, and that has other points near its middle
+/// than farther out. Both must show the bottom of the hole where the shape stood,
+/// and the same ground around it as whoever adds the print to a sample.
+#[test]
+fn the_print_of_a_shape_adds_up_to_it_in_a_picture_near_and_far() {
+    // As long and wide as a boot, across the cells.
+    let (length, width) = (0.3, 0.11);
+    let mut found = vec![];
+    for (offset, density) in [(0., 250.), (0.03, 180.), (0.06, 250.), (0.1, 180.)] {
+        let snow = move |_: [f64; 2]| crate::Column {
+            snow_depth: 0.4,
+            snow_density: density,
+            ..Default::default()
+        };
+        let mut w = Domain::new_empty(snow);
+        let start = Location::new(offset, 0., 0.7 * offset);
+        let level = w.sample(start).height;
+        let mut weight = Weight {
+            at: start,
+            shape: Underside::block(length, width),
+            area: length * width,
+        };
+        for _ in 0..40 {
+            // It stands on the lowest ground there is.
+            let map = &w.bed.map;
+            let cells = map
+                .patches
+                .iter()
+                .chain(&map.leaves)
+                .flat_map(|t| t.data.iter());
+            weight.at.local[1] = cells.map(|c| c.env.water.bed).fold(level, f64::min);
+            w.step_among(1. / 60., Controls::default(), None, &mut [&mut weight]);
+        }
+        let bottom = weight.at.local[1];
+        w.step_empty(1. / 60., start);
+        assert!(!w.bed.map.leaves.is_empty(), "there are no finer cells");
+        let (mut near, mut far) = (Mesh::default(), Mesh::default());
+        w.mesh(start, 60., 2, &mut near);
+        w.mesh(start.translated([6., 0., 0.]), 60., 2, &mut far);
+        // How far each picture is off from the bottom, and from a sample anywhere.
+        let (mut floor, mut around) = ([0_f64; 2], [0_f64; 2]);
+        for i in -30..=30 {
+            for ahead in [-0.09, -0.02, 0.05, 0.11] {
+                let aside = 0.01 * f64::from(i);
+                let at = start.translated([aside, 0., ahead]);
+                let print = w.imprints().relief(at);
+                let sample = w.sample(at).height + print;
+                for (k, mesh) in [&near, &far].into_iter().enumerate() {
+                    let h = drawn(mesh, at) + print;
+                    around[k] = around[k].max((h - sample).abs());
+                    if aside.abs() < 0.5 * width - 0.02 {
+                        floor[k] = floor[k].max((h - bottom).abs());
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "PRINT {offset} m, {density} kg/m3, {:.3} m deep: near off by {:.4} m on the floor and {:.4} m around, far by {:.4} and {:.4} m",
+            level - bottom,
+            floor[0],
+            around[0],
+            floor[1],
+            around[1]
+        );
+        found.push((floor, around));
+    }
+    for (floor, around) in found {
+        assert!(
+            floor[0] < 0.02 && around[0] < 0.02,
+            "near: {} m on the floor, {} m around it",
+            floor[0],
+            around[0]
+        );
+        // Out there a triangle spans cells of which one is in the hole, and misses
+        // what the print was measured from. A gap: 37 mm on the floor, 64 mm beside it.
+        assert!(
+            floor[1] < 0.045 && around[1] < 0.07,
+            "far: {} m on the floor, {} m around it",
+            floor[1],
+            around[1]
         );
     }
 }

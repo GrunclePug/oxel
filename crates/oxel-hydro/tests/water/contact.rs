@@ -664,6 +664,36 @@ fn moving_spray_cannot_draw_energy_from_grid_quantization() {
 }
 
 #[test]
+fn shallow_groove_flux_converges_in_time() {
+    let run = |n: usize| {
+        let mut q = fixture();
+        q.position = [0., q.radius, -0.3];
+        q.velocity = [0., 0., 4.];
+        q.omega = 18.;
+        q.dt = 0.1 / n as f64;
+        let mut p = Pool::new(0.01);
+        p.capacity = 24 * n;
+        let mut total = 0.;
+        let mut memory = WheelMemory::default();
+        for _ in 0..n {
+            for c in &mut p.cells {
+                c.begin_contact();
+            }
+            total += p.check(q, &mut memory).spray_m3;
+            q.position[2] += q.dt * q.velocity[2];
+        }
+        total
+    };
+    let reference = run(96);
+    let a = run(6);
+    let b = run(24);
+    assert!(
+        (a / reference - 1.).abs() < 0.1 && (b / reference - 1.).abs() < 0.04,
+        "{a} {b} {reference}"
+    );
+}
+
+#[test]
 fn near_boundary_probes_preserve_the_cell_and_its_neighbour() {
     for z in [
         0.08,

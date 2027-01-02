@@ -17,5 +17,9 @@ half.workspace = true
 pollster.workspace = true
 oxel-experimental.workspace = true
 
+[[test]]
+name = "upscale_pictures"
+path = "tests/upscale/pictures.rs"
+
 [lints]
 workspace = true

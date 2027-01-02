@@ -356,6 +356,33 @@ mod tests {
     }
 
     #[test]
+    fn a_wind_that_turns_does_so_the_same_in_one_step_or_in_many() {
+        let to = Wind {
+            speed: 9.,
+            towards: -1.1,
+            roughness: 0.01,
+        };
+        let turned = |steps: u32| {
+            let mut air = air(FRESH);
+            air.turn(to, 40.);
+            (0..steps).for_each(|_| air.pass(60. / f64::from(steps)));
+            air
+        };
+        let (one, many) = (turned(1), turned(3600));
+        assert_eq!((one.wind, many.wind), (to, to));
+        let gap = one.drift.relative_to(many.drift);
+        assert!(gap[0].hypot(gap[2]) < 1e-9, "{gap:?}");
+        // Half way it blows along the middle of the two arrows.
+        let mut half = air(FRESH);
+        half.turn(to, 40.);
+        half.pass(20.);
+        let [x, _, z] = half.wind.mean(10.);
+        let ends = [FRESH, to].map(|w| w.mean(10.));
+        assert!((x - 0.5 * (ends[0][0] + ends[1][0])).abs() < 1e-9);
+        assert!((z - 0.5 * (ends[0][2] + ends[1][2])).abs() < 1e-9);
+    }
+
+    #[test]
     fn what_is_no_wind_is_refused_and_too_much_is_capped() {
         for bad in [f64::NAN, f64::INFINITY, -1.] {
             let speed = Wind {

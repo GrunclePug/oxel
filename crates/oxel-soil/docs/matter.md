@@ -43,4 +43,4 @@ Empirical compression, tension, shear, friction, and stress-relaxation models fo
 cargo test -p oxel-soil
 ```
 
-Runs the unit tests in `src/matter/coating.rs`, `src/matter/soft.rs` (`pressing_further_takes_more`, `slopes_belong_to_their_curves`) and `src/matter/relax.rs` (`steps_do_not_matter`).
+Runs the unit tests in `src/matter/coating.rs`, `src/matter/soft.rs` and `src/matter/relax.rs` (`steps_do_not_matter`).

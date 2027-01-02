@@ -572,6 +572,49 @@ fn a_mirror_sees_both_needles_and_the_gaps() {
     assert_eq!(empty, (0, 10000));
 }
 
+/// Loading a wood behind the mirror must not take away the reflection
+/// of the hill, even on the first frame with more than 64 new meshes.
+#[test]
+fn a_mirror_keeps_its_hill_while_a_wood_loads() {
+    for near in [true, false] {
+        let Some([_, hill]) = reflected_sheet(5., |stage| {
+            stage.world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+                height: 32. * ((z.abs() - 96.) / 20.).clamp(0., 1.),
+                ..Column::default()
+            });
+            let coat = stage.needles(64);
+            let forest = (0..96)
+                .map(|i| {
+                    let level = leafy(coat, 1, 4., f32::INFINITY);
+                    Copy {
+                        shape: stage.crowd.shape(&stage.gpu, &[level]),
+                        // Inside the bounce range, behind the eye and beyond
+                        // the margin of the frustum, or far across the lake.
+                        at: if near {
+                            [23., 6., -20. + (i as f32 - 48.) * 0.06]
+                        } else {
+                            [168., 0., (i as f32 - 48.) * 3.]
+                        },
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            stage
+                .crowd
+                .plots
+                .push(Arc::new(Plot::new(Location::ZERO, forest, vec![])));
+            leafy(coat, 1, 4., f32::INFINITY)
+        }) else {
+            return;
+        };
+        let green = hill.pixels().filter(|p| p[1] > p[0]).count();
+        assert!(
+            green > 9500,
+            "near {near}, {green} hill pixels during upload"
+        );
+    }
+}
+
 /// A far trunk has faces some metres high. Each took the bark of one of its corners, so a
 /// birch stood in glass and water with a brown foot as high as that. Those that have grown
 /// taller than their shape had the change higher up again, and so had those that lean in the

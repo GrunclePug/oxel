@@ -597,7 +597,7 @@ const BAND: f32 = 1.35;
 /// Ranges in a buffer returned when a piece grows or leaves the wood.
 /// Only a buffer with a hole needs a list. Merge its neighbours on return.
 #[derive(Default)]
-pub(crate) struct Space {
+struct Space {
     end: u64,
     holes: Vec<Range<u64>>,
 }
@@ -610,7 +610,7 @@ impl Space {
             .or_else(|| (self.end + count <= limit).then_some(self.holes.len()))
     }
     /// The start of room for so many, in the first hole that holds them or at the end.
-    pub(crate) fn alloc(&mut self, count: u64, limit: u64) -> Option<u64> {
+    fn alloc(&mut self, count: u64, limit: u64) -> Option<u64> {
         self.find(count, limit).map(|i| self.take(i, count))
     }
     fn take(&mut self, index: usize, count: u64) -> u64 {
@@ -627,7 +627,7 @@ impl Space {
             start
         }
     }
-    pub(crate) fn give(&mut self, start: u64, count: u64) {
+    fn give(&mut self, start: u64, count: u64) {
         if count == 0 {
             return;
         }
@@ -1283,16 +1283,21 @@ impl Crowd {
     /// Triangles of the last frame in the picture and in the shadow maps.
     pub fn triangles(&self) -> [usize; 2] {
         let [view, light @ ..] = &self.draws;
-        [self.tally(view)[1], self.tally(light.iter().flatten())[1]]
+        [
+            self.tally(view)[1] as usize,
+            self.tally(light.iter().flatten())[1] as usize,
+        ]
     }
     /// Pieces and triangles that these draws show.
-    fn tally<'a>(&self, draws: impl IntoIterator<Item = &'a Draw>) -> [usize; 2] {
+    fn tally<'a>(&self, draws: impl IntoIterator<Item = &'a Draw>) -> [u64; 2] {
         let mut sum = [0; 2];
         for (key, range) in draws {
             let (level, shape, cut) = unkey(*key);
+            let copies = range.len() as u64;
             for part in &self.shapes[shape].levels[level].cuts {
-                sum[0] += range.len() * usize::from(part[cut] != 0);
-                sum[1] += range.len() * part[cut] as usize / 3;
+                sum[0] += copies * u64::from(part[cut] != 0);
+                // Divided first: all indices of a forest pass what 32 bits hold.
+                sum[1] += copies * u64::from(part[cut] / 3);
             }
         }
         sum
@@ -2649,9 +2654,9 @@ impl Actors for Crowd {
         let mut count = crate::Visibility::default();
         let [main, maps @ ..] = &self.draws;
         let [pieces, triangles] = self.tally(main);
-        count.eye.record(true, pieces as u64, triangles as u64);
+        count.eye.record(true, pieces, triangles);
         let [pieces, triangles] = self.tally(maps.iter().flatten());
-        count.shadow.record(true, pieces as u64, triangles as u64);
+        count.shadow.record(true, pieces, triangles);
         count
     }
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {

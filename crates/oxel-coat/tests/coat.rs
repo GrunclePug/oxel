@@ -147,6 +147,37 @@ fn a_coat_has_mass_and_inertia() {
     assert!(coat.load().first[1] > 0.1 * coat.load().kg * 0.33);
 }
 
+/// How long the steps are does not change what is left.
+#[test]
+fn steps_do_not_matter() {
+    let left = |rate: f64, speed: f64, slope: f64| {
+        let shape = if speed > 0. { drum() } else { plate() };
+        let mut coat = Coat::new(shape, Base::PAINT);
+        muddy(&mut coat, 8., 0.5, |_| true);
+        coat.spread(Stuff::Water, 0.6, 1., |_| true);
+        let motion = Motion {
+            spin: [speed, 0., 0.],
+            turn: turn(X, slope),
+            ..Motion::default()
+        };
+        let steps = rate as usize;
+        (0..steps).for_each(|_| coat.step(&motion, &DAMP, 1. / rate, &mut vec![]));
+        coat.by_stuff()
+    };
+    for (speed, slope) in [(0., 0.6), (15., 0.), (40., 0.)] {
+        let [fine, coarse] = [240., 15.].map(|rate| left(rate, speed, slope));
+        for k in [Stuff::Mud, Stuff::Water] {
+            let [a, b] = [fine, coarse].map(|kg| kg[k as usize]);
+            let middle = left(60., speed, slope)[k as usize];
+            println!("{speed} rad/s, {slope}: {k:?} {a:.4}, {middle:.4} and {b:.4} kg");
+            assert!(
+                (a / b - 1.).abs() < 0.05,
+                "{speed} rad/s: {a} and {b} kg of {k:?}"
+            );
+        }
+    }
+}
+
 /// A clean drum rolls over a muddy plate and then over a clean one: it takes mud up,
 /// lays it down again, less with every turn, and no gram gets lost on the way.
 #[test]

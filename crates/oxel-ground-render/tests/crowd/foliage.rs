@@ -355,6 +355,123 @@ fn thin_needles_move_together() {
     }
 }
 
+/// Power at and above 1/4 cycle per pixel, up to the sampling limit.
+/// Remove the mean and taper both axes so the crop boundary is not detail.
+/// By Parseval we only need the central disk of the Fourier transform.
+fn fine_energy(frame: &RgbaImage) -> f64 {
+    use glam::DVec2;
+    use std::f64::consts::TAU;
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
+    let mean = frame.pixels().map(|p| f64::from(p[1])).sum::<f64>() / (w * h) as f64;
+    let window = |i, n| 0.5 - 0.5 * (TAU * i as f64 / (n - 1) as f64).cos();
+    let signal: Vec<_> = frame
+        .pixels()
+        .enumerate()
+        .map(|(i, p)| (f64::from(p[1]) - mean) * window(i % w, w) * window(i / w, h))
+        .collect();
+    let mut energy = signal.iter().map(|v| v * v).sum::<f64>();
+    for k in 0..w / 4 {
+        let fx = k as f64 / w as f64;
+        let phase: Vec<_> = (0..w)
+            .map(|i| DVec2::from_angle(TAU * fx * i as f64))
+            .collect();
+        let rows: Vec<DVec2> = signal
+            .chunks_exact(w)
+            .map(|row| row.iter().zip(&phase).map(|(&v, &p)| p * v).sum())
+            .collect();
+        for j in -(h as i32 / 4)..=h as i32 / 4 {
+            let fy = f64::from(j) / h as f64;
+            if fx * fx + fy * fy >= 0.25 * 0.25 {
+                continue;
+            }
+            let amplitude: DVec2 = rows
+                .iter()
+                .enumerate()
+                .map(|(y, &v)| DVec2::from_angle(TAU * fy * y as f64).rotate(v))
+                .sum();
+            // Negative horizontal frequencies are complex conjugates.
+            energy -= amplitude.length_squared() * if k == 0 { 1. } else { 2. } / (w * h) as f64;
+        }
+    }
+    energy
+}
+
+#[test]
+fn pine_contrast_in_the_first_fifteen_metres() {
+    let mut missed = Vec::new();
+    let out = std::env::var_os("OXEL_NEEDLES").map(std::path::PathBuf::from);
+    for layers in [1, 7] {
+        if layers == 1 && out.is_none() {
+            continue;
+        }
+        let mut stage = pine_layers(false, layers);
+        for metres in [3, 5, 10] {
+            let camera = lens(f64::from(metres));
+            let truth = reference(&mut stage, camera.clone(), 16, 0.);
+            let energy = fine_energy(&truth);
+            let pinholes = isolated(&truth);
+            assert!(energy > 1., "empty reference at {metres} m");
+            let read = |name: &str, frame: &RgbaImage| {
+                let ratio = fine_energy(frame) / energy;
+                let dots = isolated(frame);
+                eprintln!("{layers} sheets {metres} m {name} energy {ratio:.4} dots {dots:?}");
+                if let Some(out) = &out {
+                    frame
+                        .save(out.join(format!("{layers}-{metres}-{name}.png")))
+                        .expect("write measured frame");
+                }
+                ratio
+            };
+            read("reference", &truth);
+            for mode in [Upscale::Off, Upscale::Calm, Upscale::Quality] {
+                if mode == Upscale::Off && out.is_none() {
+                    continue;
+                }
+                let first = stage
+                    .frame(
+                        camera.clone(),
+                        VIEW,
+                        Settings {
+                            cut: true,
+                            ..settings(mode)
+                        },
+                    )
+                    .0;
+                read(&format!("{mode:?}-first"), &first);
+                if mode == Upscale::Off {
+                    continue;
+                }
+                let mut last = first;
+                for _ in 1..16 {
+                    last = stage.frame(camera.clone(), VIEW, settings(mode)).0;
+                }
+                let ratio = read(&format!("{mode:?}"), &last);
+                // A single sheet diagnoses map filtering. Check the complete
+                // crown for both contrast and unsupported bright peaks.
+                if layers == 7 {
+                    let spots = isolated(&last);
+                    assert!(
+                        spots
+                            .into_iter()
+                            .zip(pinholes)
+                            .all(|(seen, limit)| seen <= limit),
+                        "{mode:?} pinholes at {metres} m: {spots:?} vs {pinholes:?}"
+                    );
+                    // Drivers differ in how fine a map they take on a slanted sheet. The
+                    // card keeps 0.91 of the reference at 3 m, Mesa's lavapipe 0.83.
+                    let software =
+                        stage.gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+                    let least = if software { 0.8 } else { 0.85 };
+                    if !(least..=1.15).contains(&ratio) {
+                        missed.push((metres, mode, ratio));
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "missing needle contrast: {missed:?}");
+}
+
 fn green_sheet(stage: &mut Stage) -> Level {
     let white = Picture {
         colour: image::RgbImage::from_pixel(1, 1, image::Rgb([255; 3])),

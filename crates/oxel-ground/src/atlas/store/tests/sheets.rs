@@ -233,17 +233,40 @@ fn firmness_and_permanent_loosening_survive_the_store() {
     assert_eq!(found, [intact, loosened].map(f64::to_bits));
 }
 
+/// A site, and the number of columns it has made.
+fn counted() -> (Site, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::default());
+    let count = calls.clone();
+    let ground = move |_: [f64; 2]| {
+        count.fetch_add(1, Relaxed);
+        Column::default()
+    };
+    (site(ground), calls)
+}
+
+/// A cell is filled, drained and emptied. The writer makes the ground only for the first save.
+#[test]
+fn successive_saves_compare_against_the_same_generated_ground() {
+    let (_dir, path) = place();
+    let (site, calls) = counted();
+    let mut map = atlas(&site, &path);
+    for depth in [0.5, 0.125, 0.] {
+        let saved = sheet(&site, A, 53, |c| c.env.water.depth = depth);
+        calls.store(0, Relaxed);
+        site.forget();
+        map.sleep([saved]);
+        map.flush().unwrap();
+        assert_eq!(calls.load(Relaxed) > 0, depth == 0.5, "{depth} m");
+        assert_eq!(map.saved().disk_cell(A, 53).env.water.depth, depth);
+    }
+}
+
 /// The middle save omits sleeping tiles. At exit the last interval
 /// of heat brings them back into the batch.
 #[test]
 fn a_long_trail_reuses_the_unchanged_start_of_each_tile() {
     let (_dir, path) = place();
-    let calls = Arc::new(AtomicUsize::default());
-    let count = calls.clone();
-    let site = site(move |_: [f64; 2]| {
-        count.fetch_add(1, Relaxed);
-        Column::default()
-    });
+    let (site, calls) = counted();
     let store = store(&site, &path);
     let (_, archive) = sheet(&site, HOME, 0, |_| {});
     let dirty = (-512..512).map(|x| stored(([x, 0], archive.clone())));

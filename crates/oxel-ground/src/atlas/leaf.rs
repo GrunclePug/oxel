@@ -1107,19 +1107,17 @@ fn fill(room: &mut [f64], sorted: &mut Vec<f64>, mean: f64) {
 impl Atlas {
     /// A leaf reads the host cell and its four neighbours. Record the
     /// provisional slope once, before installing any part of this batch.
-    pub(super) fn before_detail(&self, ready: &[Key]) -> Vec<(Key, Option<Vec<GroundCell>>)> {
+    pub(super) fn before_detail(
+        &self,
+        ready: impl Fn(Key) -> bool,
+    ) -> Vec<(Key, Option<Vec<GroundCell>>)> {
         self.leaves
             .iter()
             .filter_map(|leaf| {
                 let key = leaf.key;
-                let affected =
-                    [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]
-                        .into_iter()
-                        .any(|[x, z]| {
-                            ready
-                                .binary_search(&self.split.host(add(key, x, z)))
-                                .is_ok()
-                        });
+                let affected = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]
+                    .into_iter()
+                    .any(|[x, z]| ready(self.split.host(add(key, x, z))));
                 affected.then(|| {
                     (
                         key,

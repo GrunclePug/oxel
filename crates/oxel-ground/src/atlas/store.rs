@@ -50,6 +50,11 @@ struct Tile {
 }
 
 impl Tile {
+    /// The index lists it, but the disk has nothing for it.
+    fn is_missing(&self) -> bool {
+        self.archive.is_none() && self.prints.is_none()
+    }
+
     fn difference(&self) -> crate::Inventory {
         let archive = self.archive.as_ref();
         archive.map_or_else(Default::default, |a| a.difference())
@@ -254,6 +259,8 @@ struct Writer {
 struct Writing {
     originals: KeyMap<Box<bands::Original>>,
     bytes: usize,
+    /// Whether those outside of the batch have been let go for this root.
+    pruned: bool,
     space: slot::Space,
     clouds: clouds::Cursor,
 }
@@ -275,7 +282,8 @@ impl Writing {
         let saved = bands::encode(&base, tile)?;
         // A long active batch can still leave plenty of room for the
         // sleeping part of a trail.
-        if self.bytes + base.bytes() > ORIGINAL_BYTES {
+        if !self.pruned && self.bytes + base.bytes() > ORIGINAL_BYTES {
+            self.pruned = true;
             let hot = |k: &Key| dirty.binary_search_by_key(k, |(key, _)| *key).is_ok();
             self.originals.retain(|k, _| hot(k));
             self.bytes = self.originals.values().map(|o| o.bytes()).sum();
@@ -312,18 +320,12 @@ impl Writer {
         first.ok_or_else(|| invalid("missing first world commit"))
     }
 
-    /// Nothing if the index lists a tile that is not on the disk.
-    fn find(&self, key: Key) -> io::Result<Option<Tile>> {
+    fn load(&self, key: Key) -> io::Result<Tile> {
         let data = self.db.read_head_cube(address(key))?;
         if data.is_empty() {
-            return Ok(None);
+            return Ok(Tile::default());
         }
-        bands::decode(&self.site, key, data).map(|(tile, _)| Some(tile))
-    }
-
-    fn load(&self, key: Key) -> io::Result<Tile> {
-        let tile = self.find(key)?;
-        tile.ok_or_else(|| invalid("missing ground balance"))
+        bands::decode(&self.site, key, data).map(|(tile, _)| tile)
     }
 
     fn prefixes(
@@ -357,6 +359,7 @@ impl Writer {
     fn commit(&self, dirty: &[(Key, Tile)], out: Outbox, work: &mut Writing) -> io::Result<()> {
         let parent = self.db.head()?;
         let sources = out.ledger.supplies();
+        work.pruned = false;
         let mut edits: Vec<Change> = Vec::new();
         for row in dirty {
             let (at, new) = (address(row.0), work.encode(&self.site, dirty, row)?);
@@ -636,6 +639,14 @@ impl Store {
         self.far.get(key).is_some() || self.scuffs.contains(&key)
     }
 
+    /// Take a missing tile off the index. Its ground stays as it was made, and the next
+    /// save of it starts from there.
+    fn forget(&mut self, key: Key) {
+        self.far.remove(key);
+        self.scuffs.remove(&key);
+        self.amounts.remove(&key);
+    }
+
     fn timed<T>(&self, work: impl FnOnce() -> T) -> T {
         let began = Instant::now();
         let result = work();
@@ -749,11 +760,12 @@ impl Store {
         if !self.knows(key) {
             return Ok(None);
         }
-        let tile = self.waited(|| self.writer.find(key))?;
-        if let Some(tile) = &tile {
-            self.state().remember(key, tile);
+        let tile = self.waited(|| self.writer.load(key))?;
+        if tile.is_missing() {
+            return Ok(None);
         }
-        Ok(tile)
+        self.state().remember(key, &tile);
+        Ok(Some(tile))
     }
 
     fn send(&self, work: Work) -> io::Result<()> {
@@ -778,8 +790,7 @@ impl Store {
         // A frame excludes unpublished transfers to or from a preview.
         // Leave those retirements available to the next visit.
         if !self.reads.active.is_empty() {
-            let wait: Vec<_> = batch.extract_if(|k, _| !frame.contains_key(k)).collect();
-            self.stage(wait);
+            self.stage(batch.extract_if(|k, _| !frame.contains_key(k)));
         }
         // Make room before admitting a batch that would exceed the cap.
         let drain = {
@@ -795,19 +806,19 @@ impl Store {
         let whole = batch.len() == frame.len()
             && (frame.iter())
                 .all(|(key, stocks)| batch.get(key).is_some_and(|t| t.difference() == *stocks));
-        let counts: io::Result<Vec<_>> = if whole {
-            let frame = frame.iter();
-            frame.map(|(&k, s)| Ok((k, balance::count(s)?))).collect()
+        let mut counts = Vec::with_capacity(frame.len());
+        let counted = if whole {
+            frame.iter().try_for_each(|(&key, stocks)| {
+                counts.push((key, balance::count(stocks)?));
+                Ok(())
+            })
         } else {
             Err(invalid("incomplete ground frame"))
         };
-        let counts = match counts {
-            Ok(counts) => counts,
-            Err(error) => {
-                self.state().fail(error);
-                return self.stage(batch);
-            }
-        };
+        if let Err(error) = counted {
+            self.state().fail(error);
+            return self.stage(batch);
+        }
         let mut ledger = balance::Transfer::default();
         for (key, now) in counts {
             ledger.change(self.amounts.insert(key, now).unwrap_or_default(), now);
@@ -998,10 +1009,12 @@ impl Atlas {
             self.reliefs.remove(k);
         }
         Tile {
+            // A whole default sheet would take memory only to be thrown away.
+            page: Default::default(),
             archive: Some(archive),
             reliefs,
+            fine: None,
             prints: self.imprints.capture(key),
-            ..Default::default()
         }
     }
 
@@ -1376,9 +1389,10 @@ impl Atlas {
         let outside: Vec<_> = self.imprints.dirty_tiles().filter(outside).collect();
         let mut overhang = Vec::new();
         for key in outside {
-            let mut tile = store
-                .read(key)?
-                .ok_or_else(|| invalid("missing ground below print"))?;
+            let Some(mut tile) = store.read(key)? else {
+                store.forget(key);
+                continue;
+            };
             self.imprints
                 .load(key, tile.prints.take(), CellMask::default());
             tile.prints = self.imprints.capture(key);
@@ -1501,10 +1515,12 @@ impl crate::Domain {
         let addresses: Vec<_> = exact.iter().map(|(_, k)| address(*k)).collect();
         let db = &store.writer.db;
         let raw = db.read_head_cubes(&addresses, || check_open(stop))?;
+        let rows = exact.into_iter().zip(raw);
+        let (items, missing): (Vec<_>, Vec<_>) = rows.partition(|(_, bands)| !bands.is_empty());
+        for ((_, key), _) in missing {
+            store.forget(key);
+        }
         let site = &store.writer.site;
-        // One that is listed but not there keeps its generated ground.
-        let items = exact.into_iter().zip(raw);
-        let items = items.filter(|(_, bands)| !bands.is_empty()).collect();
         let mut found = map_until(items, 4, stop, |((i, key), bands)| {
             let (tile, base) = bands::decode(site, key, bands)?;
             Ok((i, tile, base))
@@ -1543,7 +1559,8 @@ impl crate::Domain {
         });
         // Coarse outer tiles start from their step-eight overview and stream
         // exact bands beside the first ticks, nearest level first.
-        deferred.sort_unstable_by_key(|&(level, key, ..)| (level, key));
+        // Ground goes before tiles that only have prints.
+        deferred.sort_unstable_by_key(|(level, key, _, page)| (page.is_none(), *level, *key));
         let site = &store.writer.site;
         let previews = workers::map(deferred, 4, |(level, key, i, page)| {
             let preview = page.as_ref().map(|page| preview_page(page, site, key));

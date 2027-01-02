@@ -61,6 +61,47 @@ fn zero_and_uneven_ticks_stay_bounded() {
     assert!(c.revision() > before_rev);
 }
 
+/// Per-vertex `Settle`: a ball touching only the top of a hanging strip must not damp
+/// the freely swinging bottom hem into syrup.
+#[test]
+fn per_vertex_settle_keeps_hanging_strip_swinging() {
+    let f = Fabric::cotton();
+    let sheet = Sheet::rectangle([5, 17], 0.05, &f);
+    // Start hanging from y = 1.0 down along -Y, displaced in +X by a gentle tilt.
+    let mut c = Cloth::new(Weave::new(sheet, f), |p| {
+        let down = p.y + 0.4; // 0..0.8 m down
+        let angle = 0.28f64; // ~16 degrees
+        DVec3::new(down * angle.sin(), 1.0 - down * angle.cos(), p.x)
+    });
+    c.air.density = 0.;
+    let mut solids = [
+        Solid::fixed(Form::None, DVec3::ZERO),
+        // Small ball gently pressing against the top row only (y ~ 0.96).
+        Solid::fixed(Form::Ball(0.04), DVec3::new(-0.04, 0.96, 0.)),
+    ];
+    for i in 0..5 {
+        let k = c.weave.at(i, 0);
+        c.pins.push(Pin::new(k, 0, c.x[k].as_vec3a()));
+    }
+    let hem = c.weave.at(2, 16);
+    // Measure swing amplitude across the 3rd pendulum cycle (period ~ 2*pi*sqrt(0.55/9.81) ~ 1.5 s).
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for tick in 0..360 {
+        c.tick(TICK, MOST, G, &mut solids);
+        let t = tick as f32 * TICK;
+        if (2.5..=5.0).contains(&t) {
+            let x = c.x[hem].x;
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+    }
+    let swing = hi - lo;
+    assert!(
+        swing > 0.04,
+        "global settle killed pendulum swing: only {swing:.4} m peak-to-peak on 3rd cycle"
+    );
+}
+
 /// Repeat `hang` is idempotent, never destroys a non-peg chest or shared peg,
 /// negative `cord` in `cord::peg` is guarded, and a 5 mm short cord does not explode spin.
 #[test]

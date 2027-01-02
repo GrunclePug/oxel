@@ -2,7 +2,7 @@
 use crate::{CELL, Column, Contact, Controls, Domain, Location, Marks};
 use oxel_systems::ground::Ground;
 use oxel_systems::params::{Board, Order, Tuned, Value};
-use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, Drive, RADIUS};
+use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, Drive, GRAVITY, RADIUS};
 
 /// Width in m of the finer cells under a load.
 const FINE: f64 = CELL / 2.;
@@ -121,6 +121,47 @@ fn drive_with(marks: Marks, bed: Column, dt: f64, [speed, slip]: [f64; 2], passe
     }
 }
 
+/// One step of somebody of 80 kg.
+fn step(bed: Column, dt: f64) -> Track {
+    let mut w = Domain::new_box(move |_: [f64; 2]| bed, [[-HALF, -1.4], [HALF, 1.4]]);
+    let along = [-FINE, FINE];
+    let volume = |w: &Domain| w.inventory().minerals_m3.iter().sum::<f64>();
+    let (before, soil) = (heights(&w, along), volume(&w));
+    let load = 80. * GRAVITY;
+    for tick in 0..(1.6 / dt).round() as usize {
+        let stands = (tick as f64) * dt < 0.6;
+        w.step_with(dt, Location::ZERO, |ground, origin, dt| {
+            if !stands {
+                return;
+            }
+            let [x, _, z] = Location::ZERO.relative_to(origin);
+            let bed = ground.sample(x, z);
+            ground.apply(Contact {
+                wheel: Some(20),
+                point: [x, bed.height, z],
+                normal: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                impulse: [0., -load * dt, 0.],
+                normal_load: load,
+                pressure: load / (0.3 * 0.1),
+                length: 0.3,
+                width: 0.1,
+                dt,
+                ..Contact::default()
+            });
+        });
+    }
+    let across: Vec<_> = heights(&w, along)
+        .into_iter()
+        .zip(before)
+        .map(|(a, b)| [a[0], a[1] - b[1]])
+        .collect();
+    Track {
+        across,
+        gained: volume(&w) - soil,
+    }
+}
+
 /// How deep a road tyre sits at last that rolls with this slip under a load in N, m.
 fn sits(bed: Column, dt: f64, [speed, slip]: [f64; 2], load: f64) -> f64 {
     let still = Carriage::held(load, 0., 0.);
@@ -213,6 +254,47 @@ fn a_brake_digs_little_until_the_wheel_nearly_locks() {
             );
         }
     }
+}
+#[test]
+fn a_rut_is_as_deep_at_any_tick() {
+    for (name, bed, motion) in [
+        ("mud", mud(), [3.5, 0.02]),
+        ("slip in mud", mud(), [8., 0.6]),
+        ("slip in sand", sand(), [8., 0.6]),
+        ("skid in sand", sand(), [1.5, -0.94]),
+    ] {
+        let ruts = [15., 60., 240.].map(|hz| drive(bed, 1. / hz, motion, 1).depth());
+        let [low, high] = [f64::min, f64::max].map(|f| ruts.into_iter().reduce(f).unwrap());
+        assert!(high < 1.1 * low, "{name}: {ruts:?}");
+    }
+    // A thin layer of soil on rock is held between the two while it gives way.
+    for (name, soil) in [
+        ("gravel", [0.88, 0.1, 0.02, 0.]),
+        ("dirt", [0.06, 0.1, 0.84, 0.]),
+    ] {
+        let bed = trough(soil.map(|v| 0.05 * v), 0.12, 0.4);
+        let prints = [15., 60., 240.].map(|hz| step(bed, 1. / hz).depth());
+        let [low, high] = [f64::min, f64::max].map(|f| prints.into_iter().reduce(f).unwrap());
+        assert!(
+            low > 5e-4 && high < 1.1 * low,
+            "a boot on thin {name}: {prints:?}"
+        );
+    }
+}
+#[test]
+fn a_locked_wheel_at_rest_does_not_dig() {
+    // A parked pickup creeps by hairs. It would sink for ever if each of them dug.
+    let mut w = Domain::new_box_with_wheel(
+        |_: [f64; 2]| sand(),
+        [[-HALF, -1.1], [HALF, 1.1]],
+        Carriage::held(CORNER_WEIGHT, 0., 0.),
+    );
+    w.set_imprints_enabled(false);
+    (0..60).for_each(|_| w.step(1. / 60., Controls::default()));
+    let dug = w.diagnostics().dug_m3;
+    *w.carriage_mut().unwrap() = Carriage::held(CORNER_WEIGHT, 1e-3, 0.);
+    (0..300).for_each(|_| w.step(1. / 60., Controls::default()));
+    assert_eq!(w.diagnostics().dug_m3, dug);
 }
 
 #[test]

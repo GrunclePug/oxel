@@ -243,3 +243,21 @@ impl Judge {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blur_keeps_the_sum_and_a_flat_image() {
+        let mut image = vec![0.; 21 * 15];
+        image[7 * 21 + 10] = 9.;
+        let soft = blur(&image, [21, 15], 3);
+        assert!((soft.iter().sum::<f32>() - 9.).abs() < 1e-3 && soft[7 * 21 + 10] < 1.);
+        assert!(
+            blur(&[3.; 21 * 15], [21, 15], 5)
+                .iter()
+                .all(|v| (v - 3.).abs() < 1e-4)
+        );
+    }
+}

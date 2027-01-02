@@ -1076,6 +1076,35 @@ impl Weighed {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_ships_weigh_what_their_design_says() {
+        let sum = |d: &Design| d.parts.iter().map(|p| p.mass).sum::<f64>();
+        let cargo = |d: &Design| {
+            d.parts
+                .iter()
+                .filter(|p| p.kind == Kind::Cargo)
+                .map(|p| p.mass)
+                .sum::<f64>()
+        };
+        let (ship, stack) = (Design::lander(), Design::on_booster());
+        assert!(
+            (cargo(&ship) - 2300.).abs() < 1.,
+            "{} kg of cargo",
+            cargo(&ship)
+        );
+        assert!(
+            (sum(&ship) - cargo(&ship) - 15.5e3).abs() < 10.,
+            "{} kg dry",
+            sum(&ship) - cargo(&ship)
+        );
+        assert!(
+            (sum(&stack) - sum(&ship) - 24e3 - 1720.).abs() < 10.,
+            "{} kg of booster",
+            sum(&stack) - sum(&ship)
+        );
+        let full = |d: &Design, from| d.stores[from..].iter().map(|s| s.full).sum::<f64>();
+        assert!((full(&ship, 0) - 112e3).abs() < 10. && (full(&stack, 4) - 320e3).abs() < 10.);
+    }
     /// Whatever burns 3.5 kg of oxygen with each kg of methane leaves neither behind.
     #[test]
     fn the_small_stores_run_dry_together() {

@@ -63,3 +63,18 @@ fn varied(tick: u32) -> f64 {
     ) / f64::from(u32::MAX);
     8_f64.powf(share) / 240.
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn varying_the_steps_still_spans_the_same_drive() {
+        let mut elapsed = 0.;
+        for tick in ticks(600, 1. / 60., true) {
+            assert_eq!(tick.midpoint, elapsed + tick.seconds / 2.);
+            assert!(tick.midpoint <= 10.);
+            elapsed += tick.seconds;
+        }
+        assert!((elapsed - 10.).abs() <= 1. / 60.);
+    }
+}

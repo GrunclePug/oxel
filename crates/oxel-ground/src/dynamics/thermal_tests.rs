@@ -278,6 +278,84 @@ fn a_dry_cold_pack_keeps_cooling_without_a_remote_flux_graph() {
     }
 }
 
+#[test]
+fn dry_enthalpy_follows_the_clock_through_rebases_step_and_air_changes() {
+    use crate::Location;
+    let driver = Location::at_cell(1 << 85, -(1 << 86));
+    for retain in [false, true] {
+        let mut m = Atlas::new(Site::divide(Scenario::Rollover, 42));
+        let i = m.ensure([0, 0], 0);
+        let t = &mut m.patches[i];
+        let c = &mut t.data[0];
+        c.env.snow_swe = 0.00011;
+        c.env.snow_depth = c.env.snow_swe / 0.15;
+        c.env.snow_temp_c = -1.6;
+        c.sync();
+        let mut control = c.env;
+        t.touch(3);
+        t.thermal = true;
+        // The law itself, without the turns of the tiles.
+        let mut solver = Dynamics {
+            asks: Asks::All,
+            ..Default::default()
+        };
+        let mut d = Diagnostics::default();
+        let mut paused = 0;
+        let mut first = 0;
+        for k in 1..=145 {
+            let dt = if k < 43 { 1. / 60. } else { 1. / 90. };
+            let f = Forcing {
+                heat_transfer_wm2k: 10.,
+                air_temp_c: if k < 30 { -8. } else { 35. },
+                ..Default::default()
+            };
+            if k == 30 {
+                m.temperature_changed(true);
+            }
+            m.begin_climate(f);
+            let eye = if retain && k % 13 < 7 {
+                Location::ZERO
+            } else {
+                driver
+            };
+            m.activate(driver, eye);
+            if m.ids.get(&[0, 0]).is_none_or(|&id| !m.patches[id].active) {
+                paused += 1;
+            }
+            solver.network.build(&mut m);
+            solver.sources(
+                &mut m,
+                Environment {
+                    forcing: f,
+                    truck: driver,
+                    ..Default::default()
+                },
+                dt,
+                &mut d,
+            );
+            oxel_hydro::advance_column(&mut control, f, dt);
+            let e = m.full([0, 0]).env;
+            if control.snow_liquid > 0. && first == 0 {
+                first = k;
+            }
+            // Every rest rounds to 1/65536 degree, as much cold as melts 5e-12 m.
+            assert!(
+                (e.snow_temp_c - control.snow_temp_c).abs() < 3e-5,
+                "T at {k}"
+            );
+            assert!((e.snow_swe - control.snow_swe).abs() < 5e-11, "SWE at {k}");
+            assert!(
+                (e.snow_liquid - control.snow_liquid).abs() < 5e-11,
+                "retention at {k}"
+            );
+        }
+        assert!(
+            paused > 70 && first > 70,
+            "slept {paused} ticks, first melt {first}"
+        );
+    }
+}
+
 /// Rain on sand with a pool, on snow, and on a slope of dirt. A tile exchanges what
 /// piled up in a quarter of a second at once. Nothing gets lost by that, and what is in
 /// the ground, on it and in the snow is the same as in small steps but for one turn.
@@ -367,6 +445,116 @@ fn a_tile_that_waits_for_its_turn_loses_nothing() {
             );
         }
     }
+}
+
+/// Dry snow has its turn once a second, and then it is as warm as if it had been
+/// asked in every tick. A change of the weather ends the wait of all.
+#[test]
+fn snow_that_only_warms_catches_up_exactly() {
+    use crate::Controls;
+    let air = |tick: usize| if tick < 200 { -3. } else { -9. };
+    let mut worlds = [Asks::Few, Asks::All].map(|asks| {
+        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
+        let dynamics = w.tick.dynamics.clone();
+        w.tick.graph.edit(&dynamics).asks = asks;
+        w
+    });
+    let mut asked = [0; 2];
+    // How many kelvins the snow lies apart at most, when, where, and how much of it there is:
+    // dry and left alone, dry, wet once.
+    let mut apart = [(0f64, 0, [0; 2], 0.); 3];
+    let mut wetted = std::collections::HashSet::new();
+    // Since which tick each world has each tile, and how often they differed in that.
+    let mut since = [(); 2].map(|_| std::collections::HashMap::new());
+    let mut late = 0;
+    for tick in 0..400 {
+        for (w, asked) in worlds.iter_mut().zip(&mut asked) {
+            w.set_weather(0., air(tick), false);
+            w.step(
+                1. / 60.,
+                Controls {
+                    brake: true,
+                    ..Controls::default()
+                },
+            );
+            *asked += w
+                .bed
+                .map
+                .patches
+                .iter()
+                .filter(|t| t.conducting && t.pace.waits == 0.)
+                .count();
+        }
+        let wet = |c: &GroundCell| {
+            c.env.water.depth != 0.
+                || c.env.snow_liquid != 0.
+                || c.env.pore_water != 0.
+                || c.env.stress_pa != 0.
+        };
+        for t in worlds.iter().flat_map(|w| &w.bed.map.patches) {
+            if !wetted.contains(&t.key) && t.data.iter().any(wet) {
+                wetted.insert(t.key);
+            }
+        }
+        for (w, since) in worlds.iter().zip(&mut since) {
+            since.retain(|key, _| w.bed.map.ids.contains_key(key));
+            for key in w.bed.map.ids.keys() {
+                since.entry(*key).or_insert(tick);
+            }
+        }
+        let [a, b] = &worlds;
+        let mut warmed = 0;
+        for s in a.bed.map.patches.iter().filter(|s| s.pace.waits == 0.) {
+            // Beside water the two worlds may differ in when a tile becomes coarse.
+            let Some(t) = b.bed.map.ids.get(&s.key).map(|&k| &b.bed.map.patches[k]) else {
+                continue;
+            };
+            if s.level != t.level {
+                continue;
+            }
+            // A wave can bring one in earlier in one of them, and there its snow has
+            // cooled for longer.
+            if since[0][&s.key] != since[1][&s.key] {
+                late += 1;
+                continue;
+            }
+            // Ground that was put away came back in steps, each world at its own time. And
+            // what a wheel presses while it waits, it warms as it lies afterwards.
+            let touched = s.saved.is_some() || t.saved.is_some() || s.awake > 0.;
+            // On wet ground and in wet snow the laws depend a little on the length of a step,
+            // and what they left there stays when it has frozen. Less than a millimetre of
+            // it counts for its share.
+            let damp = wetted.contains(&s.key);
+            let kind = if damp { 2 } else { usize::from(touched) };
+            for (x, y) in s.data.iter().zip(&t.data[..]) {
+                let share = if damp {
+                    (x.env.snow_swe / 1e-3).min(1.)
+                } else {
+                    1.
+                };
+                let here = share * (x.env.snow_temp_c - y.env.snow_temp_c).abs();
+                if here > apart[kind].0 {
+                    apart[kind] = (here, tick, s.key, x.env.snow_swe);
+                }
+                warmed += usize::from(!damp && y.env.snow_swe > 0. && y.env.snow_temp_c != -2.);
+            }
+        }
+        assert!(
+            tick != 200 || warmed > 5_000,
+            "all caught up when the air changed, not {warmed} cells"
+        );
+        if tick == 200 {
+            println!("{warmed} cells of dry snow, {} wet tiles", wetted.len());
+        }
+    }
+    println!("{apart:?}, asked {asked:?}, {late} times another age");
+    assert!(late < 200, "{late} times a tile was older in one world");
+    assert!(
+        apart[0].0 < 1e-12 && apart[1].0 < 1e-4 && apart[2].0 < 0.05,
+        "K, tick, tile and snow: {apart:?}"
+    );
+    // Where the ground below is wet, the snow has its turn four times a second.
+    assert!(asked[0] * 3 < asked[1], "{asked:?} times a tile was warmed");
 }
 
 /// Water that drips on ground at rest, as it does behind a truck that came out of a

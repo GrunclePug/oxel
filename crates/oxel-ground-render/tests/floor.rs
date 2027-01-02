@@ -560,6 +560,22 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     }
 }
 
+/// With a gap of six places and four at the end, four plants and then six have room only if the
+/// four take the end.
+#[test]
+fn a_nearly_full_floor_keeps_both_tiles() {
+    let gpu = Gpu::new(&wgpu::Instance::default(), None)
+        .expect("a graphics driver, which may be Mesa's lavapipe");
+    let mut floor = Floor::default();
+    // All the room that there is.
+    let plants = vec![[0; 3]; 1 << 22];
+    assert!(floor.lay(&gpu, [0, 0], &plants[..6]));
+    assert!(floor.lay(&gpu, [1, 0], &plants[10..]));
+    floor.lift([0, 0]);
+    assert!(floor.lay(&gpu, [2, 0], &plants[..4]));
+    assert!(floor.lay(&gpu, [3, 0], &plants[..6]));
+}
+
 /// A leaf whose stem stands beside a tyre track may hang over it.
 /// The track cannot catch just one corner of that leaf in mid-air.
 #[test]
@@ -639,6 +655,46 @@ fn reeds_stand_above_a_metre_until_something_presses_them() {
     assert!((2.15..2.45).contains(&tall));
     assert!((1.36..1.64).contains(&bent));
     assert!((2.15..2.45).contains(&up));
+}
+
+/// Whatever comes down on plants presses them flat, and they rise again: quickly where they
+/// were only bent, and hardly where they were crushed. How often pictures are drawn makes no
+/// difference.
+#[test]
+fn plants_give_way_to_a_body_and_rise_again() {
+    let row: Vec<Plant> = (0..5)
+        .map(|i| at(3.5 + 0.5 * f64::from(i), 4.5, 0.1))
+        .collect();
+    let after = [15., 240.].map(|rate| {
+        let mut stage = Stage::new(&row, [100., 200.], 0..1);
+        stage.go_on(0.2, rate, None);
+        let camera = stage.beside();
+        let whole = stage.green(&camera);
+        assert!(whole > 0.02, "nothing grew: {whole}");
+        // Two hands above the ground: they bend, and rise within seconds.
+        stage.go_on(0.4, rate, Some(0.25));
+        stage.go_on(0.2, rate, None);
+        let bent = stage.green(&camera) / whole;
+        assert!((0.35..0.8).contains(&bent), "{bent} of it stands");
+        stage.go_on(6., rate, None);
+        let again = stage.green(&camera) / whole;
+        assert!(again > 0.93, "only {again} rose");
+        // On the ground: they are crushed, and lie for minutes.
+        stage.go_on(0.4, rate, Some(0.));
+        stage.go_on(2., rate, None);
+        let soon = stage.green(&camera) / whole;
+        stage.time += 60.;
+        let minute = stage.green(&camera) / whole;
+        assert!(soon < 0.45 && minute < 0.5, "{soon} and then {minute}");
+        stage.time += 3000.;
+        stage.green(&camera);
+        let healed = stage.green(&camera) / whole;
+        assert!(healed > 0.85, "{healed}");
+        [bent, soon, minute]
+    });
+    for (few, many) in after[0].iter().zip(after[1]) {
+        assert!((few - many).abs() < 0.06, "{after:?}");
+    }
 }
 
 /// They rise by a ten-thousandth in a frame, which must not be lost when it is rounded.
@@ -824,6 +880,90 @@ fn thinning_keeps_the_cover() {
     );
 }
 
+const HIGH: f64 = 0.42;
+/// A tuft of blades that lean to all sides.
+fn tuft() -> (Vec<u8>, Vec<u16>) {
+    let (mut corners, mut indices) = (vec![], vec![]);
+    for blade in 0..24_u16 {
+        let dice = |k: f64| (f64::from(blade) * k + 0.31).fract();
+        let turn = f64::from(blade) * 2.399_963;
+        let (out, up) = (0.10 * dice(0.618_034), HIGH * (0.6 + 0.4 * dice(0.754_878)));
+        let way = [turn.cos(), turn.sin()];
+        for i in 0..4 {
+            let t = f64::from(i) / 3.;
+            let lean = out + 0.14 * t * t;
+            for side in [-1., 1.] {
+                let wide = side * 0.006 * (1. - 0.9 * t * t);
+                let at = [
+                    way[0] * lean - way[1] * wide,
+                    up * t * (1. - 0.08 * t),
+                    way[1] * lean + way[0] * wide,
+                ];
+                let short = |v: f64| ((v * 8192.) as i16).to_le_bytes();
+                corners.extend(at.map(short).concat());
+                corners.extend(98_i16.to_le_bytes());
+                corners.extend([way[0] * out, way[1] * out].map(short).concat());
+                corners.extend([0, 128, 0, 128]);
+                let faces = way[1].atan2(way[0]) / std::f64::consts::PI;
+                let normal = [0.5 * way[0], 0.86, 0.5 * way[1], faces];
+                corners.extend(normal.map(|v| (v * 127.) as i8 as u8));
+                corners.extend([0, (50. + 200. * t) as u8, (255. * dice(0.569_84)) as u8, 0]);
+            }
+            if i < 3 {
+                let k = blade * 8 + i as u16 * 2;
+                indices.extend([k, k + 1, k + 2, k + 2, k + 1, k + 3]);
+            }
+        }
+    }
+    (corners, indices)
+}
+/// Tall grass in daylight, 30 tufts on a square metre.
+fn tall_grass(soil: [f64; 4]) -> Stage {
+    let across = 49_u32;
+    let plants: Vec<Plant> = (0..across * across)
+        .map(|i| {
+            let dice = |k: u32| {
+                let h = (i * 8 + k).wrapping_mul(0x9e37_79b1);
+                let h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+                f64::from((h ^ (h >> 13)).wrapping_mul(0x297a_2d39) >> 16) / 65536.
+            };
+            let step = WIDE / f64::from(across);
+            let place = |k: u32, d: f64| (f64::from(k) + d) * step * 0.999;
+            let mut plant = at(place(i % across, dice(0)), place(i / across, dice(1)), 0.);
+            plant[1] = u32::from_le_bytes([
+                0,
+                (255. * dice(2)) as u8,
+                (85. + 30. * dice(3)) as u8,
+                (255. * dice(4)) as u8,
+            ]);
+            plant
+        })
+        .collect();
+    let (corners, indices) = tuft();
+    let kind = Kind {
+        radius: 0.25,
+        high: HIGH as f32,
+        cuts: vec![Cut {
+            first: 0,
+            count: indices.len() as u32,
+            base: 0,
+            until: 1.,
+        }],
+        rough: 0.7,
+        through: 0.5,
+        dyes: [[0.085, 0.13, 0.03], [0.13, 0.17, 0.045]],
+        ..sheets([1000., 2000.], [1000., 2000.])
+    };
+    let mut stage = Stage::of(Style::natural(), (corners, indices), kind, &plants, 0..1);
+    stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+        soil,
+        ..Column::default()
+    });
+    stage.world.step_empty(1. / 60., Location::ZERO);
+    stage.shod();
+    stage
+}
+const LOAM: [f64; 4] = [0., 0., 0.5, 0.];
 /// Half of the distance between the wheels of an axle, m.
 const TRACK: f64 = 0.75;
 impl Stage {
@@ -889,6 +1029,53 @@ impl Stage {
         }
         self.go(1. / rate, vec![]);
     }
+    /// Somebody walks by. A foot swings low over the ground, and stands while the other does.
+    fn walk(&mut self) {
+        const STEP: f64 = 0.68;
+        for step in 1..10_i32 {
+            let sole = |x: f64, y: f64, z: f64| Part {
+                key: 2,
+                shape: 2,
+                at: Location::new(4.5 + 0.08 * x, y, z),
+                turn: [0., 0., 0., 1.],
+            };
+            let side = f64::from(step % 2 * 2 - 1);
+            let z = STEP * f64::from(step);
+            for i in 0..5 {
+                let t = (f64::from(i) + 0.5) / 5.;
+                let high = 0.09 * (4. * t * (1. - t)).sqrt();
+                let swings = sole(side, high, z + STEP * (2. * t - 1.));
+                self.go(1. / 15., vec![sole(-side, 0., z), swings]);
+            }
+        }
+        self.go(0.1, vec![]);
+    }
+    /// How bright it is on average along lines behind each other, from 0 to 1.
+    fn bright(&mut self, lines: &[(f64, f64)]) -> Vec<f64> {
+        let camera = behind();
+        let image = self.picture(&camera);
+        let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
+        lines
+            .iter()
+            .map(|&(x, half)| {
+                let (mut sum, mut count) = (0., 0.);
+                for i in 0..60 {
+                    for k in -2..=2 {
+                        let at = [x + half * 0.5 * f64::from(k), 0.03, 1. + 0.1 * f64::from(i)];
+                        let at = Location::new(at[0], at[1], at[2]).relative_to(lens.anchor);
+                        let p = lens.view_proj_f64.project_point3(at.into());
+                        let pixel = [0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y];
+                        let pixel = [0, 1].map(|k| (pixel[k] * f64::from(SIZE[k])) as u32);
+                        if let Some(p) = image.get_pixel_checked(pixel[0], pixel[1]) {
+                            sum += (f64::from(p.0[0]) + 2. * f64::from(p.0[1])) / 765.;
+                            count += 1.;
+                        }
+                    }
+                }
+                sum / count
+            })
+            .collect()
+    }
 }
 /// From 5 m behind the meadow, at the height of a driver's eye outside.
 fn behind() -> Orbit {
@@ -902,6 +1089,25 @@ fn behind() -> Orbit {
         glance: 0.,
         ..Orbit::default()
     }
+}
+/// One walk through tall grass leaves a faint line, and more leave a path.
+#[test]
+fn walks_add_up_to_a_path() {
+    let mut stage = tall_grass(LOAM);
+    stage.go(0.1, vec![]);
+    let line = [(4.5, 0.16)];
+    let was = stage.bright(&line)[0];
+    let mut after = |walks| {
+        (0..walks).for_each(|_| stage.walk());
+        stage.rest();
+        stage.bright(&line)[0] / was - 1.
+    };
+    let [one, ten] = [1, 9].map(&mut after);
+    let told = format!("{one:.3} after one and {ten:.3} after ten");
+    assert!((0.01..0.08).contains(&one), "{told}");
+    // 0.121 to 0.049. It was 0.125 before the ground between the grass got its colour from the
+    // texture at any distance.
+    assert!(ten > 0.12 && ten > 2.4 * one, "{told}");
 }
 
 /// Small sheets in a row, each on a foot of its own, as wide as a tuft that covers for others.

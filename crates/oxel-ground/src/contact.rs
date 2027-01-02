@@ -767,6 +767,11 @@ impl Coupling {
         [fx, fz]
     }
 
+    #[cfg(test)]
+    fn stencil(&mut self, c: &Contact, wheel: &Rolling, tread: Option<&Tread>) -> [f64; 2] {
+        self.set_print(c, wheel, tread, None)
+    }
+
     fn set_print(
         &mut self,
         c: &Contact,
@@ -2509,6 +2514,67 @@ mod tests {
                 b.trace.cargo_impulse_ns[j] - 0.2 * (request.velocity[j] - returned.velocity[j]);
             assert!(error.abs() < 1e-12, "{error}");
         }
+    }
+    #[test]
+    fn tyre_phase_changes_the_impression_without_a_load_or_moment_jump() {
+        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
+        let b = &mut w.bed;
+        let c = Contact {
+            wheel: Some(0),
+            point: [0.07, 0., 1.26],
+            normal: [0., 1., 0.],
+            forward: [0.6, 0., 0.8],
+            width: 0.34,
+            length: 0.26,
+            normal_load: 4200.,
+            ..Default::default()
+        };
+        let mut imprint = |angle: f64, coverage: f64| {
+            b.stencil(
+                &c,
+                &Rolling {
+                    patch_angle: angle,
+                    coverage,
+                    ..Default::default()
+                },
+                None,
+            );
+            let mut moments = [0.; 3];
+            let mut patch_area = 0.;
+            for &Bearing {
+                key: k,
+                share: a,
+                area,
+                ..
+            } in &b.footprint
+            {
+                patch_area += area;
+                let q = b.grid.centre(k);
+                let [x, _, z] = q.relative_to(b.origin.translated(c.point));
+                moments[0] += a;
+                moments[1] += a * x;
+                moments[2] += a * z;
+            }
+            assert!(
+                (moments[0] - 1.).abs() < 1e-12 && moments[1].hypot(moments[2]) < 1e-12,
+                "{moments:?}"
+            );
+            assert!((patch_area - c.width * c.length).abs() < 1e-12);
+            b.footprint.clone()
+        };
+        let a = imprint(0., 0.);
+        let b = imprint(0.054, 0.);
+        let diff = a
+            .iter()
+            .zip(&b)
+            .map(|(i, j)| {
+                assert_eq!(i.key, j.key);
+                assert_eq!(i.area, j.area);
+                (i.share - j.share).abs()
+            })
+            .sum::<f64>();
+        assert!(diff > 1e-4, "measured angular relief had no effect {diff}");
+        assert_eq!(imprint(0., 1.), imprint(0.054, 1.));
     }
 
     #[test]

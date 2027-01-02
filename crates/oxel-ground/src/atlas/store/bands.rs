@@ -243,7 +243,10 @@ fn encode_columns(
         };
         (0_u32..).zip(steps).map(move |(level, v)| (band(level), v))
     });
-    lanes.filter(|(_, bytes)| !bytes.is_empty()).collect()
+    // Collecting would first make a list of them.
+    let mut bands = Bands::new();
+    bands.extend(lanes.filter(|(_, bytes)| !bytes.is_empty()));
+    bands
 }
 
 fn decode_columns(
@@ -351,7 +354,7 @@ pub(super) fn encode(base: &Original, saved: &Tile) -> io::Result<Bands> {
     if stocks != exact.difference {
         return Err(invalid("ground stock changed during hand-off"));
     }
-    bands.extend(balance::rows(&stocks)?);
+    balance::insert(&mut bands, &stocks)?;
     let meta = postcard::to_allocvec(&(&saved.reliefs.resolve(), &saved.fine));
     bands.insert(META, meta.map_err(invalid)?);
     if let Some(prints) = &saved.prints {

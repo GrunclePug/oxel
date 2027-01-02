@@ -9,6 +9,24 @@ fn flat() -> Domain {
 }
 
 #[test]
+fn height_alone_changes_the_step_and_each_player_counts() {
+    let mut world = flat();
+    let mut table = world.resolution();
+    table.fine.above = 1.;
+    table.fine.below = 3.;
+    assert!(world.set_resolution(table));
+    let far = at(80, 0);
+    world.set_centres(&[far.translated([0., -2., 0.])]);
+    for (y, pitch) in [(-2., 2.), (3., 1.), (4., 2.)] {
+        world.step_empty(1. / 60., Location::new(0., y, 0.));
+        assert_eq!(world.active_pitch(at(2, 0)), Some(pitch * CELL));
+        assert_eq!(world.active_pitch(far), Some(2. * CELL));
+    }
+    world.set_centres(&[far, far.translated([0., -2., 0.])]);
+    assert_eq!(world.active_pitch(far), Some(CELL));
+}
+
+#[test]
 fn last_matching_zone_wins_and_pins_survive_restore() {
     let mut world = flat();
     let mut table = world.resolution();

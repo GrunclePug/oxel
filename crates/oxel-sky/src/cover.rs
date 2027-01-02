@@ -577,6 +577,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rest_of_days_ends_as_if_someone_had_looked_on() {
+        for t in [-6., 0.5, 12.] {
+            let kinds = [
+                soil(0.1, 0),
+                soil(0.3, 1),
+                soil(1., 2),
+                soil(0.6, 3),
+                snow(3.),
+                snow(15.),
+                snow(90.),
+            ]
+            .map(Cover::begins);
+            let (mut live, mut last, mut first) = (kinds, None, None);
+            days(t, 3, |_, stations| {
+                let b = stations.read().at([0.2, -0.3], 120.);
+                let a = last
+                    .replace(b)
+                    .unwrap_or_else(|| stations.first().at([0.2, -0.3], 120.));
+                first.get_or_insert(a);
+                live.iter_mut().for_each(|c| {
+                    c.weather(&a, &b);
+                });
+            });
+            for (kind, live) in kinds.into_iter().zip(live) {
+                let (mut once, end) = (kind, last.unwrap());
+                once.weather(&first.unwrap(), &end);
+                let said = format!("{t} degrees, {kind:?}: {live:?} {once:?}");
+                let same = |a: f64, b: f64, by: f64| assert!((a - b).abs() < by, "{said}");
+                same(live.ice, once.ice, 1e-6);
+                same(live.liquid, once.liquid, 1e-6);
+                same(live.snow_depth, once.snow_depth, 1e-6);
+                if kind.ice == 0. {
+                    same(live.moisture, once.moisture, 1e-6);
+                }
+                // Nobody sees how the water below is spread.
+                same(live.pores, once.pores, 25.);
+            }
+        }
+    }
+
     /// The driest soil of the stations never got wet, and all that began drier than half
     /// follows it in part.
     #[test]

@@ -84,6 +84,37 @@ fn invalid_input_does_not_contaminate_the_next_contact() {
 }
 
 #[test]
+fn wet_bed_shear_tracks_texture_and_overburden_shielding() {
+    let p = 45e3;
+    let bare = Layer {
+        moisture: 1.,
+        ..Default::default()
+    };
+    for (properties, mu) in [([0., 0.], 0.22), ([1., 0.], 0.65), ([1., 1.], 0.2308681911)] {
+        let force = bare.strength_with_bed(p, 0.35, properties);
+        assert!((force.shear_pa / p - mu).abs() < 1e-12);
+        assert_eq!((force.sinkage, force.rolling), (0., 0.));
+    }
+    for depth in [0.0001, 0.001, 0.012, 0.8] {
+        let thin = Layer {
+            soil: [0., depth, 0., 0.],
+            ..bare
+        };
+        let mineral = thin.strength(p, 0.35);
+        let supported = thin.strength_with_bed(p, 0.35, [1., 0.]);
+        let exposed = (-depth * 1590. * 1.5 / (oxel_soil::measured::QUARTZ_DENSITY * 0.004)).exp();
+        assert!(
+            (supported.shear_pa - (0.65 * p * exposed + mineral.shear_pa * (1. - exposed))).abs()
+                < 1e-9
+        );
+        assert_eq!(supported.sinkage, mineral.sinkage);
+        if depth > 0.1 {
+            assert_eq!(supported, mineral);
+        }
+    }
+}
+
+#[test]
 fn invalid_substrate_fractions_cannot_contaminate_the_vehicle() {
     for substrate in [[f64::NAN, 0.], [1., f64::INFINITY]] {
         let layer = Layer::default();

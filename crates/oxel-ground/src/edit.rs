@@ -811,6 +811,47 @@ mod tests {
         assert!((w.physics_cell([1, 0]).env.snow_depth - 0.1).abs() < 1e-6);
     }
 
+    /// A second of each tool does the same at any number of ticks, and a blast throws
+    /// as many lumps.
+    #[test]
+    fn a_tool_works_by_the_second_and_not_by_the_tick() {
+        let at = Location::new(2., 0., 2.);
+        let works = |tool, ticks: u32| {
+            let mut w = crate::divide::open(Scenario::ProvingGround, 42);
+            let before = w.sample(at).height;
+            let brush = Brush {
+                tool,
+                strength: 0.4,
+                radius: 1.,
+                ..Default::default()
+            };
+            for _ in 0..ticks {
+                w.bed.paint(at, brush, 0.2 / f64::from(ticks));
+            }
+            let thrown: f64 = w.bed.debris.minerals().iter().sum();
+            [
+                w.sample(at).height - before,
+                thrown,
+                w.bed.debris.aloft.pieces as f64,
+            ]
+        };
+        for tool in [Tool::Excavate, Tool::PourSoil, Tool::Blast] {
+            let [usual, slow, fast] = [12, 3, 48].map(|n| works(tool, n));
+            assert!(
+                usual.iter().any(|v| v.abs() > 0.002),
+                "{tool:?} did {usual:?}"
+            );
+            for other in [slow, fast] {
+                for (a, b) in other.iter().zip(usual) {
+                    assert!(
+                        (a - b).abs() <= 1e-9 + 0.03 * b.abs(),
+                        "{tool:?}: {other:?} against {usual:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn grade_conserves_soil_momentum_minerals_pore_water_and_clears_receiver_asphalt() {
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);

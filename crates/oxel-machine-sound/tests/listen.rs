@@ -85,6 +85,29 @@ fn pickup_banks_at_3000_rpm_and_four_octaves_lower() {
 }
 
 #[test]
+fn tick_rate_and_a_pedal_step_do_not_click_or_change_loudness() {
+    let mut levels = Vec::new();
+    for hz in [15, 30, 60, 240, 250] {
+        let pcm = render(hz, 1., |t, m| {
+            m.drive.load = if t < 0.5 { 0. } else { 1. };
+            m.drive.hz = 110. + 40. * t;
+        });
+        let step = pcm
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0., f32::max);
+        let loud = rms(&pcm[RATE..]);
+        let quiet = rms(&pcm[RATE / 4..RATE / 2]);
+        println!("{hz} ticks/s, RMS {loud:.6}, largest adjacent change {step:.6}");
+        assert!(step < 0.07 && loud > quiet * 1.5);
+        levels.push(loud);
+    }
+    for loud in &levels {
+        assert!((20. * libm::log10f(loud / levels[0])).abs() < 1.);
+    }
+}
+
+#[test]
 fn a_passing_source_drops_in_pitch() {
     for speed in [-34.3, 34.3] {
         let pcm = render(60, 1., |t, m| {

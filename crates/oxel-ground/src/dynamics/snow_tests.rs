@@ -1,6 +1,6 @@
 //! Snow under the pickup and behind it.
 use crate::divide::Scenario;
-use crate::{Controls, Domain, Location, Material, TestBed};
+use crate::{Column, Controls, Domain, Location, Material, TestBed};
 
 const DT: f64 = 1. / 60.;
 
@@ -122,6 +122,53 @@ fn powder_lets_go_of_a_truck_that_settled_in_it() {
         speed > 5. && thinnest > 0.08,
         "{speed} m/s after 5 s on a floor of {thinnest} m"
     );
+}
+
+/// Snow in m³ that passed a face while a bank so many m high fell onto 5 cm in front of
+/// it, how far its middle came in m, and the most steps of a tick.
+fn bank_falls(high: f64, hz: f64) -> [f64; 3] {
+    let ground = move |[x, _]: [f64; 2]| Column {
+        snow_depth: if x < 0. { high } else { 0.05 },
+        snow_density: 100.,
+        ..Column::default()
+    };
+    let mut w = Domain::new_box(ground, [[-1.6, -0.7], [1.6, 0.7]]);
+    w.set_weather(0., -8., false);
+    let middle = |w: &Domain| {
+        let (mut all, mut sum) = (0., 0.);
+        for k in -11..11 {
+            let x = (f64::from(k) + 0.5) * crate::CELL;
+            let swe = w.sample(Location::new(x, 0., 0.07)).snow_swe;
+            (all, sum) = (all + swe, sum + swe * x);
+        }
+        sum / all
+    };
+    let (start, mut steps) = (middle(&w), 0);
+    for _ in 0..(5. * hz) as usize {
+        w.step_empty(1. / hz, Location::ZERO);
+        steps = steps.max(w.diagnostics().snow_steps);
+    }
+    assert!(w.bed.map.patches.iter().all(|t| !t.snow_active), "{hz} Hz");
+    [
+        w.diagnostics().moved_snow_m3,
+        middle(&w) - start,
+        steps as f64,
+    ]
+}
+
+#[test]
+fn a_bank_falls_alike_in_long_and_in_short_ticks() {
+    for high in [0.6, 1.2] {
+        let [slow, usual, quick] = [15., 60., 240.].map(|hz| bank_falls(high, hz));
+        println!("{high} m: {slow:?} {usual:?} {quick:?}");
+        for other in [slow, quick] {
+            for k in 0..2 {
+                let ratio = other[k] / usual[k];
+                assert!((ratio - 1.).abs() < 0.1, "{other:?} and {usual:?} at 60 Hz");
+            }
+        }
+        assert!(usual[2] <= 3. && slow[2] <= 8.);
+    }
 }
 
 /// 30 cm of snow in cells of 7 cm took a second step of 0.27 ms in each tick.
