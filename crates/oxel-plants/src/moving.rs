@@ -688,9 +688,9 @@ impl Moving {
     }
     /// Part it at a height where it reaches that. This stays the lower part.
     pub fn part(&mut self, z: f64) -> Option<Self> {
-        let sawn = self.sawn.is_some_and(|c| (c.height - z).abs() < AT_CUT);
-        let i = if sawn {
-            self.cut()?.0
+        let i = if self.sawn.is_some_and(|c| (c.height - z).abs() < AT_CUT) {
+            let at = |l: &Link| (l.from - z).abs() < AT_CUT;
+            self.links.iter().position(at)?
         } else {
             self.insert_joint(z, NATURAL)?
         };
@@ -1700,9 +1700,12 @@ impl Moving {
                     } else if self.tree.kind.palm == 0. {
                         for rung in 0..RUNGS {
                             let at = foot + (rung as f64 + 0.5) / RUNGS as f64 * way;
+                            if !near(at, longest) {
+                                continue;
+                            }
                             let limbs = l.limbs.rungs[rung].into_iter().zip(Limbs::ways());
                             for (k, (reach, out)) in limbs.enumerate() {
-                                if reach > STUB && near(at, longest) {
+                                if reach > STUB {
                                     let contact = Contact::Limbs([rung, k]);
                                     hold(&mut combs, contact, at, l.turn * out, reach);
                                 }
@@ -1773,7 +1776,8 @@ impl Moving {
                 continue;
             }
             let (arm, speed) = (q - foot, g.speed(q));
-            let past = speed - self.speed_before(i, arm);
+            let before = (!upright).then(|| self.speed_before(i, arm));
+            let past = before.map_or(DVec3::ZERO, |before| speed - before);
             let fast = past.length();
             let cover = ((reach + bar - dist) / (0.5 * reach).max(0.25)).clamp(0., 1.);
             let hit = (0.25 * (reach + bar - dist)).min(half);
@@ -2027,7 +2031,7 @@ impl Moving {
             let (moment, _, over, slips) = self.joint(p, i, above);
             above = moment;
             let (below, cut) = (p.turn[i - 1].conjugate(), self.sawn_at(i).copied());
-            let bend = between(p.turn[i - 1], p.turn[i]);
+            let bend = || between(p.turn[i - 1], p.turn[i]);
             let l = &mut self.links[i];
             l.set += below * over;
             // Split in two halves, a stem bends as far with half the strain in its fibres.
@@ -2035,11 +2039,12 @@ impl Moving {
                 l.spared += below * (0.5 * over);
             }
             l.bent = l.bent.max((l.set - l.spared).length());
-            if let Some(cut) = cut.filter(|c| l.tear.is_none() && c.yields(bend)) {
-                let energy = 0.5 * moment.length() * bend.length();
+            if let Some(cut) = cut.filter(|c| l.tear.is_none() && c.yields(bend())) {
+                let energy = 0.5 * moment.length() * bend().length();
                 l.tear = Some(Tear::new(cut.parts, cut.axis, energy));
             }
             if let Some(tear) = &mut l.tear {
+                let bend = bend();
                 tear.open = bend.length();
                 tear.most = tear.most.max(tear.open);
                 tear.way = bend.normalize_or(tear.way);
