@@ -1,6 +1,8 @@
-//! Somebody on a seat. Their hips are on it, their hands hold the bars or the wheel and
-//! their feet stand on pegs, pedals or the ground, however all of these move.
-use crate::skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose};
+//! Somebody on a seat: hips on it, hands on the bars or the wheel, feet on pegs or the ground.
+use crate::{
+    person::SIGN,
+    skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose},
+};
 use glam::{DMat3, DQuat, DVec3};
 use oxel_ground::Location;
 
@@ -48,8 +50,7 @@ const SOLE: f64 = oxel_ground::systems::person::BALL[1];
 fn head(joint: usize) -> DVec3 {
     DVec3::from_array(PERSON.heads[joint])
 }
-/// The turn that takes the first pair of directions to the second. The first of each pair
-/// counts, the other one only says how it is twisted about that.
+/// The turn that takes the first pair of directions to the second. The second of each only twists.
 fn onto(from: [DVec3; 2], to: [DVec3; 2]) -> DQuat {
     let axes = |[a, b]: [DVec3; 2]| {
         let a = a.normalize();
@@ -58,8 +59,7 @@ fn onto(from: [DVec3; 2], to: [DVec3; 2]) -> DQuat {
     };
     DQuat::from_mat3(&(axes(to) * axes(from).transpose())).normalize()
 }
-/// The middle joint of a limb of two bones, and where its end gets to. `pole` is the
-/// way that the middle points.
+/// The middle joint of a limb of two bones, which points to `pole`, and where its end gets to.
 fn bend(root: DVec3, end: DVec3, [upper, lower]: [f64; 2], pole: DVec3) -> [DVec3; 2] {
     let way = end - root;
     let far = way
@@ -88,13 +88,11 @@ pub fn fit(at: Location, turn: DQuat, seat: &Seat, vehicle: Option<&oxel_ground:
     let [ahead, aside] = seat.leans;
     let trunk =
         |share: f64| DQuat::from_rotation_z(-aside * share) * DQuat::from_rotation_x(ahead * share);
-    // The back gets rounder from the hips up. On a motorcycle saddle the
-    // pelvis stays level with the seat while the upper trunk counter-leans.
+    // The back gets rounder from the hips up. On a saddle the pelvis stays level with the seat.
     let hip = 0.35;
     let pelvis = DQuat::from_rotation_z(if stance.is_some() { 0. } else { -aside * hip })
         * DQuat::from_rotation_x(ahead * hip);
     let bones = [
-        (Pelvis, Pelvis, pelvis),
         (Spine, Pelvis, trunk(0.7)),
         (Chest, Spine, trunk(1.)),
         (Neck, Chest, trunk(0.75)),
@@ -103,18 +101,16 @@ pub fn fit(at: Location, turn: DQuat, seat: &Seat, vehicle: Option<&oxel_ground:
         let (joint, on) = (joint as usize, on as usize);
         places[joint] = places[on] + turns[on] * (head(joint) - head(on));
     };
-    places[Pelvis as usize] = seat.hips;
+    (places[0], turns[0]) = (seat.hips, pelvis);
     for (joint, on, way) in bones {
-        if joint != Pelvis {
-            hang(&mut places, &turns, joint, on);
-        }
+        hang(&mut places, &turns, joint, on);
         turns[joint as usize] = way;
     }
     hang(&mut places, &turns, Head, Neck);
     let looks = onto([DVec3::Z, DVec3::Y], [seat.gaze, DVec3::Y]);
     turns[Head as usize] = turns[Neck as usize].slerp(looks, 0.8);
     for side in 0..2 {
-        let left = if side == 0 { 1. } else { -1. };
+        let left = SIGN[side];
         let of = |joint: Joint| joint as usize + side;
         // Down to the wrist, with the elbow out and down.
         let [clavicle, upper, fore, hand, knuckle] =

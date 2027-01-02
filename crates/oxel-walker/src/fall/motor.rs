@@ -1,6 +1,6 @@
 //! Joint coordinates, passive stops and torque-limited muscles.
 use super::{
-    JOINT, N,
+    N,
     dynamics::{Axis, Factor, Motion, Response, kick},
     parent,
     segment::Skeleton,
@@ -21,102 +21,46 @@ struct Joint {
     damping: f64,
 }
 
+/// How far spine, neck, collar, upper arm, forearm, hand, thigh, shin and foot of the left side
+/// turn each way from the rest pose, degrees. The README has the sources.
+const RANGES: [[[f64; 3]; 2]; 9] = [
+    [[-17., -24., -19.], [36., 24., 19.]],
+    [[-26., -40., -23.], [27., 40., 23.]],
+    [[-9., -21., -9.], [9., 20., 31.]],
+    [[-163., -84., -50.], [48., 82., 122.]],
+    [[-136., -83., -9.], [11., 81., 11.]],
+    [[-50., -22., -74.], [48., 22., 75.]],
+    [[-130., -44., -23.], [17., 42., 47.]],
+    [[-3.5, -10., -5.], [134., 10., 5.]],
+    [[-31., -19., -21.], [55., 19., 29.]],
+];
+/// Their torques either way, stiffness and damping, see [`Joint`].
+const MUSCLES: [([f64; 3], [f64; 3], f64, f64); 9] = [
+    ([145., 83., 105.], [190., 83., 105.], 560., 49.),
+    ([16., 13., 14.], [23., 13., 14.], 50., 4.),
+    ([24., 27., 37.], [24., 26., 38.], 165., 12.),
+    ([66., 32., 59.5], [60., 38., 83.1], 128., 10.),
+    ([46.7, 12., 14.], [51., 12., 14.], 81., 4.8),
+    ([10., 7., 13.], [10., 7., 13.], 17., 1.1),
+    ([178., 66., 106.], [138., 72., 78.], 315., 28.),
+    ([95., 29., 30.], [185., 33., 30.], 290., 20.),
+    ([112., 20., 28.], [33., 20., 25.], 106., 7.),
+];
+
 fn joint(i: usize) -> Joint {
-    let left = matches!(
-        JOINT[i],
-        ClavicleL | UpperArmL | ForearmL | HandL | ThighL | ShinL | FootL
-    );
-    // The principal flexion and extension limits and adult peak moments
-    // are tabulated in the README. Remaining axes approximate passive
-    // limits of the model in the rest pose (arms spread by 16 degrees).
-    let (lo, hi, positive, negative, stiffness, damping) = match JOINT[i] {
-        Spine | Chest => (
-            [-17., -24., -19.],
-            [36., 24., 19.],
-            [145., 83., 105.],
-            [190., 83., 105.],
-            560.,
-            49.,
-        ),
-        Neck | Head => (
-            [-26., -40., -23.],
-            [27., 40., 23.],
-            [16., 13., 14.],
-            [23., 13., 14.],
-            50.,
-            4.,
-        ),
-        ClavicleL | ClavicleR => (
-            [-9., -21., -9.],
-            [9., 20., 31.],
-            [24., 27., 37.],
-            [24., 26., 38.],
-            165.,
-            12.,
-        ),
-        UpperArmL | UpperArmR => (
-            [-163., -84., -50.],
-            [48., 82., 122.],
-            [66., 32., 59.5],
-            [60., 38., 83.1],
-            128.,
-            10.,
-        ),
-        ForearmL | ForearmR => (
-            [-136., -83., -9.],
-            [11., 81., 11.],
-            [46.7, 12., 14.],
-            [51., 12., 14.],
-            81.,
-            4.8,
-        ),
-        HandL | HandR => (
-            [-50., -22., -74.],
-            [48., 22., 75.],
-            [10., 7., 13.],
-            [10., 7., 13.],
-            17.,
-            1.1,
-        ),
-        ThighL | ThighR => (
-            [-130., -44., -23.],
-            [17., 42., 47.],
-            [178., 66., 106.],
-            [138., 72., 78.],
-            315.,
-            28.,
-        ),
-        // The rest model already bends at the knee by about 3.5 degrees.
-        ShinL | ShinR => (
-            [-3.5, -10., -5.],
-            [134., 10., 5.],
-            [95., 29., 30.],
-            [185., 33., 30.],
-            290.,
-            20.,
-        ),
-        // A loaded squat requires more dorsiflexion than a seated
-        // goniometer measurement. See the floor-rise data in the README.
-        FootL | FootR => (
-            [-31., -19., -21.],
-            [55., 19., 29.],
-            [112., 20., 28.],
-            [33., 20., 25.],
-            106.,
-            7.,
-        ),
-        _ => unreachable!("only the major joints have muscles"),
-    };
+    let [low, high] = RANGES[(i - 1) / 2];
+    let (positive, negative, stiffness, damping) = MUSCLES[(i - 1) / 2];
     let degree = std::f64::consts::PI / 180.;
     let mut a = Joint {
-        low: V::from(lo) * degree,
-        high: V::from(hi) * degree,
+        low: V::from(low) * degree,
+        high: V::from(high) * degree,
         positive: positive.into(),
         negative: negative.into(),
         stiffness,
         damping,
     };
-    if !left && i >= ClavicleL as usize {
+    // The right side mirrors the left one.
+    if i > ClavicleL as usize && i.is_multiple_of(2) {
         for k in [1, 2] {
             (a.low[k], a.high[k]) = (-a.high[k], -a.low[k]);
             std::mem::swap(&mut a.positive[k], &mut a.negative[k]);
@@ -125,9 +69,7 @@ fn joint(i: usize) -> Joint {
     a
 }
 
-/// With the trunk supported, limit the request to the available
-/// muscle impulse. Use the critically damped reflected inertia of
-/// the same drive. The pelvis is then braced by both hips.
+/// Limit the request to the muscle's impulse, with the reflected inertia of the same drive.
 pub(super) fn follow(i: usize, speed: V, ask: V, strength: f64, h: f64) -> V {
     let j = joint(if i == 0 { ThighL as usize } else { i });
     let inertia = if i == 0 {
@@ -141,13 +83,11 @@ pub(super) fn follow(i: usize, speed: V, ask: V, strength: f64, h: f64) -> V {
     speed + change / used.max(1.)
 }
 
-fn canonical(q: Rot) -> Rot {
+pub(super) fn canonical(q: Rot) -> Rot {
     if q.w < 0. { -q } else { q }
 }
 
-/// The middle of the swing interval keeps the pole on the far side of
-/// the joint. This coordinate system stays regular with an arm straight
-/// out to the side, where a pitch / roll / twist convention locks.
+/// The middle of the swing keeps the pole on the far side of the joint, so that no pose locks.
 struct Frame {
     middle: Rot,
     offset: f64,
@@ -177,9 +117,8 @@ impl Frame {
             * Rot::from_scaled_axis(V::new(a.x - self.offset, 0., a.z))
             * Rot::from_rotation_y(a.y)
     }
-    /// Differential of the exponential map. Its inverse takes world
-    /// angular velocity to swing and twist rates. Its transpose gives
-    /// the matching directions for the passive stop impulses.
+    /// Differential of the exponential map: its inverse gives swing and twist rates, its transpose
+    /// the directions of the stop impulses.
     fn rates(&self, parent: Rot, a: V) -> Mat {
         let r = V::new(a.x - self.offset, 0., a.z).clamp_length_max(3.05);
         let len = r.length();
@@ -245,8 +184,7 @@ impl Motor {
         let compliance = 1. / (h * drag.max(1e-4));
         let inverse = (effective + compliance * Mat::IDENTITY).inverse();
         let bias = (error * k + feed) / drag.max(1e-4);
-        // A pose coming from outside the limits (for example a tool
-        // grip) can return inwards but cannot spring through the body.
+        // A pose from outside the limits returns inwards but cannot spring through the body.
         let limits = [(j.low - angles) / h, (j.high - angles) / h];
         let limits = [limits[0].min(V::splat(6.)), limits[1].max(V::splat(-6.))];
         let inverse_stop = V::from_array(std::array::from_fn(|k| {
@@ -272,8 +210,7 @@ impl Motor {
         }
     }
 
-    /// Implicit spring with a bounded total impulse, regardless of how
-    /// often the contact solver revisits this joint during the step.
+    /// Implicit spring with a bounded total impulse, however often the solver comes back.
     pub fn solve(&mut self, motion: &mut [Motion; N]) {
         let w = self.axis.relative(motion);
         let request = self.muscle + self.inverse * (self.bias - w - self.muscle * self.compliance);
@@ -300,9 +237,7 @@ impl Motor {
         }
         kick(motion, &self.answer, change);
     }
-    /// The last ground impulse can close a joint against its stop.
-    /// Propagate any residual constraint velocity back down the tree,
-    /// with exactly the same action and reaction as in the main solve.
+    /// Close joints against their stops down the tree, and return the largest velocity left.
     fn arrest(&self, motion: &mut [Motion; N]) -> f64 {
         let mut w = self.axis.relative(motion);
         let mut change = V::ZERO;
@@ -324,11 +259,8 @@ impl Motor {
         peak
     }
 
-    /// Integrate the admissible swing and twist of each child. The
-    /// velocity bounds are tangent planes and a finite rotation can
-    /// cross them at a corner. Keep the curved limit as well. A pose
-    /// received outside the interval may return at up to six rad/s.
-    /// The following change of inertia transports both momenta.
+    /// The velocity bounds are tangent planes, so keep the curved limit as well. A pose from
+    /// outside of it returns at up to six rad/s.
     pub fn advance(motors: &[Self; N - 1], body: &mut Skeleton, motion: &mut [Motion; N], h: f64) {
         for _ in 0..4 {
             let mut peak = 0_f64;
@@ -385,6 +317,7 @@ mod tests {
     };
     use super::*;
     use crate::Person;
+    use crate::fall::JOINT;
     use oxel_ground::Location;
 
     /// Verify in world coordinates, including when the torso is already

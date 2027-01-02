@@ -448,7 +448,7 @@
   27 crates/oxel-walker/src/effort.rs
   46 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/fall/contact.rs
- 240 crates/oxel-walker/src/fall/control.rs
+ 236 crates/oxel-walker/src/fall/control.rs
   33 crates/oxel-walker/src/fall/free.rs
  130 crates/oxel-walker/src/fall/motor.rs
   80 crates/oxel-walker/src/fall/segment.rs
@@ -456,20 +456,20 @@
   13 crates/oxel-walker/src/footing.rs
   29 crates/oxel-walker/src/gait.rs
   87 crates/oxel-walker/src/limbs.rs
-  84 crates/oxel-walker/src/motorcycle.rs
-  21 crates/oxel-walker/src/person.rs
-  63 crates/oxel-walker/src/pose.rs
+  83 crates/oxel-walker/src/motorcycle.rs
+  22 crates/oxel-walker/src/person.rs
+  61 crates/oxel-walker/src/pose.rs
   17 crates/oxel-walker/src/room.rs
   15 crates/oxel-walker/src/seat.rs
   65 crates/oxel-walker/src/skeleton.rs
   25 crates/oxel-walker/src/solid.rs
    5 crates/oxel-walker/src/state.rs
- 303 crates/oxel-walker/src/step.rs
+ 298 crates/oxel-walker/src/step.rs
   31 crates/oxel-walker/src/step/prepare.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
- 253 crates/oxel-walker/src/swim.rs
-  38 crates/oxel-walker/src/tool.rs
+ 252 crates/oxel-walker/src/swim.rs
+  34 crates/oxel-walker/src/tool.rs
   17 crates/oxel-walker/src/water.rs
   21 crates/oxel-boat/src/whitewater/air.rs
   11 crates/oxel-boat/src/whitewater/block.rs

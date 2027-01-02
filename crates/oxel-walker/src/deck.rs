@@ -1,9 +1,9 @@
 //! Things that move and that people stand on: a boat, a truck bed, a ramp.
+use crate::person::{flat, len, level};
 use oxel_ground::Location;
 use oxel_systems::math::*;
 
-/// Flat boxes on a body that somebody else moves. Tell it where the body is
-/// before each tick, and take what the feet gave it afterwards.
+/// Flat boxes on a body that somebody else moves. Place it before each tick, take its loads after.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Deck {
     /// The point of the body that `boxes`, `velocity` and `given` refer to.
@@ -12,16 +12,13 @@ pub struct Deck {
     pub velocity: Vec3,
     /// Turning rate about world axes, rad/s.
     pub spin: Vec3,
-    /// Lowest and highest corner of each box in the frame of the body. People
-    /// stand on the tops. Without any it is gone, and so is what they stood on.
+    /// Lowest and highest corner of each box in the frame of the body. Without any it is gone.
     pub boxes: Vec<[Vec3; 2]>,
-    /// Whether the sides stop people. Not if something else already does that,
-    /// such as an engine that both of them are in: they would get a blow twice.
+    /// Whether the sides stop people. Not if an engine that both are in already does.
     pub sides: bool,
     /// Friction under a boot.
     pub grip: f64,
-    /// Impulse in N s and moment about `at` in N m s, in world axes, that people
-    /// gave the body since [`Self::take`].
+    /// Impulse in N s, and its moment about `at` in N m s, in world axes, since [`Self::take`].
     pub given: [Vec3; 2],
 }
 impl Default for Deck {
@@ -43,30 +40,30 @@ impl Deck {
     pub fn take(&mut self) -> [Vec3; 2] {
         std::mem::take(&mut self.given)
     }
-    /// Metres from `origin` of a point of the body, `ahead` seconds from now.
+    /// Where the body is from `origin`, `ahead` seconds from now.
+    pub(crate) fn centre(&self, origin: Location, ahead: f64) -> Vec3 {
+        add(self.at.relative_to(origin), scale(self.velocity, ahead))
+    }
+    /// The same for a point of the body.
     pub(crate) fn world(&self, point: Vec3, origin: Location, ahead: f64) -> Vec3 {
         let turn = compose(increment(self.spin, ahead), self.turn);
-        let at = add(self.at.relative_to(origin), scale(self.velocity, ahead));
-        add(at, rotate(turn, point))
+        add(self.centre(origin, ahead), rotate(turn, point))
     }
     pub(crate) fn local(&self, point: Vec3, origin: Location, ahead: f64) -> Vec3 {
         let turn = compose(increment(self.spin, ahead), self.turn);
-        let at = add(self.at.relative_to(origin), scale(self.velocity, ahead));
-        inverse(turn, sub(point, at))
+        inverse(turn, sub(point, self.centre(origin, ahead)))
     }
-    pub(crate) fn velocity_at(&self, arm: Vec3) -> Vec3 {
+    pub(crate) fn velocity_at(&self, at: Vec3, origin: Location, ahead: f64) -> Vec3 {
+        let arm = sub(at, self.centre(origin, ahead));
         add(self.velocity, cross(self.spin, arm))
     }
     /// The highest top at or below `y` over a place, and its normal.
-    pub fn top(&self, [x, y, z]: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
-        if self.boxes.is_empty() {
-            return None;
-        }
+    pub fn top(&self, at: Vec3, origin: Location, ahead: f64) -> Option<(f64, Vec3)> {
         let up = inverse(self.turn, Y);
         if up[1] < 0.5 {
             return None;
         }
-        let from = self.local([x, y, z], origin, ahead);
+        let from = self.local(at, origin, ahead);
         let mut best: Option<f64> = None;
         for [low, high] in &self.boxes {
             let rise = (high[1] - from[1]) / up[1];
@@ -76,7 +73,7 @@ impl Deck {
                 best = Some(rise);
             }
         }
-        best.map(|rise| (y + rise, rotate(self.turn, Y)))
+        best.map(|rise| (at[1] + rise, rotate(self.turn, Y)))
     }
     /// Height of the nearest underside above the feet, within shoulder width.
     pub(crate) fn ceiling(&self, at: Vec3, origin: Location) -> Option<f64> {
@@ -85,25 +82,19 @@ impl Deck {
             return None;
         }
         let from = self.local(at, origin, 0.);
-        self.boxes
-            .iter()
-            .filter_map(|[low, high]| {
-                let gap = (low[1] - from[1]) / up[1];
-                let hit = add(from, scale(up, gap));
-                (gap > 0.
-                    && [0, 2]
-                        .iter()
-                        .all(|&k| (low[k] - 0.21..=high[k] + 0.21).contains(&hit[k])))
-                .then_some(gap)
-            })
-            .min_by(f64::total_cmp)
+        let gaps = self.boxes.iter().filter_map(|[low, high]| {
+            let gap = (low[1] - from[1]) / up[1];
+            let hit = add(from, scale(up, gap));
+            let within = |&k: &usize| (low[k] - 0.21..=high[k] + 0.21).contains(&hit[k]);
+            (gap > 0. && [0, 2].iter().all(within)).then_some(gap)
+        });
+        gaps.min_by(f64::total_cmp)
     }
 
-    /// Way out of the boxes for somebody of this radius who stands between two
-    /// heights, metres in the horizontal plane.
+    /// Way out of the boxes for somebody of this radius between two heights, m in the plane.
     pub(crate) fn aside(
         &self,
-        [x, y, z]: Vec3,
+        at: Vec3,
         radius: f64,
         tall: f64,
         origin: Location,
@@ -112,7 +103,7 @@ impl Deck {
         if !self.sides {
             return None;
         }
-        let from = self.local([x, y, z], origin, ahead);
+        let from = self.local(at, origin, ahead);
         self.boxes.iter().find_map(|[low, high]| {
             if high[1] < from[1] || low[1] > from[1] + tall {
                 return None;
@@ -126,15 +117,12 @@ impl Deck {
             if ways[0][0] >= 0. || ways[1][0] <= 0. || ways[2][1] >= 0. || ways[3][1] <= 0. {
                 return None;
             }
-            let [a, b] = ways
-                .into_iter()
-                .min_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))?;
-            let way = rotate(self.turn, [a, 0., b]);
-            Some([way[0], 0., way[2]])
+            let nearest = |a: &[f64; 2], b: &[f64; 2]| len(*a).total_cmp(&len(*b));
+            let way = level(ways.into_iter().min_by(nearest)?);
+            Some(level(flat(rotate(self.turn, way))))
         })
     }
-    /// Whether any of the boxes is in the way of somebody of this radius who stands
-    /// between two heights.
+    /// Whether a box is in the way of somebody of this radius who stands between two heights.
     pub(crate) fn reaches(
         &self,
         at: Vec3,
@@ -157,14 +145,9 @@ impl Deck {
         })
     }
     pub(crate) fn push(&mut self, at: Vec3, impulse: Vec3, origin: Location, ahead: f64) {
-        let arm = sub(
-            at,
-            add(self.at.relative_to(origin), scale(self.velocity, ahead)),
-        );
-        self.given = [
-            add(self.given[0], impulse),
-            add(self.given[1], cross(arm, impulse)),
-        ];
+        let arm = sub(at, self.centre(origin, ahead));
+        self.given[0] = add(self.given[0], impulse);
+        self.twist(cross(arm, impulse));
     }
     /// A turning impulse, N m s.
     pub(crate) fn twist(&mut self, turn: Vec3) {

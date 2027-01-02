@@ -1,5 +1,4 @@
-//! Collision, support and imprints share the same places on the body.
-//! Distances in the solver are relative to the pelvis, in world axes.
+//! Collision, support and imprints share these places. The solver measures from the pelvis.
 use super::{
     N,
     dynamics::{Axis, Factor, Motion, Response, Tree, kick},
@@ -7,6 +6,7 @@ use super::{
 };
 use crate::{
     Person, footing,
+    person::SIGN,
     skeleton::Joint::{self, *},
 };
 use glam::{DMat3 as Mat, DVec3 as V};
@@ -81,12 +81,11 @@ fn pads(tree: &Tree, body: &Skeleton, scale: f64) -> [Pad; PLACES] {
     all[3] = at(Chest, [0., 0.17, -0.13], 0.101, Body);
     all[4] = at(Head, [0., 0.035, 0.018], 0.126, Body);
     for side in 0..2 {
-        let [arm, elbow, hand, thigh, shin, foot] = if side == 0 {
-            [UpperArmL, ForearmL, HandL, ThighL, ShinL, FootL]
-        } else {
-            [UpperArmR, ForearmR, HandR, ThighR, ShinR, FootR]
-        };
-        let s = if side == 0 { 1. } else { -1. };
+        let [arm, elbow, hand, thigh, shin, foot] = [
+            [UpperArmL, ForearmL, HandL, ThighL, ShinL, FootL],
+            [UpperArmR, ForearmR, HandR, ThighR, ShinR, FootR],
+        ][side];
+        let s = SIGN[side];
         let start = 5 + side * 16;
         all[start..start + 16].copy_from_slice(&[
             at(Pelvis, [s * 0.094, 0.006, -0.018], 0.124, Body),
@@ -96,8 +95,7 @@ fn pads(tree: &Tree, body: &Skeleton, scale: f64) -> [Pad; PLACES] {
             at(elbow, [s * 0.021, -0.126, 0.018], 0.047, Arm),
             at(hand, [s * 0.013, -0.049, 0.014], 0.047, Hand),
             at(hand, [s * 0.018, -0.155, 0.030], 0.044, Hand),
-            // In a sideways catch the thumb or little finger can meet
-            // the floor before the palm.
+            // In a sideways catch the thumb or little finger can meet the floor first.
             at(hand, [s * 0.010, -0.089, 0.072], 0.024, Hand),
             at(hand, [s * 0.004, -0.140, -0.026], 0.023, Hand),
             at(thigh, [0., -0.132, 0.], 0.099, Leg),
@@ -129,10 +127,22 @@ struct Surface {
     bears: f64,
     other: Other,
 }
+impl Surface {
+    /// One that bears whatever presses on it.
+    fn firm(other: Other, normal: V, gap: f64, moves: V, grip: f64) -> Self {
+        Self {
+            normal,
+            gap,
+            moves,
+            grip,
+            bears: f64::INFINITY,
+            other,
+        }
+    }
+}
 
-/// Mud and snow give way under a limb until they bear it, as under a boot.
-/// Takes the gap to the surface and how far the limb `falls` in this step.
-/// Returns the gap to what stops it, and the load that this bears.
+/// Mud and snow give way under a limb until they bear it. Takes the gap to the surface and how far
+/// the limb `falls` in this step, returns the gap to what stops it and the load that this bears.
 fn yields(
     ground: &dyn Ground,
     weight: f64,
@@ -170,8 +180,7 @@ fn yields(
     }
 }
 
-/// Contact point, load and slip are combined by body patch over a tick,
-/// as for a planted boot. A spreading arm and the back leave two marks.
+/// Load and slip by body patch over a tick, so a spreading arm and the back leave two marks.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Print {
     id: usize,
@@ -276,8 +285,7 @@ impl Contacts {
                 };
                 let axis = Axis::point(tree, pad.joint, j, at);
                 let before = axis.relative(motion) - other.moves;
-                // Anticipate the crossing, rather than waiting for a fast
-                // hand to pass through the floor at the next sample.
+                // Anticipate the crossing of a fast hand.
                 if other.gap > 0.002 + (-before.dot(n) * h).max(0.) {
                     return;
                 }
@@ -321,17 +329,10 @@ impl Contacts {
                 let own = Axis::point(tree, pad.joint, None, pad.center - n * pad.radius);
                 let falls = (-own.relative(motion).dot(n) * h).max(0.);
                 let (gap, bears) = yields(ground, weight, at, n, pad.cover, gap, falls);
-                touch(Surface {
-                    normal: n,
-                    gap,
-                    moves: V::ZERO,
-                    grip,
-                    bears,
-                    other: Other::Ground,
-                });
+                let firm = Surface::firm(Other::Ground, n, gap, V::ZERO, grip);
+                touch(Surface { bears, ..firm });
             }
-            // A hand can also meet the side or underside of a moving
-            // deck. World bodies already in the contact solver stay out.
+            // A hand can meet any side of a moving deck. Bodies the world solves stay out.
             for (k, d) in p.decks.iter().enumerate().filter(|(_, d)| d.sides) {
                 let local = V::from(d.local(at.to_array(), p.origin, ahead));
                 for [lo, hi] in &d.boxes {
@@ -354,22 +355,15 @@ impl Contacts {
                         }
                         (nearest.1, -nearest.0 - pad.radius)
                     };
-                    let center = V::from(d.world([0.; 3], p.origin, ahead));
+                    let center = V::from(d.centre(p.origin, ahead));
                     let n = (V::from(d.world(normal.to_array(), p.origin, ahead)) - center)
                         .normalize_or(V::Y);
-                    let moves = V::from(d.velocity_at((at - n * pad.radius - center).to_array()));
-                    touch(Surface {
-                        normal: n,
-                        gap,
-                        moves,
-                        grip: d.grip,
-                        bears: f64::INFINITY,
-                        other: Other::Deck(k),
-                    });
+                    let skin = (at - n * pad.radius).to_array();
+                    let moves = V::from(d.velocity_at(skin, p.origin, ahead));
+                    touch(Surface::firm(Other::Deck(k), n, gap, moves, d.grip));
                 }
             }
-            // Hands cannot pass through the face or trunk, or a bent
-            // leg through the other one. Adjacent links share a joint.
+            // Hands cannot pass through the face or trunk, or a bent leg through the other.
             for b in &skin[..id] {
                 let i = pad.joint;
                 let j = b.joint;
@@ -377,10 +371,8 @@ impl Contacts {
                     continue;
                 }
                 let limb = |i: usize| i >= ForearmL as usize;
-                if !limb(i) && !limb(j) {
-                    continue;
-                }
-                if (i == ThighL as usize || i == ThighR as usize) && j == Spine as usize {
+                let hips = i == ThighL as usize || i == ThighR as usize;
+                if !limb(i) && !limb(j) || hips && j == Spine as usize {
                     continue;
                 }
                 let delta = pad.center - b.center;
@@ -388,14 +380,8 @@ impl Contacts {
                 if delta.length_squared() > (reach + 0.05).powi(2) {
                     continue;
                 }
-                touch(Surface {
-                    normal: delta.normalize_or(V::X),
-                    gap: delta.length() - reach,
-                    moves: V::ZERO,
-                    grip: 0.22,
-                    bears: f64::INFINITY,
-                    other: Other::Limb(j),
-                });
+                let (n, gap) = (delta.normalize_or(V::X), delta.length() - reach);
+                touch(Surface::firm(Other::Limb(j), n, gap, V::ZERO, 0.22));
             }
         }
         Self { touches }
@@ -431,46 +417,41 @@ impl Contacts {
             }
             let cover = c.pad.cover;
             let [length, width] = cover.size();
-            let heading = body.rotation(i)
-                * if matches!(cover, Cover::Heel | Cover::Ball) {
-                    V::Z
-                } else {
-                    V::Y
-                };
+            let ahead_of = match cover {
+                Cover::Heel | Cover::Ball => V::Z,
+                _ => V::Y,
+            };
+            let heading = body.rotation(i) * ahead_of;
             let direction = (heading - n * n.dot(heading))
                 .try_normalize()
                 .unwrap_or_else(|| n.any_orthonormal_vector());
             let speed = (c.before + c.axis.relative(motion)) * 0.5;
             let slip = speed - n * speed.dot(n);
             let work = other.dot(slip).max(0.);
-            let mark = match p.printed.iter_mut().find(|m| m.id == c.id) {
-                Some(m) => m,
-                None => {
-                    let contact = Contact {
+            let seen = p.printed.iter().position(|m| m.id == c.id);
+            let k = seen.unwrap_or_else(|| {
+                p.printed.push(Print {
+                    id: c.id,
+                    cover,
+                    left: i == FootL as usize,
+                    slid: 0.,
+                    c: Contact {
                         point: at.to_array(),
                         normal: n.to_array(),
                         forward: direction.to_array(),
                         length,
                         width,
                         ..Contact::default()
-                    };
-                    p.printed.push(Print {
-                        id: c.id,
-                        cover,
-                        left: i == FootL as usize,
-                        slid: 0.,
-                        c: contact,
-                    });
-                    p.printed.last_mut().expect("a new contact")
-                }
-            };
-            let out = &mut mark.c;
+                    },
+                });
+                p.printed.len() - 1
+            });
+            let Print { c: out, slid, .. } = &mut p.printed[k];
             let f = V::from(out.forward);
             out.impulse = (V::from(out.impulse) + other).to_array();
             out.moment = (V::from(out.moment) + (at - V::from(out.point)).cross(other)).to_array();
             out.normal_load += load;
-            mark.slid += load;
-            let out = &mut mark.c;
+            *slid += load;
             out.work += work;
             out.slip_speed += load * slip.dot(f);
             out.lateral_speed += load * slip.dot(n.cross(f));
@@ -481,27 +462,21 @@ impl Contacts {
         loads
     }
 
-    /// Put what holds the hips, `impulse` there and `twist` about them, onto what bears the
-    /// body in this step, each place by its load: marks on the ground and the decks of
-    /// vehicles. If nothing does in this one, onto the marks of this tick. Returns false if
-    /// there are none either.
+    /// Put `impulse` and `twist` on the hips onto what bears the body now, each place by its load,
+    /// or else onto the marks of this tick. Returns false if there are none either.
     pub fn share(&self, p: &mut Person, impulse: V, twist: V, ahead: f64) -> bool {
         let base = V::from(p.hip);
-        let deck = |c: &Touch| match c.other.other {
-            Other::Deck(k) => Some(k),
-            _ => None,
-        };
         // The deck or the mark, where, its normal and the load on it.
-        let mut places: Vec<(Option<usize>, usize, V, V, f64)> = self
-            .touches
-            .iter()
-            .filter(|c| !matches!(c.other.other, Other::Limb(_)))
-            .map(|c| {
-                let n = c.other.normal;
-                (deck(c), c.id, base + c.at, n, c.impulse.dot(n))
-            })
-            .filter(|&(.., load)| load > 1e-8)
-            .collect();
+        let bearing = |c: &Touch| {
+            let deck = match c.other.other {
+                Other::Deck(k) => Some(k),
+                Other::Ground => None,
+                Other::Limb(_) => return None,
+            };
+            let (n, load) = (c.other.normal, c.impulse.dot(c.other.normal));
+            (load > 1e-8).then_some((deck, c.id, base + c.at, n, load))
+        };
+        let mut places: Vec<_> = self.touches.iter().filter_map(bearing).collect();
         if places.is_empty() {
             places.extend(p.printed.iter().map(|m| {
                 let (at, n) = (V::from(m.c.point), V::from(m.c.normal));
@@ -545,9 +520,7 @@ pub(super) fn parts(
         .map(|p| (p.center, p.radius, p.joint))
 }
 
-/// The world's collision solver returns one wrench about the centre of
-/// mass. Locate the supports along its line of action. Nearby pads share
-/// the sensor reading. The actual impulse was applied once by strike().
+/// The world's solver returns one wrench: find the supports along its line of action.
 pub(super) fn sense(body: &Skeleton, tree: &Tree, scale: f64, impulse: V, moment: V) -> [f64; N] {
     let mut pressure = [0.; N];
     if impulse.y <= 0. {

@@ -1,5 +1,4 @@
-//! The bones of a person, and where they are at a moment. Bones never change
-//! their length. Right-handed, y up, the person faces +Z, so the left is +X.
+//! The bones of a person at a moment. Right-handed, y up, facing +Z, so the left is +X.
 use oxel_ground::Location;
 pub use oxel_systems::person::Stature;
 use oxel_systems::person::{ANKLE, BALL, HIP, KNEE, PELVIS};
@@ -69,57 +68,37 @@ pub const JOINTS: usize = 51;
 /// Thumb, index, middle, ring and little finger.
 pub const FINGERS: usize = 5;
 
-/// Pivots with independent mass, from the pelvis through the two boots.
-/// The toes and fingers follow the boot or hand when seen from a distance.
+/// Pivots with their own mass, pelvis to boots. Toes and fingers follow boot or hand.
 pub const MAJOR_JOINTS: usize = Joint::ToesL as usize;
 
 impl Joint {
     /// Joint `k` of 3 of a finger, counted from the thumb, of the left hand or the right.
     pub const fn finger(finger: usize, k: usize, right: bool) -> Self {
         use Joint::*;
-        const ALL: [[[Joint; 2]; 3]; FINGERS] = [
-            [[Thumb1L, Thumb1R], [Thumb2L, Thumb2R], [Thumb3L, Thumb3R]],
-            [[Index1L, Index1R], [Index2L, Index2R], [Index3L, Index3R]],
-            [
-                [Middle1L, Middle1R],
-                [Middle2L, Middle2R],
-                [Middle3L, Middle3R],
-            ],
-            [[Ring1L, Ring1R], [Ring2L, Ring2R], [Ring3L, Ring3R]],
-            [
-                [Little1L, Little1R],
-                [Little2L, Little2R],
-                [Little3L, Little3R],
-            ],
+        const ALL: [Joint; 6 * FINGERS] = [
+            Thumb1L, Thumb1R, Thumb2L, Thumb2R, Thumb3L, Thumb3R, Index1L, Index1R, Index2L,
+            Index2R, Index3L, Index3R, Middle1L, Middle1R, Middle2L, Middle2R, Middle3L, Middle3R,
+            Ring1L, Ring1R, Ring2L, Ring2R, Ring3L, Ring3R, Little1L, Little1R, Little2L, Little2R,
+            Little3L, Little3R,
         ];
-        ALL[finger][k][right as usize]
+        ALL[6 * finger + 2 * k + right as usize]
     }
 }
 
 /// What each joint hangs on. The pelvis hangs on nothing.
 pub const PARENTS: [Option<Joint>; JOINTS] = {
     use Joint::*;
+    // Of all between the pelvis and the fingers.
+    const BODY: [Joint; Thumb1L as usize - 1] = [
+        Pelvis, Spine, Chest, Neck, Chest, Chest, ClavicleL, ClavicleR, UpperArmL, UpperArmR,
+        ForearmL, ForearmR, Pelvis, Pelvis, ThighL, ThighR, ShinL, ShinR, FootL, FootR,
+    ];
     let mut all = [None; JOINTS];
-    all[Spine as usize] = Some(Pelvis);
-    all[Chest as usize] = Some(Spine);
-    all[Neck as usize] = Some(Chest);
-    all[Head as usize] = Some(Neck);
-    all[ClavicleL as usize] = Some(Chest);
-    all[ClavicleR as usize] = Some(Chest);
-    all[UpperArmL as usize] = Some(ClavicleL);
-    all[UpperArmR as usize] = Some(ClavicleR);
-    all[ForearmL as usize] = Some(UpperArmL);
-    all[ForearmR as usize] = Some(UpperArmR);
-    all[HandL as usize] = Some(ForearmL);
-    all[HandR as usize] = Some(ForearmR);
-    all[ThighL as usize] = Some(Pelvis);
-    all[ThighR as usize] = Some(Pelvis);
-    all[ShinL as usize] = Some(ThighL);
-    all[ShinR as usize] = Some(ThighR);
-    all[FootL as usize] = Some(ShinL);
-    all[FootR as usize] = Some(ShinR);
-    all[ToesL as usize] = Some(FootL);
-    all[ToesR as usize] = Some(FootR);
+    let mut i = 0;
+    while i < BODY.len() {
+        all[i + 1] = Some(BODY[i]);
+        i += 1;
+    }
     let mut finger = 0;
     while finger < FINGERS {
         let mut side = 0;
@@ -139,17 +118,14 @@ pub const PARENTS: [Option<Joint>; JOINTS] = {
     all
 };
 
-/// Where each joint is in the shape that the mesh was made in: upright, soles on
-/// y = 0, arms hanging a little away from the body, palms towards the thighs.
-/// Metres, with boots. Every turn is the identity there.
+/// Where each joint is in the mesh: upright, soles on y = 0, arms hanging a little away. Metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Skeleton {
     pub heads: [[f64; 3]; JOINTS],
 }
 
 impl Skeleton {
-    /// Fit the bones to the person's height. Footwear keeps its size,
-    /// so the lower leg grows from the ankle and the toes follow it.
+    /// Fit the bones to the person's height. Footwear keeps its size.
     pub fn fitted(&self, joint: usize, scale: f64) -> [f64; 3] {
         let at = self.heads[joint];
         if scale == 1. {
@@ -165,8 +141,7 @@ impl Skeleton {
     }
 }
 
-/// One joint at a moment. A point of the mesh that belongs to it alone is at
-/// `at + turn * (point - Skeleton::heads[joint])`.
+/// A joint at a moment. Its own mesh points are at `at + turn * (point - Skeleton::heads[joint])`.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
     /// Metres from [`Pose::place`].
@@ -183,37 +158,25 @@ pub struct Pose {
 }
 
 /// The joints of the fingers of the left hand, from the thumb to the little one.
-const HAND: [[[f64; 3]; 3]; FINGERS] = [
-    [
-        [0.328, 0.878, 0.072],
-        [0.328, 0.840, 0.110],
-        [0.327, 0.807, 0.139],
-    ],
-    [
-        [0.360, 0.800, 0.086],
-        [0.348, 0.757, 0.093],
-        [0.340, 0.730, 0.098],
-    ],
-    [
-        [0.358, 0.797, 0.063],
-        [0.350, 0.750, 0.066],
-        [0.339, 0.719, 0.069],
-    ],
-    [
-        [0.351, 0.801, 0.043],
-        [0.343, 0.761, 0.039],
-        [0.338, 0.732, 0.036],
-    ],
-    [
-        [0.340, 0.811, 0.024],
-        [0.334, 0.773, 0.017],
-        [0.325, 0.751, 0.013],
-    ],
+const HAND: [[f64; 3]; 3 * FINGERS] = [
+    [0.328, 0.878, 0.072],
+    [0.328, 0.840, 0.110],
+    [0.327, 0.807, 0.139],
+    [0.360, 0.800, 0.086],
+    [0.348, 0.757, 0.093],
+    [0.340, 0.730, 0.098],
+    [0.358, 0.797, 0.063],
+    [0.350, 0.750, 0.066],
+    [0.339, 0.719, 0.069],
+    [0.351, 0.801, 0.043],
+    [0.343, 0.761, 0.039],
+    [0.338, 0.732, 0.036],
+    [0.340, 0.811, 0.024],
+    [0.334, 0.773, 0.017],
+    [0.325, 0.751, 0.013],
 ];
 
-/// 1.76 m tall without boots, near the median of men and women in Europe and
-/// North America, with a 25 mm sole. The mesh in `assets/person.glb` is made
-/// around these places: `assets/build/body.py` prints them.
+/// 1.76 m tall without boots, with a 25 mm sole. `assets/build/body.py` prints these places.
 pub const PERSON: Skeleton = {
     let mut heads = [[0.; 3]; JOINTS];
     heads[Joint::Pelvis as usize] = PELVIS;
@@ -232,7 +195,7 @@ pub const PERSON: Skeleton = {
         while finger < FINGERS {
             let mut k = 0;
             while k < 3 {
-                let [out, up, ahead] = HAND[finger][k];
+                let [out, up, ahead] = HAND[3 * finger + k];
                 heads[Joint::finger(finger, k, side == 1) as usize] = [out * x, up, ahead];
                 k += 1;
             }
