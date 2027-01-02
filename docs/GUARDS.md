@@ -1083,6 +1083,13 @@ and independent tyre/rim clearance against the authored concrete profile.
   within the tyre's static deflection.
   A fallen stem used to see each wheel as a ball fixed to the chassis at
   ride height. The fork could move the real wheel right through the stem.
+- `oxel-lab` → `the_car_park_takes_no_steps_after_settling` gives the Lake
+  car park six seconds to settle and counts steps for another second.
+  Fixed wheel stops woke the sedan and buggy whenever a loose body was
+  anywhere in the batch. The trailer and rocks beside the six-wheeler
+  woke it even at rest. `oxel-bodies` → `a_parked_vehicle_wakes_only_for_motion_in_reach`
+  checks that motion farther away leaves a parked vehicle alone and that
+  a push from another wheel counts in the same tick.
 - `vehicles_enter_water_and_banks_without_launching` checks pickup, buggy and
   motorcycle entering the flooded strip, Lake slipway and sandy bank (plus
   motorcycle on the flooded strip at 48 and 80 km/h across 30, 60 and 144 Hz)

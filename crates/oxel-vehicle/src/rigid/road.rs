@@ -75,6 +75,11 @@ pub trait Obstacles: Send + Sync {
     fn moves(&self) -> bool {
         false
     }
+    /// Can a piece moving this tick reach the box? A loose piece at rest
+    /// still counts for [`Self::moves`]. It need not wake a parked vehicle.
+    fn moving_near(&self, at: Location, reach: f64) -> bool {
+        self.moves() && self.near(at, reach)
+    }
     /// Advance predicted mobile-body poses to fraction `alpha` in `[0, 1]` of this tick.
     fn advance(&self, _alpha: f64) {}
     /// For each piece within `travel` metres of the rubber, give its witness
