@@ -31,6 +31,7 @@ mod haze;
 mod irradiance;
 mod landscape;
 mod lights;
+mod make;
 mod marks;
 mod meter;
 mod mirrors;
@@ -3058,7 +3059,7 @@ impl Renderer {
                     true,
                 );
                 draw_opaque(actors, &mut p, self.pyramid.as_ref(), false);
-                self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
+                self.bodies.solid(&mut p, &look.bodies.crumbs_gbuf, &air);
                 if let Some(planet) = look.globe.get() {
                     self.planet.land_gbuffer(&mut p, planet);
                 }
@@ -3193,7 +3194,7 @@ impl Renderer {
                     true,
                 );
                 draw_opaque(actors, &mut p, self.pyramid.as_ref(), false);
-                self.bodies.opaque(&mut p, &look.bodies, &air);
+                self.bodies.solid(&mut p, &look.bodies.crumbs, &air);
                 if let Some(planet) = look.globe.get() {
                     self.planet.land(&mut p, planet);
                 }
@@ -3585,7 +3586,7 @@ impl Renderer {
                 p.set_bind_group(1, &screen.opaque.group, &[]);
                 p.set_bind_group(2, &air, &[]);
             }
-            self.bodies.grains(&mut p, &look.bodies, &air);
+            self.bodies.fine(&mut p, &look.bodies.grains, &air);
             if !self.thrown.is_empty() {
                 // Drops and sheets bend what lies behind them, water included.
                 drop(p);
@@ -3689,7 +3690,7 @@ impl Renderer {
             if dip.above {
                 p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.opaque.group, &[]);
-                self.bodies.motion(&mut p, &look.bodies, &air);
+                self.bodies.fine(&mut p, &look.bodies.motion, &air);
                 p.set_bind_group(2, &air, &[]);
                 self.flames.draw(&mut p, &look.jet_motion);
                 p.set_bind_group(0, lit, &[]);
