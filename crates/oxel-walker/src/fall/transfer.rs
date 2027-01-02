@@ -1,9 +1,7 @@
-//! Once the boots or the water support the body, the ordinary walking
-//! or swimming controller carries its mass. The skin keeps the angular
-//! errors and rates left at that instant. They respond to joint torque
-//! until the requested gait can carry every limb without a discontinuity.
+//! Once boots or water bear the body the skin keeps the angular errors and rates of that instant,
+//! until joint torques have brought every limb to the gait without a jump.
 use super::{Fall, N, motor, segment::Skeleton};
-use crate::{Person, skeleton::JOINTS};
+use crate::{Person, person::nears, skeleton::JOINTS};
 use glam::{DQuat as Rot, DVec3 as V};
 use oxel_ground::Ground;
 
@@ -49,8 +47,7 @@ fn apply(delta: V, b: [f64; 4]) -> [f64; 4] {
         .to_array()
 }
 
-/// Implicit, critically damped spring on a displacement from the
-/// live IK solution. The same motion of both frames costs no torque.
+/// Implicit, critically damped spring to the live IK solution. Common motion costs no torque.
 fn request(at: V, velocity: V, gain: f64, h: f64) -> V {
     (velocity - h * gain * gain * at) / (1. + gain * h).powi(2)
 }
@@ -92,8 +89,7 @@ impl Person {
         } else {
             self.legs(ground, ahead, h);
             if self.fall.is_some() {
-                // The support gave way again. The newly released mass
-                // keeps the orientations that were actually on screen.
+                // The support gave way again: keep the turns that were on screen.
                 let tree = fall.body.tree(self);
                 self.free_pelvis(&mut fall, &tree);
                 self.fall = Some(fall);
@@ -105,8 +101,7 @@ impl Person {
         let strength = (0.6 + 0.4 * self.stamina()) * (1. - 0.78 * fall.control.shock);
         let follow = fall.support.as_mut().expect("contact already accepted");
         follow.since += h;
-        // A stroke never holds still, and a loose hold stays behind it for good. So the hold
-        // gets firmer until nothing is left to see.
+        // A stroke never holds still: firm up the hold until nothing is left to see.
         let hold = 7. + 3. * strength + 8. * follow.since;
         // Feet that kick in shallow water never come to rest in it. What is left fades then.
         let most = 3.2 * (-(follow.since - 0.5).max(0.) / 0.25).exp();
@@ -120,17 +115,16 @@ impl Person {
         let body = &mut fall.body;
         let mut residual = displacement.length() + drift.length() * 0.06;
         for i in 0..N {
-            // Compare the two rates in the moving IK frame. Even a
-            // sudden change of heading has to accelerate the limb
-            // through the muscle's torque budget.
+            // Compare the rates in the moving IK frame, so that a change of heading takes torque
+            // too.
             let angle = difference(body.turn[i], follow.target[i]);
             let frame = Rot::from_scaled_axis(angle);
             let spin = V::from(body.spin[i]);
-            // The pose goes to and fro between the parts of a tick. Muscles that are at their
-            // limit answered to one way more than to the other, and bent the back double.
+            // A pose that goes to and fro in a tick would bend the back double at the muscles'
+            // limit.
             let seen = (difference(target.turn[i], follow.target[i]) / h).clamp_length_max(16.);
             let was = V::from(follow.spin[i]);
-            let rate = was + (seen - was) * -(-h / 0.04).exp_m1();
+            let rate = was + (seen - was) * nears(h, 0.04);
             follow.target[i] = target.turn[i];
             follow.spin[i] = rate.to_array();
             let local = spin - frame * rate;

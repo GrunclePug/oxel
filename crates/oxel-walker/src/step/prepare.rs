@@ -1,7 +1,6 @@
-//! Where the first step will go, which way to turn and how hard to brake.
-//! The weight can shift while both soles are still on the ground.
-use super::{limit, smooth};
-use crate::person::{Person, between, heading};
+//! Where the first step goes, which way to turn and how hard to brake, both soles still down.
+use super::limit;
+use crate::person::{Person, between, dot2, heading, len, mixes, nears, smooth};
 use std::f64::consts::{PI, TAU};
 
 /// From here on the goal is behind the back, rad.
@@ -24,8 +23,7 @@ pub(crate) struct Preparation {
     pub shoulders: [f64; 2],
     /// Time-filtered heading used to detect rapid direction changes at any tick rate.
     pub aimed: Option<f64>,
-    /// Side of the last quick change of direction, until the filtered heading
-    /// has caught up with it. A steady turn is one change and not many.
+    /// Side of the last quick change of direction, until the filtered heading has caught up.
     #[serde(skip)]
     pub swing: f64,
 }
@@ -37,8 +35,7 @@ pub(crate) struct Start {
 }
 
 impl Start {
-    // At first the pressure moves *towards* the foot about to swing and
-    // backwards, then across to the other foot (J Physiol 437, 1991).
+    // At first the pressure moves *towards* the foot about to swing (J Physiol 437, 1991).
     fn back(self) -> f64 {
         (PI * self.phase.clamp(0., 1.)).sin()
     }
@@ -74,8 +71,7 @@ impl Preparation {
             && self.aimed.is_none_or(f64::is_finite)
     }
 
-    /// Keep looking round the chosen shoulder even if the stick crosses
-    /// the line between -π and π while the hips are still facing ahead.
+    /// Keep looking round the chosen shoulder even if the stick crosses from -π to π.
     pub fn angle(&self, from: f64, to: f64) -> f64 {
         let a = between(from, to);
         if a.abs() > 0.78 * PI && self.pivot * a < 0. {
@@ -87,33 +83,28 @@ impl Preparation {
 }
 
 impl Person {
-    /// Start a walk with the weight on both boots, for somebody who has just got up and
-    /// already wants to go on.
+    /// Start with the weight on both boots, for somebody who has just got up.
     pub(crate) fn sets_off(&mut self) {
         if self.wish != [0.; 2] {
             let gap = between(self.yaw, self.aim);
             if self.intent.face.is_none() && gap.abs() > BEHIND {
                 self.prep.pivot = gap.signum();
             }
-            self.prep.first = Some(Start {
-                foot: self.opens(),
-                phase: 0.,
-            });
+            self.first_step();
         }
     }
-    /// The foot of the first step. Whoever has to turn round for it opens the turn with the
-    /// inner foot. The outer one would have to go round the leg that they stand on.
+    fn first_step(&mut self) {
+        let foot = self.opens();
+        self.prep.first = Some(Start { foot, phase: 0. });
+    }
+    /// The foot of the first step. Whoever has to turn round opens the turn with the inner foot.
     fn opens(&self) -> usize {
         let gap = between(self.yaw, self.aim);
         if self.intent.face.is_some() || gap.abs() < 0.5 * PI {
             return self.behind();
         }
-        let turn = if self.prep.pivot == 0. {
-            gap
-        } else {
-            self.prep.pivot
-        };
-        usize::from(turn < 0.)
+        let pivot = self.prep.pivot;
+        usize::from(if pivot == 0. { gap } else { pivot } < 0.)
     }
     pub(super) fn choose(&mut self, was: [f64; 2]) {
         // Whoever has the boots under them again walks while the arms still settle.
@@ -122,7 +113,7 @@ impl Person {
             self.prep = Preparation::default();
             return;
         }
-        let want = self.wish[0].hypot(self.wish[1]);
+        let want = len(self.wish);
         let gap = between(self.yaw, self.aim);
         let tracked = *self.prep.aimed.get_or_insert(self.aim);
         let lag = between(tracked, self.aim);
@@ -136,43 +127,33 @@ impl Person {
         if self.intent.face.is_some() || gap.abs() < 0.4 || want < 0.05 {
             self.prep.pivot = 0.;
         } else if self.prep.pivot == 0. && gap.abs() > BEHIND {
-            // A definite left or right command wins. Straight back, turn
-            // over the outside foot, the one that will land next.
+            // Left or right wins. Straight back, turn over the foot that lands next.
             let [a, b] = self.feet;
-            let right_next = if a.down == b.down {
+            let right = if a.down == b.down {
                 b.time > a.time
             } else {
                 a.down
             };
             self.prep.pivot = if gap.abs() < PI - 0.075 {
                 gap.signum()
-            } else if right_next {
+            } else if right {
                 1.
             } else {
                 -1.
             };
         }
-        if want < 0.05
-            || self.intent.jump
-            || self.spring.is_some()
-            || !self.feet.iter().all(|f| f.down)
-        {
+        let both = self.feet.iter().all(|f| f.down);
+        if want < 0.05 || self.intent.jump || self.spring.is_some() || !both {
             self.prep.first = None;
-        } else if was[0].hypot(was[1]) < 0.05 && self.speed_over_ground() < 0.18 {
-            self.prep.first = Some(Start {
-                foot: self.opens(),
-                phase: 0.,
-            });
+        } else if len(was) < 0.05 && self.speed_over_ground() < 0.18 {
+            self.first_step();
         }
     }
 
     pub(super) fn prepare(&mut self, rel: [f64; 2], speed: f64, h: f64) {
         self.prep.since += h;
         let tracked = self.prep.aimed.get_or_insert(self.aim);
-        *tracked = between(
-            0.,
-            *tracked + between(*tracked, self.aim) * -(-h / 0.06).exp_m1(),
-        );
+        *tracked = between(0., *tracked + between(*tracked, self.aim) * nears(h, 0.06));
         if let Some(s) = &mut self.prep.first {
             // A short double support. The force already acts during it.
             s.phase = (s.phase + h / if self.run { 0.095 } else { 0.19 }).min(1.);
@@ -181,18 +162,14 @@ impl Person {
             self.prep.launch = 0.;
         }
         let error = [0, 1].map(|k| self.wish[k] - rel[k]);
-        let against = -(error[0] * rel[0] + error[1] * rel[1]) / speed.max(1e-6);
+        let against = -dot2(error, rel) / speed.max(1e-6);
         let brake = smooth((speed - 0.4) / 2.2) * smooth(against / 1.7);
-        self.prep.braking += (brake - self.prep.braking) * -(-h / 0.082).exp_m1();
-        // Prepare to push before landing. This is a posture, the real
-        // acceleration still has to come through the boots.
+        self.prep.braking += (brake - self.prep.braking) * nears(h, 0.082);
+        // A posture to push from: the acceleration still has to come through the boots.
         let grip = self.habit.margin * self.hold.max(0.) * self.gravity;
         let strength = self.build.drive * self.build.mass / self.mass();
         let ask = limit(error.map(|d| d / 0.15), strength.min(grip));
-        let share = -(-h / 0.04).exp_m1();
-        for (now, goal) in self.prep.push.iter_mut().zip(ask) {
-            *now += (goal - *now) * share;
-        }
+        self.prep.push = mixes(self.prep.push, ask, nears(h, 0.04));
     }
 
     /// Fraction of the load to put on the heel in addition to its half.
@@ -200,22 +177,17 @@ impl Person {
         let Some(start) = self.prep.first else {
             return 0.;
         };
-        let [x, z] = heading(yaw);
-        let [a, b] = self.wish;
-        0.31 * start.back() * (x * a + z * b) / a.hypot(b).max(1e-6)
+        0.31 * start.back() * dot2(heading(yaw), self.wish) / len(self.wish).max(1e-6)
     }
 
-    /// With the goal behind, braking along the travel direction alone
-    /// would leave even a tiny sideways error steering us in a wide arc.
-    /// Stop on the new line and damp the speed across it.
+    /// With the goal behind, stop on the new line, or the turn ends in a wide arc.
     pub(super) fn brake_to_turn(&self, rel: [f64; 2], speed: f64, normal: [f64; 2]) -> [f64; 2] {
-        let [x, z] = self.wish;
-        let want = x.hypot(z);
+        let want = len(self.wish);
         if speed < 0.1 || want < 0.1 {
             return normal;
         }
         let facing = self.wish.map(|w| w / want);
-        let into = -(rel[0] * facing[0] + rel[1] * facing[1]);
+        let into = -dot2(rel, facing);
         let square = smooth((into / speed - 0.65) / 0.22);
         if square <= 0. {
             return normal;
@@ -225,11 +197,10 @@ impl Person {
         let need = brake.min((want + into) / 0.12);
         let (blow, wade, _) = self.around();
         let mass = self.mass();
-        let along = [0, 1].map(|k| {
+        let ask = [0, 1].map(|k| {
             let aside = rel[k] + into * facing[k];
             need * facing[k] - aside / 0.16 - (blow[2 * k] + wade[2 * k]) / mass
         });
-        let at = limit(along, brake.min(self.build.drive));
-        [0, 1].map(|k| normal[k] + square * (at[k] - normal[k]))
+        mixes(normal, limit(ask, brake.min(self.build.drive)), square)
     }
 }

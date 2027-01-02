@@ -496,6 +496,7 @@ fn preparing_the_step_does_not_slow_the_controls() {
                 weight: 1.,
                 ..Default::default()
             },
+            &Default::default(),
         );
         runner.run_in();
         let mut second = Trial::new(hz);
@@ -606,7 +607,7 @@ fn a_burst_costs_distance_and_cannot_last_a_minute() {
         }
         assert!(brief > exhausted && brief < 0.35 && t.who.stamina() > 0.85);
         let fresh = oxel_walker::effort::Wind::default();
-        let cost = |way| fresh.run(5.8, way);
+        let cost = |way| fresh.run(5.8, way, &Default::default());
         for (kind, way) in [
             ("pack", oxel_walker::effort::Way { load: 0.25, ..flat }),
             ("hill", oxel_walker::effort::Way { grade: 0.1, ..flat }),

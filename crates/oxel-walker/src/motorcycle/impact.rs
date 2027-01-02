@@ -1,5 +1,4 @@
-//! A rider comes off when the machine gets away from under them faster than their arms and
-//! legs could hold, or when it slides along on its side.
+//! A rider comes off when the machine leaves faster than limbs can hold, or slides on its side.
 use super::*;
 use crate::skeleton::{Joint, Pose, Stature};
 
@@ -33,9 +32,7 @@ impl Impact {
         self.spin = DVec3::from(v.angular_velocity);
         self.body = DVec3::from(v.rider_velocity());
         if let Some(s) = v.stance.as_deref() {
-            // The last completed stroke precedes the impact. A falling
-            // rider can lose a foot contact during the next step, which
-            // must not send them across the saddle in a single tick.
+            // A falling rider can lose a foot contact, which must not throw them across the saddle.
             let mut speed = s.saddle_velocity();
             if self.elapsed > 0. {
                 speed[0] = (s.shift - self.across) / self.elapsed;
@@ -58,9 +55,7 @@ impl Impact {
         let stature = stance.person;
         let pose = crate::seat::fit(at, frame, &astride(v), Some(v));
         let offset = DVec3::from(pose.joints[Joint::Pelvis as usize].at);
-        // The torso can lean without the hips sliding along the saddle.
-        // Use the stroke of the pelvis for the pose, and the full motion of
-        // the seated mass when subtracting its momentum from the machine.
+        // The pose uses the stroke of the pelvis, the momentum the full motion of the seated mass.
         let velocity = self.before + self.spin.cross(offset) + self.stroke;
         let spin = self.spin;
         v.eject_rider(self.body.to_array());

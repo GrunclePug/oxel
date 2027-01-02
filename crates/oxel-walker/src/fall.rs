@@ -1,6 +1,5 @@
-//! Losing one's footing. The body is a free tree of rigid segments.
-//! A reflex asks for joint angles, the muscles supply bounded torques,
-//! and only contact, gravity, air and water can change its momentum.
+//! Losing one's footing: a free tree of rigid segments. Reflexes ask for joint angles, muscles
+//! supply bounded torques, and only contact, gravity, air and water change its momentum.
 mod contact;
 mod control;
 mod dynamics;
@@ -96,13 +95,11 @@ impl Fall {
     }
 }
 
-/// Preserve the original optional field in WALK rows. FALL version 4
-/// carries the actual body alongside it. Older files only recorded a
-/// single turn and spin, and possibly a planned destination.
+/// The original field of WALK rows: a turn and a spin. FALL 4 carries the actual body.
 pub(crate) mod old {
     use super::*;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    #[derive(Deserialize, Serialize)]
+    #[derive(Default, Deserialize, Serialize)]
     struct Previous {
         turn: Quat,
         spin: Vec3,
@@ -112,16 +109,12 @@ pub(crate) mod old {
         rise: Option<(f64, f64, Vec3, Quat, Vec3, f64)>,
     }
     pub fn serialize<S: Serializer>(v: &Option<Box<Fall>>, s: S) -> Result<S::Ok, S::Error> {
-        v.as_ref()
-            .map(|f| Previous {
-                turn: f.body.turn[0],
-                spin: f.body.spin[0],
-                time: 0.,
-                calm: 0.,
-                floor: 0.,
-                rise: None,
-            })
-            .serialize(s)
+        let row = v.as_ref().map(|f| Previous {
+            turn: f.body.turn[0],
+            spin: f.body.spin[0],
+            ..Previous::default()
+        });
+        row.serialize(s)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Box<Fall>>, D::Error> {
         Ok(Option::<Previous>::deserialize(d)?.map(|old| {
@@ -130,8 +123,7 @@ pub(crate) mod old {
         }))
     }
 }
-/// Radii of gyration about the axes to the left, up and ahead, m. An adult upright has
-/// 13, 1.3 and 14 kg m² with 80 kg (Santschi, DuBois and Omoto 1963, on 66 men).
+/// Radii of gyration to the left, up and ahead, m (Santschi, DuBois and Omoto 1963).
 const GYRATION: [f64; 3] = [0.40, 0.13, 0.42];
 /// Projected area, 1.78 m by the breadth of a body with its arms, m².
 const LYING: f64 = 0.7;
@@ -139,8 +131,7 @@ const LYING: f64 = 0.7;
 const ROOM: f64 = 0.24;
 const TALL: [f64; 2] = [0.5, 1.75];
 
-/// One sample of the walking IK. A runner who loses their footing
-/// keeps the swings of the arms and legs at the change of support.
+/// One sample of the walking IK, so that whoever falls keeps the swings of their limbs.
 #[derive(Clone)]
 pub(crate) struct Stride {
     turn: [Quat; N],
@@ -162,9 +153,7 @@ impl Person {
     pub fn floats(&self) -> Option<Quat> {
         self.swims().then(|| self.swim.body(self.yaw))
     }
-    /// A second body sees the same segments that can press the soil.
-    /// The world's 6-by-6 mobility is for the whole person about the
-    /// current centre of mass. An arriving impulse acts there too.
+    /// The segments that press the soil, with the mobility of the whole person.
     pub(crate) fn falling_solid(&self) -> Option<(Body, Pieces)> {
         let fall = self.fall.as_ref()?;
         let tree = fall.body.tree(self);
@@ -197,18 +186,15 @@ impl Person {
         Some((body, pieces))
     }
 
-    /// The moving pivots of a falling person for a nearby spectator.
-    /// World locations and orientations, in skeleton order. An ordinary
-    /// walk and the ends of the hands and boots need no extra samples.
+    /// The moving pivots for a nearby spectator: world places and turns, in skeleton order.
     pub fn falling_joints(&self) -> Vec<(oxel_ground::Location, Quat)> {
         let Some(fall) = &self.fall else {
             return Vec::new();
         };
-        let pose = fall
-            .bones()
-            .pose(self.hips().translated(fall.offset()), self.stature.scale());
-        pose.joints[..N]
-            .iter()
+        let at = self.hips().translated(fall.offset());
+        let pose = fall.bones().pose(at, self.stature.scale());
+        let pivots = pose.joints[..N].iter();
+        pivots
             .map(|j| (pose.place.translated(j.at), j.turn))
             .collect()
     }
@@ -218,10 +204,8 @@ impl Person {
         self.following_fall = false;
     }
 
-    /// The player predicts a person between pictures. A new fall is a
-    /// change of support, so take it at once. Later pictures can correct
-    /// the rotations while leaving the predicted spin alone. Hand back
-    /// to walking or swimming once the host has found support.
+    /// The player predicts between pictures: take a new fall at once, later correct only the turns.
+    /// Hand back to walking or swimming once the host has found support.
     pub fn follow_fall(&mut self, pivots: &[(oxel_ground::Location, Quat)], amount: f64) -> bool {
         let Some((_, scale, bones)) = Bones::remote(pivots) else {
             if !std::mem::take(&mut self.following_fall) {
@@ -242,11 +226,10 @@ impl Person {
                 let tree = fall.body.tree(self);
                 self.free_pelvis(&mut fall, &tree);
             }
-            let from = fall.bones();
             let blend = if first {
                 bones
             } else {
-                from.blend(&bones, amount)
+                fall.bones().blend(&bones, amount)
             };
             fall.body.align(&blend);
             self.fall = Some(fall);
@@ -267,22 +250,16 @@ impl Person {
     pub(crate) fn world_hit(&mut self, impulse: Vec3, moment: Vec3) {
         if let Some(mut fall) = self.fall.take() {
             let tree = fall.body.tree(self);
-            let load = contact::sense(
-                &fall.body,
-                &tree,
-                self.stature.scale(),
-                impulse.into(),
-                moment.into(),
-            );
-            fall.control
-                .collision(load, norm(impulse) / tree.mass, self.span);
+            let scale = self.stature.scale();
+            let load = contact::sense(&fall.body, &tree, scale, impulse.into(), moment.into());
+            let speed = norm(impulse) / tree.mass;
+            fall.control.collision(load, speed, self.span);
             self.fall = Some(fall);
         }
         self.strike(impulse, moment);
     }
 
-    /// A blow about the centre of mass. Its common change of linear
-    /// velocity and spin respects all the joint constraints.
+    /// A blow about the centre of mass, which respects all the joints.
     pub fn strike(&mut self, impulse: Vec3, moment: Vec3) {
         self.still = 0.;
         let Some(mut fall) = self.fall.take() else {
@@ -291,9 +268,7 @@ impl Person {
         };
         let tree = fall.body.tree(self);
         if fall.supported() && (impulse != [0.; 3] || moment != [0.; 3]) {
-            // Walking and swimming advance the centre of mass. A second
-            // impact frees the pelvis, whose velocity can differ because
-            // of the motion of the other links. Keep both momenta.
+            // Advancing uses the centre of mass. A second impact frees the pelvis: keep both.
             self.free_pelvis(&mut fall, &tree);
         }
         let spin = tree.inertia.inverse() * V::from(moment);
@@ -306,10 +281,14 @@ impl Person {
         self.fall = Some(fall);
     }
 
-    fn free_pelvis(&mut self, fall: &mut Fall, tree: &Tree) {
-        self.hip = add(self.hip, fall.offset());
+    /// Walking moves one point of mass. The pelvis goes as that leaves it among its limbs.
+    fn swing_pelvis(&mut self, fall: &Fall, tree: &Tree) {
         let swing = tree.motion(V::ZERO, &fall.body.spin);
         self.velocity = (V::from(self.velocity) - tree.momentum(&swing).v / tree.mass).to_array();
+    }
+    fn free_pelvis(&mut self, fall: &mut Fall, tree: &Tree) {
+        self.hip = add(self.hip, fall.offset());
+        self.swing_pelvis(fall, tree);
         fall.control.effort = Effort::Catch;
         fall.control.yaw = self.yaw;
         fall.support = None;
@@ -319,23 +298,17 @@ impl Person {
     }
 
     pub(crate) fn hit_at_hips(&mut self, impulse: Vec3, moment: Vec3) {
-        let Some(f) = &self.fall else {
-            return;
-        };
-        let arm = f.body.tree(self).center;
-        self.strike(
-            impulse,
-            (V::from(moment) - arm.cross(V::from(impulse))).to_array(),
-        );
+        if let Some(f) = &self.fall {
+            let arm = f.body.tree(self).center;
+            let moment = V::from(moment) - arm.cross(V::from(impulse));
+            self.strike(impulse, moment.to_array());
+        }
     }
 
     pub(crate) fn remember_stride(&mut self) {
-        if self.lies()
-            || self.swims()
-            || self.grounded()
-                && norm(sub(self.velocity, self.carried)) < 0.06
-                && self.intent.go == [0.; 2]
-        {
+        let slow = norm(sub(self.velocity, self.carried)) < 0.06;
+        let stands = self.grounded() && slow && self.intent.go == [0.; 2];
+        if self.lies() || self.swims() || stands {
             self.last = None;
             return;
         }
@@ -351,8 +324,7 @@ impl Person {
         }
     }
 
-    /// Carry the current pose and the linear momentum of the walker
-    /// into a fall before applying the angular impulse of the blow.
+    /// Carry the pose and the linear momentum of the walker into a fall.
     pub(crate) fn topple(&mut self) {
         if self.fall.is_some() {
             return;
@@ -366,17 +338,10 @@ impl Person {
                 let delta = fall.body.rotation(i) * Rot::from_array(before).inverse();
                 fall.body.spin[i] = (delta.to_scaled_axis() / was.elapsed).to_array();
             }
-            // Walking advances one point mass. Account for the motion
-            // relative to the pelvis without adding any net impulse.
-            let tree = fall.body.tree(self);
-            let swing = tree.motion(V::ZERO, &fall.body.spin);
-            self.velocity =
-                (V::from(self.velocity) - tree.momentum(&swing).v / tree.mass).to_array();
+            self.swing_pelvis(&fall, &fall.body.tree(self));
         }
-        self.hip = pose
-            .place
-            .translated(pose.joints[0].at)
-            .relative_to(self.origin);
+        let pelvis = pose.place.translated(pose.joints[0].at);
+        self.hip = pelvis.relative_to(self.origin);
         self.lose_support(fall, true);
     }
     fn lose_support(&mut self, fall: Fall, first: bool) {
@@ -397,21 +362,15 @@ impl Person {
 
     /// What the hips are over: a deck or the ground, how high that is, and its normal.
     pub(crate) fn under_hips(&self, ground: &dyn Ground, ahead: f64) -> (Option<usize>, f64, Vec3) {
-        let [x, y, z] = self.hip;
-        self.below(ground, [x, y + 0.28 * self.stature.scale(), z], ahead)
+        let over = [0., 0.28 * self.stature.scale(), 0.];
+        self.below(ground, add(self.hip, over), ahead)
     }
-    /// All decks can be reached for, including those whose contacts
-    /// the world solves separately.
-    fn below(
-        &self,
-        ground: &dyn Ground,
-        [x, y, z]: Vec3,
-        ahead: f64,
-    ) -> (Option<usize>, f64, Vec3) {
-        let s = ground.sample(x, z);
+    /// All decks can be reached for, also those whose contacts the world solves.
+    fn below(&self, ground: &dyn Ground, at: Vec3, ahead: f64) -> (Option<usize>, f64, Vec3) {
+        let s = ground.sample(at[0], at[2]);
         let mut best = (None, s.height, s.normal);
         for (i, d) in self.decks.iter().enumerate() {
-            if let Some((top, normal)) = d.top([x, y, z], self.origin, ahead)
+            if let Some((top, normal)) = d.top(at, self.origin, ahead)
                 && top > best.1
             {
                 best = (Some(i), top, normal);
@@ -420,8 +379,7 @@ impl Person {
         best
     }
 
-    /// Advance all segments by this interval. Projection of the same
-    /// impulses into the next configuration is the gyroscopic term.
+    /// Projecting the same impulses into the next configuration is the gyroscopic term.
     pub(crate) fn tumble(&mut self, ground: &mut dyn Ground, ahead: f64, h: f64) {
         let Some(mut fall) = self.fall.take() else {
             return;
@@ -439,18 +397,14 @@ impl Person {
         let tree = body.tree(self);
         let solve = Factor::new(&tree);
         let mut motion = tree.motion(V::from(self.velocity), &body.spin);
-        // Half of the weight impulse on either side of the drift
-        // integrates the ballistic centre of mass exactly.
+        // Half of the weight on either side of the drift integrates the flight exactly.
         let lift = self.environment(body, &tree, &solve, &mut motion, h);
-        let goal = fall
-            .control
-            .choose(self, body, &tree, &motion, ground, ahead, h, lift);
+        let field = control::Field::new(self, ground, ahead, body, &tree, &motion);
+        let goal = fall.control.choose(field, h, lift);
         let guide = goal.guide;
         let mut push = [Motion::ZERO; N];
-        push[Pelvis as usize] = Motion {
-            v: guide.force * h,
-            w: guide.torque * h,
-        };
+        push[0].v = guide.force * h;
+        push[0].w = guide.torque * h;
         for press in &goal.presses {
             // Along the limb from its socket, which is where the body takes the reaction.
             let holds = if press.limb < 2 { Chest } else { Pelvis } as usize;
@@ -462,11 +416,7 @@ impl Person {
             deck.push(at.to_array(), (-back).to_array(), self.origin, ahead);
             self.books.feet = (V::from(self.books.feet) + back).to_array();
         }
-        solve.apply(&mut push);
-        for (s, step) in motion.iter_mut().zip(&push) {
-            s.v += step.v;
-            s.w += step.w;
-        }
+        solve.push(&mut motion, push);
         let mut motors: [Motor; N - 1] =
             std::array::from_fn(|i| Motor::new(&solve, body, i + 1, &goal, h));
         let mut contacts = Contacts::gather(self, ground, body, &tree, &solve, &motion, ahead, h);
@@ -525,9 +475,7 @@ impl Person {
             self.velocity = v.to_array();
             self.limbs.was = self.velocity;
             for foot in &mut self.feet {
-                foot.down = true;
-                foot.time = 1.;
-                foot.pitch = 0.;
+                (foot.down, foot.time, foot.pitch) = (true, 1., 0.);
                 foot.yaw = self.yaw;
             }
             self.settle(ground, ahead + h);
@@ -541,8 +489,8 @@ impl Person {
         self.fall = Some(fall);
     }
 
-    /// What holds the hips of somebody who gets up goes into the ground under their hands,
-    /// knees and boots, each by what it bears anyway, or into the deck that they are on.
+    /// What holds rising hips goes into the ground under hands, knees and boots by their load, or
+    /// the deck.
     fn bear(
         &mut self,
         ground: &dyn Ground,
@@ -588,9 +536,7 @@ impl Person {
         }
     }
 
-    /// A leg that sweeps through the water can turn the rest of the
-    /// body. Apply drag and buoyancy at each immersed segment's centre
-    /// instead of treating a vertical swimmer as a horizontal board.
+    /// Drag and buoyancy act on each immersed segment, so a leg that sweeps turns the rest.
     fn environment(
         &mut self,
         body: &Skeleton,
@@ -611,15 +557,11 @@ impl Person {
             return 0.;
         }
         let current = V::new(self.wet.flow[0], 0., self.wet.flow[1]);
-        let mut displaced = 0.;
-        let mut raised = 0.;
-        let mut area = 0.;
-        let mut drag = V::ZERO;
-        let mut fluid = V::ZERO;
+        let [mut displaced, mut raised, mut area] = [0.; 3];
+        let [mut drag, mut fluid] = [V::ZERO; 2];
         let mut push = [Motion::ZERO; N];
         for (i, link) in tree.link.iter().enumerate() {
-            // Cloth and a pack add inertia but little displacement once
-            // waterlogged. The rib cage carries most of the extra air.
+            // Cloth and a pack add inertia but little displacement once waterlogged.
             let load = match JOINT[i] {
                 Pelvis => self.coat_kg,
                 Chest => self.build.load,
@@ -643,15 +585,14 @@ impl Person {
             }
             let share = tissue / self.build.mass * wet;
             displaced += share * volume;
-            let lift = water::lift_with(tissue, wet * volume, g, &self.water_body) * h;
+            let lift = water::lift(tissue, wet * volume, g, &self.water_body) * h;
             raised += lift;
             let relative = current - link.velocity(motion[i]);
             let speed = relative.length();
             let axial = up.dot(relative) / speed.max(1e-6);
             let patch = LYING * share * (1. - 0.76 * axial * axial);
             area += patch;
-            // Implicit quadratic drag on each link cannot drive it
-            // through the current velocity during a fast entry.
+            // Implicit, or a fast entry would drive a link past the current.
             let k = 0.5 * water::WATER * self.water_body.drag * patch * speed * h;
             let resistance = relative * (link.mass * k / (link.mass + k));
             drag += resistance;
@@ -662,31 +603,23 @@ impl Person {
             };
             fluid += impulse;
         }
-        solve.apply(&mut push);
-        for (s, step) in motion.iter_mut().zip(&push) {
-            s.v += step.v;
-            s.w += step.w;
-        }
+        solve.push(motion, push);
         self.books.water = (V::from(self.books.water) + fluid).to_array();
         self.stirred[0] -= drag.x;
         self.stirred[2] -= drag.z;
         let relative = V::from(self.velocity) - current;
         let up = body.rotation(Chest as usize) * V::Y;
         let shadow = 0.16 + (LYING - 0.16) * (1. - up.y.abs());
-        self.body_entry.go(
-            &crate::swim::Edge {
-                at: [0.; 3],
-                velocity: relative.to_array(),
-                long: up.to_array(),
-                shadow,
-                opens: shadow,
-                wet: displaced.clamp(0., 1.),
-                drag: drag.length() / h,
-            },
-            self.hip,
-            g,
-            h,
-        );
+        let edge = crate::swim::Edge {
+            at: [0.; 3],
+            velocity: relative.to_array(),
+            long: up.to_array(),
+            shadow,
+            opens: shadow,
+            wet: displaced.clamp(0., 1.),
+            drag: drag.length() / h,
+        };
+        self.body_entry.go(&edge, self.hip, g, h);
         if displaced > 0. && displaced < 0.99 && relative.y < 0. && drag.y > 0. {
             self.plunge[0] += drag.y;
             self.plunge[1] += drag.y * (-relative.y);
@@ -695,8 +628,7 @@ impl Person {
         raised / h
     }
 
-    /// The nearest place where somebody has room to stand, for the soles. They are at the
-    /// height `base` now.
+    /// The nearest place with room to stand, for the soles, which are at the height `base` now.
     pub(crate) fn room(&self, ground: &dyn Ground, base: f64, ahead: f64) -> Vec3 {
         let [x, _, z] = self.hip;
         let mut best: Option<(f64, Vec3)> = None;
@@ -705,25 +637,23 @@ impl Person {
             let count = if ring == 0 { 1 } else { 4 + 2 * ring };
             for k in 0..count {
                 let (sin, cos) = (TAU * f64::from(k) / f64::from(count) + self.yaw).sin_cos();
-                let at = [x + far * sin, z + far * cos];
-                let bed = self.under(ground, at[0], base + 0.54, at[1], ahead).1;
+                let to = [x + far * sin, z + far * cos];
+                let bed = self.under(ground, [to[0], base + 0.54, to[1]], ahead).1;
                 let price = far + 0.6 * (bed.top - base).abs();
                 if best.is_some_and(|(least, _)| least <= price)
-                    || !self.clear(ground, at, &bed, ahead)
+                    || !self.clear(ground, to, &bed, ahead)
                 {
                     continue;
                 }
-                best = Some((price, [at[0], bed.floor(), at[1]]));
+                best = Some((price, [to[0], bed.floor(), to[1]]));
             }
             // Farther ones cost more than this one.
             if best.is_some_and(|(least, _)| least < far + 0.25) {
                 break;
             }
         }
-        best.map_or_else(
-            || [x, self.under(ground, x, base + 0.54, z, ahead).1.floor(), z],
-            |(_, to)| to,
-        )
+        let bed = || self.under(ground, [x, base + 0.54, z], ahead).1;
+        best.map_or_else(|| [x, bed().floor(), z], |(_, to)| to)
     }
 
     /// Whether both feet have a floor there and nothing is where the body would be.
@@ -734,21 +664,16 @@ impl Person {
         bed: &Bed,
         ahead: f64,
     ) -> bool {
-        if bed.normal[1] < 0.75 {
-            return false;
-        }
         let low = [x, bed.top + TALL[0], z];
-        let blocked = |d: &crate::Deck| d.reaches(low, ROOM, TALL[1] - TALL[0], self.origin, ahead);
-        if self.decks.iter().any(blocked) {
+        let tall = TALL[1] - TALL[0];
+        let blocked = |d: &crate::Deck| d.reaches(low, ROOM, tall, self.origin, ahead);
+        if bed.normal[1] < 0.75 || self.decks.iter().any(blocked) {
             return false;
         }
         (0..6).all(|k| {
             let (sin, cos) = (PI / 3. * f64::from(k)).sin_cos();
-            let at = [x + 0.8 * ROOM * sin, z + 0.8 * ROOM * cos];
-            let top = self
-                .under(ground, at[0], bed.top + TALL[0], at[1], ahead)
-                .1
-                .top;
+            let to = [0.8 * ROOM * sin, 0., 0.8 * ROOM * cos];
+            let top = self.under(ground, add(low, to), ahead).1.top;
             (top - bed.top).abs() < 0.35
         })
     }
@@ -826,6 +751,7 @@ mod impulse_tests {
         let hip = V::from(p.hip);
         let hands = [HandL, HandR].map(|j| tree.link[j as usize].joint);
         let chest = tree.link[Chest as usize].joint;
+        let still = [Motion::ZERO; N];
         let mut push = |low: f64| {
             let middle = hip + V::new(chest.x, low + 0.1, chest.z);
             p.decks = vec![crate::Deck {
@@ -833,12 +759,13 @@ mod impulse_tests {
                 boxes: vec![[[-0.8, -0.1, -0.8], [0.8, 0.1, 0.8]]],
                 ..Default::default()
             }];
-            let seen = free::look(&p, &fall.body, &tree, 0., None, (V::ZERO, false, 0.));
+            let field = control::Field::new(&p, &Flat, 0., &fall.body, &tree, &still);
+            let seen = free::look(&field, None, false, 0.);
             let pin = free::Pin {
                 since: 1.,
                 ..seen.expect("it is over them")
             };
-            let all = free::presses(&p, &fall.body, &tree, &pin, 1., 0.);
+            let all = free::presses(&field, &pin, 1.);
             let arms = all.iter().filter(|press| press.limb < 2);
             arms.map(|press| (press.goal.distance(hands[press.limb]), press.force.length()))
                 .collect::<Vec<_>>()
@@ -865,6 +792,7 @@ mod impulse_tests {
         let mut fall = p.fall.take().expect("they fall");
         // Both elbows bent, each wrist over its shoulder, and the hands hanging down or held up.
         let [upper, fore] = [-1.92, 1.92].map(Rot::from_rotation_x);
+        let still = [Motion::ZERO; N];
         let mut push = |hangs: bool| {
             let hand = Rot::from_rotation_x(if hangs { 0. } else { PI });
             for side in 0..2 {
@@ -880,12 +808,13 @@ mod impulse_tests {
                 boxes: vec![[[-0.8, -0.1, -0.8], [0.8, 0.1, 0.8]]],
                 ..Default::default()
             }];
-            let seen = free::look(&p, &fall.body, &tree, 0., None, (V::ZERO, false, 0.));
+            let field = control::Field::new(&p, &Flat, 0., &fall.body, &tree, &still);
+            let seen = free::look(&field, None, false, 0.);
             let pin = free::Pin {
                 since: 1.,
                 ..seen.expect("it is over them")
             };
-            let all = free::presses(&p, &fall.body, &tree, &pin, 1., 0.);
+            let all = free::presses(&field, &pin, 1.);
             let arms = all.iter().filter(|press| press.limb < 2);
             arms.map(|press| press.force.length()).collect::<Vec<_>>()
         };

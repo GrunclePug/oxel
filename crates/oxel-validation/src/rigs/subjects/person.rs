@@ -550,6 +550,7 @@ fn sand(bench: &mut Bench) {
             weight: 1.,
             ..Default::default()
         },
+        &Default::default(),
     );
     let rest = oxel_walker::effort::Effort::default().standing;
     bench

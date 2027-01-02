@@ -1,21 +1,22 @@
-//! What to try. The muscles answer to it and the ground says how it goes. Somebody who lies
-//! still gets up: over onto their front, onto hands and knees, one boot through, and up. The
-//! hips follow a plan for that, and what it takes to hold them there goes into the ground
-//! below. Whoever is hit on the way is a loose body again.
+//! What to try: the muscles answer and the ground says how it goes. Somebody who lies still gets up
+//! over hands and knees and one boot. Whoever is hit on the way is a loose body again.
 use super::{
     N,
     dynamics::{Motion, Tree},
     free::{self, Pin, Press},
+    motor::canonical,
     parent,
-    segment::{Skeleton, offset},
+    segment::{self, Skeleton},
 };
 use crate::{
     Person,
-    pose::{aim, bend},
-    skeleton::Joint::*,
+    person::{SIGN, lasts, mix, nears, smooth},
+    pose,
+    skeleton::Joint::{self, *},
 };
 use glam::{DQuat as Rot, DVec3 as V};
 use oxel_ground::Ground;
+use std::f64::consts::FRAC_PI_2;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Effort {
@@ -32,7 +33,7 @@ pub(super) enum Effort {
 /// Nobody changes their mind sooner than this, s.
 const SETTLES: f64 = 0.3;
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub(super) struct Control {
     pub effort: Effort,
     pub shock: f64,
@@ -47,8 +48,7 @@ pub(super) struct Control {
     /// What lies on them. They look again after a load.
     #[serde(skip)]
     pub pin: Option<Pin>,
-    /// What has borne them of late while they try to get free, as an acceleration, m/s². A
-    /// weight that stays on them is no blow. It is there again soon after a load.
+    /// What bore them of late while they try to get free, m/s²: a weight that stays is no blow.
     #[serde(skip)]
     pub steady: f64,
     /// For how long something has been right over them, s.
@@ -68,8 +68,7 @@ pub(super) struct Goal {
     pub presses: Vec<Press>,
 }
 
-/// What holds the hips on their way up: a force and a torque on them, N and N m, and the place
-/// from the hips where the ground takes it.
+/// What holds the hips on their way up, N and N m, and where from the hips the ground takes it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Guide {
     pub force: V,
@@ -82,11 +81,7 @@ pub(super) struct Guide {
 fn flat(v: V) -> V {
     V::new(v.x, 0., v.z)
 }
-fn smooth(t: f64) -> f64 {
-    let u = t.clamp(0., 1.);
-    u * u * (3. - 2. * u)
-}
-fn pitch(angle: f64) -> Rot {
+pub(super) fn pitch(angle: f64) -> Rot {
     Rot::from_rotation_x(angle)
 }
 fn yaw(angle: f64) -> Rot {
@@ -96,77 +91,99 @@ fn tilt(angle: f64) -> Rot {
     Rot::from_rotation_z(angle)
 }
 
-/// A two-bone reach. The pole fixes which way the elbow or knee
-/// folds. The resulting joint requests can be too heavy or too far.
-fn reach(to: V, rest: [V; 2], pole: V, front: V) -> [Rot; 2] {
-    let (k, end) = bend(
-        [0.; 3],
-        to.to_array(),
-        rest.map(|v| v.length()),
-        pole.to_array(),
-    );
-    let k = V::from(k);
-    let end = V::from(end);
-    let pole = pole + (k - 0.5 * end) * 4.;
-    [0, 1].map(|i| {
-        Rot::from_array(aim(
-            rest[i].to_array(),
-            front.to_array(),
-            [k, end - k][i].to_array(),
-            pole.to_array(),
-        ))
-    })
+/// Turn each joint of a chain by so much from the one before it.
+pub(super) fn nod<const K: usize>(q: &mut [Rot; N], from: usize, angles: [f64; K]) {
+    for (i, angle) in angles.into_iter().enumerate() {
+        q[from + i] = q[from + i - 1] * pitch(angle);
+    }
+}
+/// Turn a limb, whose links are two apart.
+fn sweep(q: &mut [Rot; N], first: usize, by: Rot) {
+    for i in [first, first + 2, first + 4] {
+        q[i] = by * q[i];
+    }
+}
+fn aim(rest: V, front: V, now: V, pole: V) -> Rot {
+    let [rest, front, now, pole] = [rest, front, now, pole].map(|v| v.to_array());
+    Rot::from_array(pose::aim(rest, front, now, pole))
 }
 
+/// A two-bone reach. The pole fixes which way the elbow or knee folds.
+fn reach(to: V, rest: [V; 2], pole: V, front: V) -> [Rot; 2] {
+    let long = rest.map(V::length);
+    let (k, end) = pose::bend([0.; 3], to.to_array(), long, pole.to_array());
+    let (k, end) = (V::from(k), V::from(end));
+    let pole = pole + (k - 0.5 * end) * 4.;
+    [0, 1].map(|i| aim(rest[i], front, [k, end - k][i], pole))
+}
+
+/// The body at the start of a step, and the ground below it.
 pub(super) struct Field<'a> {
     pub p: &'a Person,
     ground: &'a dyn Ground,
     pub ahead: f64,
     pub scale: f64,
-    root: V,
-    /// How high the hips of somebody who stands up are to be. They go up with the back, not
-    /// before it: with straight knees they would hang there head down.
+    pub body: &'a Skeleton,
+    pub tree: &'a Tree,
+    motion: &'a [Motion; N],
+    /// Of the whole body, over what carries it.
+    pub velocity: V,
+    /// Of the hips over the ground.
+    height: f64,
+    /// How high the hips of somebody who stands up are to be: they go up with the back, not before
+    /// it.
     hips: f64,
     /// Whether the water would let them stand here.
     firm: bool,
 }
 
-impl Field<'_> {
+impl<'a> Field<'a> {
+    pub fn new(
+        p: &'a Person,
+        ground: &'a dyn Ground,
+        ahead: f64,
+        body: &'a Skeleton,
+        tree: &'a Tree,
+        motion: &'a [Motion; N],
+    ) -> Self {
+        let scale = p.stature.scale();
+        let how = &p.gets_up;
+        let up = body.rotation(Chest as usize) * V::Y;
+        let mut field = Self {
+            p,
+            ground,
+            ahead,
+            scale,
+            body,
+            tree,
+            motion,
+            velocity: tree.momentum(motion).v / tree.mass - V::from(p.carried),
+            height: 0.,
+            hips: mix(how.low, how.high, smooth(up.y / 0.85)) * scale,
+            firm: p.finds_footing(ground, ahead, how.dares),
+        };
+        field.height = -field.floor(V::ZERO).0.y;
+        field
+    }
+    fn offset(&self, i: usize) -> V {
+        segment::offset(i, self.scale)
+    }
     /// Surface point relative to the current pelvis, and normal.
     pub fn floor(&self, at: V) -> (V, V) {
-        let q = self.root + at;
-        let (_, y, n) = self.p.below(
-            self.ground,
-            [q.x, self.root.y + 0.28 * self.scale, q.z],
-            self.ahead,
-        );
-        (
-            V::new(at.x, y - self.root.y, at.z),
-            V::from(n).normalize_or(V::Y),
-        )
+        let root = V::from(self.p.hip);
+        let q = root + at;
+        let over = [q.x, root.y + 0.28 * self.scale, q.z];
+        let (_, y, n) = self.p.below(self.ground, over, self.ahead);
+        let n = V::from(n).normalize_or(V::Y);
+        (V::new(at.x, y - root.y, at.z), n)
     }
     pub fn arm(&self, q: &mut [Rot; N], i: usize, to: V, pole: V, fingers: V, palm: V) {
-        let [upper, fore, hand] = [
-            UpperArmL as usize + i,
-            ForearmL as usize + i,
-            HandL as usize + i,
-        ];
-        let rest = [fore, hand].map(|j| offset(j, self.scale));
+        let [upper, fore, hand] = [UpperArmL, ForearmL, HandL].map(|j| j as usize + i);
+        let rest = [fore, hand].map(|j| self.offset(j));
         [q[upper], q[fore]] = reach(to, rest, pole, -V::Z);
-        let along = offset(
-            crate::skeleton::Joint::finger(2, 0, i == 1) as usize,
-            self.scale,
-        );
-        let normal = if i == 0 { -V::X } else { V::X };
-        q[hand] = Rot::from_array(aim(
-            along.to_array(),
-            normal.to_array(),
-            fingers.to_array(),
-            palm.to_array(),
-        ));
-        // Turn the forearm along the line from elbow to wrist. This
-        // places the thumb to the side for a flat palm without asking
-        // the wrist to supply forearm pronation. Neither pivot moves.
+        let along = self.offset(Joint::finger(2, 0, i == 1) as usize);
+        q[hand] = aim(along, -SIGN[i] * V::X, fingers, palm);
+        // Turn the forearm about its own line so that a flat palm needs no help from the wrist.
         let axis = q[fore] * rest[1].normalize();
         let turn = |r: Rot| {
             let side = r * V::Z;
@@ -179,8 +196,8 @@ impl Field<'_> {
         }
     }
     pub fn leg(&self, q: &mut [Rot; N], i: usize, to: V, pole: V, boot: Rot) {
-        let [thigh, shin, foot] = [ThighL as usize + i, ShinL as usize + i, FootL as usize + i];
-        let rest = [shin, foot].map(|j| offset(j, self.scale));
+        let [thigh, shin, foot] = [ThighL, ShinL, FootL].map(|j| j as usize + i);
+        let rest = [shin, foot].map(|j| self.offset(j));
         [q[thigh], q[shin]] = reach(to, rest, pole, V::Z);
         q[foot] = boot;
     }
@@ -190,24 +207,14 @@ impl Control {
     pub fn new(yaw: f64) -> Self {
         Self {
             yaw,
-            effort: Effort::Catch,
-            shock: 0.,
             side: 1.,
-            support: [0.; N],
-            since: 0.,
-            air: 0.,
-            grasp: 0.,
-            pin: None,
-            steady: 0.,
-            under: 0.,
-            in_vain: false,
+            ..Self::default()
         }
     }
     pub fn rises(&self) -> bool {
         matches!(self.effort, Effort::Kneel | Effort::Plant | Effort::Stand)
     }
-    /// A second collision solver supplies the whole tick's impulse at
-    /// once. The same force filter decays it on the next substeps.
+    /// Another solver gives the whole tick's impulse at once. The force filter decays it.
     pub fn collision(&mut self, loads: [f64; N], change: f64, dt: f64) {
         for (f, j) in self.support.iter_mut().zip(loads) {
             *f += j / 0.033;
@@ -216,29 +223,21 @@ impl Control {
     }
     /// A harder push than this stuns them, m/s². What has lain on them for a while does not.
     fn bearable(&self) -> f64 {
-        if self.in_vain {
-            (1.5 * self.steady).max(18.)
-        } else {
-            18.
-        }
+        (1.5 * self.steady * f64::from(self.in_vain)).max(18.)
     }
     pub fn touch(&mut self, loads: [V; N], h: f64, mass: f64) {
         let mut pulse = 0.;
         for (s, v) in self.support.iter_mut().zip(loads) {
-            *s += (v.y.max(0.) / h - *s) * -(-h / 0.033).exp_m1();
+            *s += (v.y.max(0.) / h - *s) * nears(h, 0.033);
             pulse += v.length();
         }
-        // What lies on them presses them into the ground in jolts, one a tick, and the fewer
-        // ticks there are the harder each is. Its blows come by way of `collision`.
+        // What lies on them presses in jolts, one a tick. Its blows come by way of `collision`.
         let hit = if self.in_vain {
+            self.steady += (pulse / (mass * h) - self.steady) * nears(h, 0.4);
             0.
         } else {
+            self.steady = 0.;
             (pulse / mass - 18. * h).max(0.)
-        };
-        self.steady = if self.in_vain {
-            self.steady + (pulse / (mass * h) - self.steady) * -(-h / 0.4_f64).exp_m1()
-        } else {
-            0.
         };
         self.shock = (self.shock * (-h / 0.85).exp() + hit / 8.).min(1.);
     }
@@ -251,34 +250,14 @@ impl Control {
             && (0. ..=1.).contains(&self.grasp)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one state of the body")]
-    pub fn choose(
-        &mut self,
-        p: &Person,
-        body: &Skeleton,
-        tree: &Tree,
-        motion: &[Motion; N],
-        ground: &dyn Ground,
-        ahead: f64,
-        h: f64,
-        lift: f64,
-    ) -> Goal {
+    /// What to try for the next `h` seconds. Water gives them the force `lift`, N.
+    pub fn choose(&mut self, mut field: Field, h: f64, lift: f64) -> Goal {
+        let (p, body, tree) = (field.p, field.body, field.tree);
+        let (motion, velocity, height) = (field.motion, field.velocity, field.height);
+        let (scale, firm) = (field.scale, field.firm);
+        let how = &p.gets_up;
         let chest = body.rotation(Chest as usize);
         let up = chest * V::Y;
-        let scale = p.stature.scale();
-        let how = &p.gets_up;
-        let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
-        let firm = p.finds_footing(ground, ahead, how.dares);
-        let mut field = Field {
-            p,
-            ground,
-            ahead,
-            scale,
-            root: V::from(p.hip),
-            hips: (how.low + (how.high - how.low) * smooth(up.y / 0.85)) * scale,
-            firm,
-        };
-        let height = -field.floor(V::ZERO).0.y;
         // Water bears them too. There is nothing to roll over on, they get their feet down.
         let deep = p.wet.depth > 0.30;
         let bears = deep && p.wet.top > p.hip[1] - 0.38 * scale;
@@ -286,8 +265,7 @@ impl Control {
             && if firm {
                 bears && velocity.length() < 2.1
             } else {
-                // Shallow water that takes them off their feet holds them down as well. With
-                // room above the crouch, or they would leave it whenever they reach it.
+                // Shallow water that fells them holds them down as well.
                 bears || height < (how.crouches + 0.2) * scale
             };
         if awash && !firm {
@@ -307,8 +285,7 @@ impl Control {
         self.air = if load > 0.03 { 0. } else { self.air + h };
         let low = height < 0.34 * scale;
         let forward = flat(up).normalize_or(flat(front).normalize_or(yaw(self.yaw) * V::Z));
-        // Recover around whichever shoulder is lower. Keep the choice
-        // until the torso has rolled far enough to bear on both hands.
+        // Recover around whichever shoulder is lower, until both hands bear.
         if self.effort == Effort::Catch && slow && load > 0.22 && self.shock < 0.62 {
             self.side = if side.y < -0.05 { -1. } else { 1. };
             let boots = feet > 0.3_f64.min(0.5 * load);
@@ -325,8 +302,7 @@ impl Control {
             self.effort = Effort::Kneel;
         }
         if self.effort == Effort::Roll && self.since > how.rolls {
-            let long = pelvis * V::Y;
-            if motion[0].w.dot(long).abs() < 0.5 {
+            if motion[0].w.dot(pelvis * V::Y).abs() < 0.5 {
                 // A wall or a slope is in the way. Over the other shoulder.
                 self.side = -self.side;
                 self.since = SETTLES;
@@ -344,8 +320,7 @@ impl Control {
             self.yaw = f.x.atan2(f.z);
         }
         if awash && !firm {
-            // Whoever fords a strong current faces it and goes sideways. It rolls over those
-            // who stand across it.
+            // Whoever fords a strong current faces it: it rolls over those who stand across it.
             let [x, z] = [0, 1].map(|k| p.wet.flow[k] - p.carried[2 * k]);
             self.yaw = (-x).atan2(-z);
         }
@@ -370,36 +345,25 @@ impl Control {
         if settled && self.effort == Effort::Stand && (height < 0.33 * scale || !firm) {
             self.effort = Effort::Kneel;
         }
-        if self.air > 0.25 {
+        let fast = velocity.length() > 3.3 || motion[2].w.length() > 8.;
+        if self.air > 0.25 || fast || self.shock > 0.8 {
             self.effort = Effort::Catch;
         }
-        if self.effort != Effort::Catch
-            && (velocity.length() > 3.3 || self.shock > 0.8 || motion[2].w.length() > 8.)
-        {
-            self.effort = Effort::Catch;
-        }
-        // Whoever lies under something has to get out before anything else. Bent over it on
-        // their way up they are no longer under it.
+        // Whoever lies under something has to get out before anything else.
         let stands = matches!(self.effort, Effort::Plant | Effort::Stand);
         let bent = stands
             && (up.y < 0.45 && self.since > p.gets_free.bends
                 || up.y < 0.75 && self.since > p.gets_free.leans);
         let lies = !stands || bent;
-        self.under = if !stands && free::under(p, body, tree, ahead) {
-            self.under + h
-        } else {
-            0.
-        };
+        self.under = lasts(self.under, !stands && free::under(&field), h);
         if self.pin.is_some_and(|pin| pin.since > p.gets_free.works) {
             // That leads nowhere either. What lies on them may lie better now.
             (self.pin, self.under) = (None, 0.);
         }
         self.in_vain = self.pin.is_some() || bent || self.under > p.gets_free.waits;
-        self.pin = if lies && self.in_vain && slow && !awash && load > 0.1 && self.shock < 0.8 {
-            free::look(p, body, tree, ahead, self.pin, (velocity, bent, h))
-        } else {
-            None
-        };
+        let works = lies && self.in_vain && slow && !awash && load > 0.1 && self.shock < 0.8;
+        let pin = works.then(|| free::look(&field, self.pin, bent, h));
+        self.pin = pin.flatten();
         if self.pin.is_some() {
             self.effort = Effort::Free;
         } else if self.effort == Effort::Free {
@@ -414,24 +378,22 @@ impl Control {
         }
         let strength = (0.60 + 0.40 * p.stamina()) * (1. - 0.78 * self.shock);
         let presses = match &self.pin {
-            Some(pin) if !wades => free::presses(p, body, tree, pin, strength, ahead),
+            Some(pin) if !wades => free::presses(&field, pin, strength),
             _ => vec![],
         };
         let mut q = [pelvis; N];
         if wades {
-            self.wade(&field, &mut q, tree, body);
+            self.wade(&field, &mut q);
         } else {
             match self.effort {
-                Effort::Catch => self.protect(&field, &mut q, body, tree, motion, velocity),
+                Effort::Catch => self.protect(&field, &mut q),
                 Effort::Roll => self.roll(&mut q, pelvis),
                 Effort::Free => {
                     let leg = self.pin.map_or(0, |pin| free::draws(p, &pin));
-                    free::pose(&field, &mut q, tree, body, &presses, leg);
+                    free::pose(&field, &mut q, &presses, leg);
                 }
-                Effort::Kneel => self.kneel(&field, &mut q, tree, body),
-                Effort::Plant | Effort::Stand => {
-                    self.push_up(&field, &mut q, tree, velocity, height, advanced);
-                }
+                Effort::Kneel => self.kneel(&field, &mut q),
+                Effort::Plant | Effort::Stand => self.push_up(&field, &mut q, advanced),
             }
         }
         if self.effort == Effort::Stand {
@@ -440,8 +402,7 @@ impl Control {
             self.stance(&field, &mut q, ready);
         }
         if !awash && matches!(self.effort, Effort::Plant | Effort::Stand) {
-            // The boots go where they should, also while the hips still lean more than they
-            // are to.
+            // The boots go where they should, also while the hips still lean.
             let fit = q[0] * pelvis.inverse();
             for turn in &mut q[ThighL as usize..] {
                 *turn = fit * *turn;
@@ -449,7 +410,7 @@ impl Control {
         }
         let relative = std::array::from_fn(|i| q[parent(i)].inverse() * q[i]);
         let torques = if self.rises() {
-            self.support_torques(tree, p.gravity, velocity)
+            self.support_torques(&field)
         } else {
             [V::ZERO; N]
         };
@@ -457,10 +418,10 @@ impl Control {
         let way = if holds { h / how.grasps } else { -h / 0.1 };
         self.grasp = (self.grasp + way).clamp(0., 1.);
         let guide = if let Some(pin) = self.pin.filter(|_| !wades) {
-            free::drag(p, tree, &self.support, &pin, velocity, strength)
+            free::drag(&field, &self.support, &pin, strength)
         } else if holds {
             let lift = (awash && deep).then_some(lift);
-            self.guide(&field, tree, motion, [pelvis, q[0]], height, strength, lift)
+            self.guide(&field, [pelvis, q[0]], strength, lift)
         } else {
             Guide::default()
         };
@@ -473,48 +434,39 @@ impl Control {
         }
     }
 
-    /// A person supported by water can get their feet under them
-    /// without rolling face-down. Let the heavier legs sink. Reach the
-    /// toes for the bed, spread the arms and keep the chin above water.
-    fn wade(&self, field: &Field, q: &mut [Rot; N], tree: &Tree, body: &Skeleton) {
+    /// To their left and ahead, and the turn there.
+    fn faces(&self) -> (V, V, Rot) {
         let facing = yaw(self.yaw);
-        let across = facing * V::X;
-        let f = facing * V::Z;
-        let scale = field.scale;
+        (facing * V::X, facing * V::Z, facing)
+    }
+    /// Afloat, the heavier legs sink and reach for the bed, the arms spread and the chin stays up.
+    fn wade(&self, field: &Field, q: &mut [Rot; N]) {
+        let (body, tree, scale) = (field.body, field.tree, field.scale);
+        let (across, f, facing) = self.faces();
         let up = body.rotation(Chest as usize) * V::Y;
-        let hips = body.rotation(Pelvis as usize);
+        let hips = body.rotation(0);
         let rising = smooth((up.y - 0.25) / 0.60);
         q[0] = facing;
         q[1] = hips.slerp(facing * pitch(0.14), 0.52);
         q[2] = facing * pitch(0.26);
-        q[3] = q[2] * pitch(-0.18);
-        q[4] = q[3] * pitch(-0.09);
-        for (i, s) in [1., -1.].into_iter().enumerate() {
+        nod(q, 3, [-0.18, -0.09]);
+        for (i, s) in SIGN.into_iter().enumerate() {
             let thigh = ThighL as usize + i;
             let hip = tree.link[thigh].joint;
             let point = s * across * 0.14 * scale - f * (0.08 * scale);
             let (floor, n) = field.floor(point);
             let below = floor + n * 0.096 - hip;
-            let reach = flat(below).clamp_length_max(0.35 * scale)
-                + V::Y
-                    * if field.firm {
-                        below.y.min(-(0.68 + 0.18 * rising) * scale)
-                    } else {
-                        below.y
-                    };
-            field.leg(
-                q,
-                i,
-                reach,
-                f + s * 0.17 * across,
-                Rot::from_rotation_arc(V::Y, n) * facing,
-            );
-            // Account for the actual tilt of the pelvis, particularly
-            // when the rib cage has floated up before the legs sink.
+            let deep = if field.firm {
+                below.y.min(-(0.68 + 0.18 * rising) * scale)
+            } else {
+                below.y
+            };
+            let reach = flat(below).clamp_length_max(0.35 * scale) + V::Y * deep;
+            let boot = Rot::from_rotation_arc(V::Y, n) * facing;
+            field.leg(q, i, reach, f + s * 0.17 * across, boot);
+            // The rib cage may have floated up before the legs sink.
             let fit = (facing * hips.inverse()).slerp(Rot::IDENTITY, rising * 0.8);
-            for k in [thigh, thigh + 2, thigh + 4] {
-                q[k] = fit * q[k];
-            }
+            sweep(q, thigh, fit);
             let collar = ClavicleL as usize + i;
             let upper = UpperArmL as usize + i;
             q[collar] = q[2] * tilt(0.14 * s);
@@ -528,23 +480,14 @@ impl Control {
             };
             field.arm(q, i, to, s * across - f, f, -normal);
             let align = q[collar] * body.rotation(collar).inverse();
-            for k in [upper, upper + 2, upper + 4] {
-                q[k] = align * q[k];
-            }
+            sweep(q, upper, align);
         }
     }
-    /// Predict the ground in the turning frame of the chest. Orient an
-    /// open hand towards it when it is within reach. In a backwards
-    /// fall protect the face, tuck the chin and bring the knees in.
-    fn protect(
-        &self,
-        field: &Field,
-        q: &mut [Rot; N],
-        body: &Skeleton,
-        tree: &Tree,
-        motion: &[Motion; N],
-        velocity: V,
-    ) {
+    /// Hold an open hand towards the ground within reach, as the turning chest sees it. Falling
+    /// backwards, protect the face, tuck the chin and bring the knees in.
+    fn protect(&self, field: &Field, q: &mut [Rot; N]) {
+        let (body, tree) = (field.body, field.tree);
+        let (motion, velocity) = (field.motion, field.velocity);
         let pelvis = q[0];
         let chest = body.rotation(Chest as usize);
         let base = tree.link[Chest as usize].joint;
@@ -556,47 +499,32 @@ impl Control {
         let down = prediction.inverse() * -V::Y;
         let front = down.z > 0.05;
         let risk = smooth((0.65 - time) / 0.45);
-        q[1] = pelvis * pitch(0.09 + 0.18 * risk);
-        q[2] = q[1] * pitch(if front { 0.0 } else { 0.32 });
-        q[3] = q[2] * pitch(if front { -0.19 } else { 0.38 });
-        q[4] = q[3] * pitch(if front { -0.15 } else { 0.31 });
+        let [back, neck, head] = if front {
+            [0., -0.19, -0.15]
+        } else {
+            [0.32, 0.38, 0.31]
+        };
+        nod(q, 1, [0.09 + 0.18 * risk, back, neck, head]);
         let thorax = q[2];
-        for (i, s) in [1., -1.].into_iter().enumerate() {
+        for (i, s) in SIGN.into_iter().enumerate() {
             let shoulder = UpperArmL as usize + i;
             let near = down.x * s > 0.43;
             q[ClavicleL as usize + i] = q[2] * tilt(0.18 * s);
             let at = tree.link[shoulder].joint;
-            if front || near {
+            let (target, pole, palm) = if front || near {
                 let delta = flat(velocity).clamp_length_max(3.) * 0.08;
                 let (_, n) = field.floor(at + delta);
                 let toward = prediction.inverse() * -n;
-                let target =
-                    (toward + V::new(s * 0.20, 0.20, 0.62)).normalize() * 0.55 * field.scale;
-                let pole = V::new(s * 0.67, -0.75, -0.49);
-                field.arm(
-                    q,
-                    i,
-                    thorax * target,
-                    thorax * pole,
-                    thorax * V::Y,
-                    thorax * toward,
-                );
+                let target = (toward + V::new(s * 0.20, 0.20, 0.62)).normalize() * 0.55;
+                (target, V::new(s * 0.67, -0.75, -0.49), toward)
             } else {
-                let head = V::new(-s * 0.038, 0.18, 0.17) * field.scale;
-                field.arm(
-                    q,
-                    i,
-                    thorax * head,
-                    thorax * V::new(s * 0.5, -1., 0.55),
-                    thorax * V::Y,
-                    thorax * (-s * V::X),
-                );
-            }
-            let bend = if front {
-                0.31 + 0.17 * s
-            } else {
-                0.85 - 0.27 * s
+                let head = V::new(-s * 0.038, 0.18, 0.17);
+                (head, V::new(s * 0.5, -1., 0.55), -s * V::X)
             };
+            let [to, pole, up, palm] = [target * field.scale, pole, V::Y, palm].map(|v| thorax * v);
+            field.arm(q, i, to, pole, up, palm);
+            let (bend, by) = if front { (0.31, 0.17) } else { (0.85, -0.27) };
+            let bend = bend + by * s;
             let high = ThighL as usize + i;
             q[high] = pelvis * pitch(-bend) * tilt(0.13 * s);
             q[high + 2] = q[high] * pitch(0.39 + bend * 0.66);
@@ -604,22 +532,17 @@ impl Control {
         }
     }
 
-    /// Draw the upper knee towards the opposite shoulder. Keep the
-    /// lower arm long and clear of the chest. As the high hip comes
-    /// over, reach across with the other arm. If the floor slips, the
-    /// body stays on its side until one of those contacts can hold.
+    /// Draw the upper knee to the opposite shoulder, then reach across with the other arm.
     fn roll(&self, q: &mut [Rot; N], root: Rot) {
         let side = self.side;
-        // Straighten the trunk. The upper knee and shoulder cross
-        // together as the underside arm clears the load.
+        // Straighten the trunk as the arm below clears the load.
         let curl = yaw(-0.22 * side) * pitch(-0.02) * tilt(-0.303 * side);
         q[1] = root * curl;
         q[2] = q[1] * curl;
-        q[3] = q[2] * pitch(0.31);
-        q[4] = q[3] * pitch(0.24);
+        nod(q, 3, [0.31, 0.24]);
         let progress = ((root * V::X).y * side).atan2((root * V::Z).y);
         let across = smooth((progress - 0.247) / 0.27);
-        for (i, s) in [1., -1.].into_iter().enumerate() {
+        for (i, s) in SIGN.into_iter().enumerate() {
             let high = side * s > 0.;
             let collar = ClavicleL as usize + i;
             let upper = UpperArmL as usize + i;
@@ -645,35 +568,26 @@ impl Control {
         }
     }
 
-    /// Press through the floor that is actually within reach. Advance
-    /// the knee a little at a time as hip height permits, without having
-    /// to drag a bent leg through the ground to get underneath the body.
-    fn kneel(&self, field: &Field, q: &mut [Rot; N], tree: &Tree, body: &Skeleton) {
-        let scale = field.scale;
-        let facing = yaw(self.yaw);
-        let across = facing * V::X;
-        let f = facing * V::Z;
+    /// Press through the floor within reach, and advance the knees as the hips rise.
+    fn kneel(&self, field: &Field, q: &mut [Rot; N]) {
+        let (body, tree, scale) = (field.body, field.tree, field.scale);
+        let (across, f, facing) = self.faces();
         let pelvis = body.rotation(0);
         q[0] = facing * pitch(1.21);
-        q[1] = q[0] * pitch(0.050);
-        q[2] = q[1] * pitch(0.050);
-        q[3] = q[2] * pitch(-0.29);
-        q[4] = q[3] * pitch(-0.26);
-        for (i, s) in [1., -1.].into_iter().enumerate() {
+        nod(q, 1, [0.050, 0.050, -0.29, -0.26]);
+        for (i, s) in SIGN.into_iter().enumerate() {
             let thigh = ThighL as usize + i;
             let knee = ShinL as usize + i;
             let ankle = FootL as usize + i;
             let socket = tree.link[thigh].joint;
             let below = field.floor(tree.link[knee].joint).0;
-            let length = offset(knee, scale).length();
+            let length = field.offset(knee).length();
             let drop = (socket.y - below.y - 0.078 * scale + 0.155 * scale).clamp(0., length);
             let bend = (drop / length).acos();
-            let out = 0.13;
-            let thigh_goal = facing * pitch(bend) * tilt(s * out);
+            let thigh_goal = facing * pitch(bend) * tilt(s * 0.13);
             let boot = field.floor(tree.link[ankle].joint).0;
             let high = (boot.y - below.y + 0.102 * scale) / (0.436 * scale);
-            let shin_goal =
-                facing * pitch(std::f64::consts::FRAC_PI_2 + high.clamp(-0.6, 0.6).asin());
+            let shin_goal = facing * pitch(FRAC_PI_2 + high.clamp(-0.6, 0.6).asin());
             let hips = q[0] * pelvis.inverse();
             q[thigh] = hips * thigh_goal;
             q[knee] = hips * shin_goal;
@@ -686,136 +600,75 @@ impl Control {
             let (place, n) = field.floor(spread);
             let wrist = place + n * (0.056 - 0.132) * scale;
             q[collar] = q[2] * tilt(s * 0.090);
-            field.arm(
-                q,
-                i,
-                wrist - shoulder,
-                across * (s * 0.72) - f * 0.85,
-                f,
-                -n,
-            );
-            // Compare the request in the collar's current axes with the
-            // joint limits. The target chest may still be well above us.
-            let socket = q[collar] * body.rotation(collar).inverse();
-            for j in [upper, upper + 2, upper + 4] {
-                q[j] = socket * q[j];
-            }
+            let pole = across * (s * 0.72) - f * 0.85;
+            field.arm(q, i, wrist - shoulder, pole, f, -n);
+            // The joint limits hold for the collar as it is. The chest may still be well above.
+            sweep(q, upper, q[collar] * body.rotation(collar).inverse());
         }
     }
 
-    /// First press up to all fours. With a knee and both hands bearing
-    /// weight, bring the other boot through. Once both boots can bear,
-    /// place the body's centre above them before straightening the legs.
-    fn push_up(
-        &self,
-        field: &Field,
-        q: &mut [Rot; N],
-        tree: &Tree,
-        velocity: V,
-        height: f64,
-        advanced: [f64; 2],
-    ) {
-        let scale = field.scale;
-        let facing = yaw(self.yaw);
-        let f = facing * V::Z;
-        let across = facing * V::X;
+    /// From a knee and both hands bring the other boot through, and centre the body before rising.
+    fn push_up(&self, field: &Field, q: &mut [Rot; N], advanced: [f64; 2]) {
+        let (tree, scale) = (field.tree, field.scale);
+        let (velocity, height) = (field.velocity, field.height);
+        let (across, f, facing) = self.faces();
         let stand = self.effort == Effort::Stand;
-        let plant = self.effort == Effort::Plant;
         let first = usize::from(self.side < 0.);
         let high = smooth((height / scale - 0.46) / 0.42);
         let foot = [FootL as usize, FootR as usize].map(|j| tree.link[j].joint);
         let soles = 0.5 * (foot[0] + foot[1]) + 0.074 * f;
         let balance = flat(tree.center + velocity * 0.20 - soles).clamp_length_max(0.25);
-        let lean = if stand {
-            (0.63 * (1. - high) - 1.1 * balance.dot(f)).clamp(-0.15, 0.92)
-        } else if plant {
-            1.12
+        let (lean, reach, lift, shift) = if stand {
+            (
+                (0.63 * (1. - high) - 1.1 * balance.dot(f)).clamp(-0.15, 0.92),
+                0.17 * (1. - high),
+                (height + 0.11 * scale).max(0.52 * scale).min(field.hips),
+                0.55 * balance,
+            )
         } else {
-            1.20
-        };
-        let reach = if stand {
-            0.17 * (1. - high)
-        } else if plant {
-            0.15
-        } else {
-            0.08
+            (1.12, 0.15, 0.44 * scale, -0.005 * self.side * across)
         };
         q[0] = facing * pitch(lean);
-        q[1] = q[0] * pitch(0.5 * reach);
-        q[2] = q[1] * pitch(0.5 * reach);
-        q[3] = q[2] * pitch(-0.29 * (1. - high));
-        q[4] = q[3] * pitch(-0.26 * (1. - high));
-        let lift = if stand {
-            (height + 0.11 * scale).max(0.52 * scale).min(field.hips)
-        } else if plant {
-            0.44 * scale
-        } else {
-            0.50 * scale
-        };
-        let shift = if stand {
-            0.55 * balance
-        } else if plant {
-            -0.005 * self.side * across
-        } else {
-            V::ZERO
-        };
+        let (spine, neck) = (0.5 * reach, 1. - high);
+        nod(q, 1, [spine, spine, -0.29 * neck, -0.26 * neck]);
         let base_height = field.floor(V::ZERO).0.y + lift;
-        for (i, s) in [1., -1.].into_iter().enumerate() {
+        for (i, s) in SIGN.into_iter().enumerate() {
             let collar = ClavicleL as usize + i;
             let upper = UpperArmL as usize + i;
             let thigh = ThighL as usize + i;
-            let hip = q[0] * offset(thigh, scale);
-            let through = stand || plant && (i == first || advanced[first] > -0.32 * scale);
-            if through {
+            let hip = q[0] * field.offset(thigh);
+            if stand || i == first || advanced[first] > -0.32 * scale {
                 let stance = (0.175 - 0.07 * high) * scale;
-                let back = if stand {
-                    -0.074 - 0.07 * (1. - high)
+                let (back, tip) = if stand {
+                    (-0.074 - 0.07 * (1. - high), (0.80 * (1. - high)).min(0.75))
                 } else {
-                    0.18
+                    (0.18, 0.96)
                 };
                 let landing = across * (s * stance) + f * (back * scale) + shift;
                 let (floor, normal) = field.floor(landing);
-                let pitch = if plant {
-                    0.96
-                } else {
-                    (0.80 * (1. - high)).min(0.75)
-                };
-                let boot =
-                    Rot::from_rotation_arc(V::Y, normal) * facing * Rot::from_rotation_x(pitch);
+                let boot = Rot::from_rotation_arc(V::Y, normal) * facing * pitch(tip);
                 let toe = boot * V::new(0., -0.051, 0.148) - normal * 0.048;
                 let ankle = floor + V::Y * (-base_height - toe.y);
                 let pole = f + across * (s * (0.11 + 0.45 * (1. - high)));
                 field.leg(q, i, ankle - hip, pole, boot);
             } else {
-                // Lower leg points back with its toe under it. A raised
-                // edge moves the knee and boot targets independently.
+                // Lower leg points back with its toe under it, each on its own ground.
                 let knee = (s * 0.164 * across + 0.095 * f) * scale;
                 let ground = field.floor(knee).0;
                 let high = thigh + 2;
                 let leg = ground + V::Y * (0.072 * scale - base_height) - hip;
-                q[thigh] = Rot::from_array(aim(
-                    offset(high, scale).to_array(),
-                    V::Z.to_array(),
-                    leg.to_array(),
-                    f.to_array(),
-                ));
+                q[thigh] = aim(field.offset(high), V::Z, leg, f);
                 let back = field.floor(knee - 0.43 * f * scale).0;
                 let ankle = back + V::Y * (0.19 * scale);
                 let shin = ankle - ground - 0.072 * scale * V::Y;
-                q[high] = Rot::from_array(aim(
-                    offset(high + 2, scale).to_array(),
-                    V::Z.to_array(),
-                    shin.to_array(),
-                    (-V::Y).to_array(),
-                ));
+                q[high] = aim(field.offset(high + 2), V::Z, shin, -V::Y);
                 q[high + 2] = q[high] * pitch(-0.10);
             }
             q[collar] = q[2] * tilt(s * 0.04);
             if !stand {
-                let shoulder = q[0] * offset(1, scale)
-                    + q[1] * offset(2, scale)
-                    + q[2] * offset(collar, scale)
-                    + q[collar] * offset(upper, scale);
+                let links = [(0, 1), (1, 2), (2, collar), (collar, upper)];
+                let links = links.map(|(on, i)| q[on] * field.offset(i));
+                let shoulder = links.iter().sum::<V>();
                 let place = flat(shoulder) + scale * (s * 0.095 * across + 0.02 * f);
                 let (ground, n) = field.floor(place);
                 let wrist = ground + V::Y * (0.056 * scale - base_height);
@@ -829,36 +682,27 @@ impl Control {
         }
     }
 
-    /// Holds the hips on their way. Hands, knees and boots bear the reaction together, so it
-    /// passes through a place between them. Where it would have to leave that, they turn less.
-    #[expect(clippy::too_many_arguments, reason = "one state of the body")]
+    /// Hands, knees and boots bear together, so the reaction passes between them or turns them
+    /// less.
     fn guide(
         &self,
         field: &Field,
-        tree: &Tree,
-        motion: &[Motion; N],
         [pelvis, wish]: [Rot; 2],
-        height: f64,
         strength: f64,
         lift: Option<f64>,
     ) -> Guide {
-        let (p, scale) = (field.p, field.scale);
+        let (p, scale, tree) = (field.p, field.scale, field.tree);
+        let (motion, velocity, height) = (field.motion, field.velocity, field.height);
         let how = &p.gets_up;
         let weight = tree.mass * p.gravity.max(0.1);
         let spin = motion[0].w;
-        let velocity = tree.momentum(motion).v / tree.mass - V::from(p.carried);
         let bears = self.support.iter().sum::<f64>().max(1.);
-        let over = (0..N)
-            .map(|i| tree.link[i].joint * self.support[i])
-            .sum::<V>()
-            / bears;
+        let over = (0..N).map(|i| tree.link[i].joint * self.support[i]);
+        let over = over.sum::<V>() / bears;
         // In water that carries nearly all of them, little is left to press with.
         let left = (weight - lift.unwrap_or(0.)).max(0.);
-        let swims = if lift.is_some() {
-            1. - smooth(bears / (0.2 * weight))
-        } else {
-            0.
-        };
+        let swims = f64::from(lift.is_some()) * (1. - smooth(bears / (0.2 * weight)));
+        let stands = self.effort == Effort::Stand;
         let (force, torque) = if self.effort == Effort::Roll {
             // About the long axis, front down, over the shoulder that is lower.
             let long = pelvis * V::Y;
@@ -876,31 +720,21 @@ impl Control {
                 _ if lift.is_some() && field.firm => field.hips.max(height.min(how.high * scale)),
                 _ => field.hips,
             };
-            let fast = if self.effort == Effort::Stand {
-                how.stands
-            } else {
-                how.climbs
-            };
+            let fast = if stands { how.stands } else { how.climbs };
             let rise = ((up - height) * 5.).clamp(-0.4, fast);
-            let middle = if self.effort == Effort::Stand {
+            let middle = if stands {
                 0.5 * (tree.link[FootL as usize].joint + tree.link[FootR as usize].joint)
             } else {
                 over
             };
             let mut away = (flat(middle - tree.center) * 2.4).clamp_length_max(0.6);
-            if self.effort == Effort::Stand && !field.firm {
-                // Out of a current that does not let them stand, the way that the player wants.
-                // They go along with it on the way, as they cannot do both. Not before the neck
-                // is at the surface, or it rolls them over.
+            if stands && !field.firm {
+                // Out of a current the way that the player wants, once the neck is at the surface.
                 let way = V::new(p.wish[0], 0., p.wish[1]);
                 let neck = p.hip[1] + tree.link[Head as usize].joint.y - p.wet.top;
                 let share = smooth(neck / (0.1 * scale) + 1.5) * (way.length() / 0.2).min(1.);
-                let along = V::new(
-                    p.wet.flow[0] - p.carried[0],
-                    0.,
-                    p.wet.flow[1] - p.carried[2],
-                )
-                .normalize_or_zero();
+                let [x, z] = [0, 1].map(|k| p.wet.flow[k] - p.carried[2 * k]);
+                let along = V::new(x, 0., z).normalize_or_zero();
                 let to = way.normalize_or_zero();
                 // The boots come after, so what pulls back over them would hold them here.
                 away -= share * to * away.dot(to).min(0.);
@@ -912,25 +746,18 @@ impl Control {
                 how.eases * left + (rise - velocity.y) * 12. * tree.mass,
                 (away.z - velocity.z) * 6. * tree.mass,
             );
-            let mut error = wish * pelvis.inverse();
-            if error.w < 0. {
-                error = -error;
-            }
+            let error = canonical(wish * pelvis.inverse());
             let turn = error.to_scaled_axis().clamp_length_max(0.6);
             (force, turn * 420. - spin * 75.)
         };
         let most = strength * smooth(self.grasp);
         // Hardly anything presses on the ground: they are about to lift off it.
-        let lifts = if lift.is_none() && bears < 0.1 * weight {
-            0.85_f64.min(how.lifts)
-        } else {
-            how.lifts
-        };
+        let light = lift.is_none() && bears < 0.1 * weight;
+        let lifts = if light { 0.85_f64 } else { f64::MAX }.min(how.lifts);
         let mix = |ground: f64, water: f64| (ground + (water - ground) * swims) * most;
         let down = mix(0., how.paddles);
-        let press = force
-            .y
-            .clamp(-down * weight, mix(lifts, how.paddles) * weight);
+        let most_up = mix(lifts, how.paddles) * weight;
+        let press = force.y.clamp(-down * weight, most_up);
         // Hands, knees and boots slip on what they do not press on.
         let holds = (how.shoves * press.max(0.)).max(how.paddles * swims * weight);
         let force = flat(force).clamp_length_max(holds) + V::Y * press;
@@ -947,8 +774,7 @@ impl Control {
         if force.y < 0.05 * weight && lift.is_none() || force.y < 1. {
             return Guide::default();
         }
-        // The same force through another place turns the hips. That place stays between what
-        // bears, give or take the length of a boot.
+        // The same force through another place between what bears turns the hips.
         let below = field.floor(over).0;
         let foot = |force: V, torque: V| {
             let line = force.cross(torque) / force.length_squared();
@@ -965,9 +791,7 @@ impl Control {
         }
     }
 
-    /// Aiming for a walker's actual stance prevents a change in wrist
-    /// position or foot placement on the last part of the lift. The
-    /// ground-height queries use the places where the boots landed.
+    /// Aim for the stance of a walker where the boots landed, so that nothing jumps at the end.
     fn stance(&self, field: &Field, q: &mut [Rot; N], high: f64) {
         if high <= 0. {
             return;
@@ -977,11 +801,11 @@ impl Control {
         ready.yaw = self.yaw;
         let floor = field.floor(V::ZERO).0.y;
         for (i, sole) in ready.soles.iter_mut().enumerate() {
-            let mut at = V::from(p.feet[i].at) - field.root;
+            let mut at = V::from(p.feet[i].at) - V::from(p.hip);
             let (mut target, mut n) = field.floor(at);
             if at.y - target.y > 0.05 {
                 // One that hangs in the water has yet to come down below its hip.
-                at = yaw(self.yaw) * V::X * (0.11 * field.scale * [1., -1.][i]);
+                at = yaw(self.yaw) * V::X * (0.11 * field.scale * SIGN[i]);
                 (target, n) = field.floor(at);
             }
             sole.at = (target - V::Y * (floor + crate::person::STAND)).to_array();
@@ -996,10 +820,9 @@ impl Control {
         }
     }
 
-    /// Static moments of weight and intended support, propagated up
-    /// along the bearing limbs. The ground still has to supply the
-    /// reaction. With no purchase a leg only moves the other segments.
-    fn support_torques(&self, tree: &Tree, gravity: f64, velocity: V) -> [V; N] {
+    /// Static moments of weight and intended support, propagated up along the bearing limbs.
+    fn support_torques(&self, field: &Field) -> [V; N] {
+        let (tree, gravity) = (field.tree, field.p.gravity);
         let mut torque = [V::ZERO; N];
         let total = self.support.iter().sum::<f64>();
         if total < 1. {
@@ -1015,15 +838,9 @@ impl Control {
                 link.center
             }
         };
-        let center = self
-            .support
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| v * at(i))
-            .sum::<V>()
-            / total;
+        let center = (0..N).map(|i| self.support[i] * at(i)).sum::<V>() / total;
         let correction =
-            (flat(center - tree.center) * 11. - flat(velocity) * 3.3).clamp_length_max(2.8);
+            (flat(center - tree.center) * 11. - flat(field.velocity) * 3.3).clamp_length_max(2.8);
         let acceleration = V::Y * gravity + correction;
         let share = 0.83 * (total / (tree.mass * gravity.max(0.1))).min(1.);
         let mut forces = [V::ZERO; N];
