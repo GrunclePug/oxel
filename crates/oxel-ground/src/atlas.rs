@@ -2269,7 +2269,7 @@ impl Atlas {
                 climate::Interval::default()
             };
             let (cold, preview) = self.wake_tile_plan(key);
-            items.push((key, level, active, cold, preview, age));
+            items.push((Some((key, level, active, cold, preview, age)), None));
         }
         let serial = self.serial;
         crate::workers::each(&mut self.patches, 16, |i, t| {
@@ -2289,7 +2289,10 @@ impl Atlas {
             let t = Patch::load_with_base(key, site, level, cold, age, weather, active);
             (key, active, initial, t)
         };
-        for (key, active, initial, mut t) in crate::workers::map(items, 2, load) {
+        crate::workers::each(&mut items, 2, |_, (item, out)| {
+            *out = item.take().map(load);
+        });
+        for (key, active, initial, mut t) in items.into_iter().filter_map(|(_, out)| out) {
             if let Some(initial) = initial {
                 self.finish_preview_wake(key, initial);
             }

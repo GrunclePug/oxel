@@ -29,19 +29,20 @@ pub(super) fn count(a: &crate::Inventory) -> io::Result<Amounts> {
     Ok(amounts.map(|n| n as i64))
 }
 
-/// The bands of a balance. A stock that did not change has none.
-pub(super) fn rows(balance: &crate::Inventory) -> io::Result<bands::Bands> {
+/// A stock that did not change has no band.
+pub(super) fn insert(bands: &mut bands::Bands, balance: &crate::Inventory) -> io::Result<()> {
     let amounts = count(balance)?.into_iter().enumerate();
     let changed = amounts.filter(|(_, n)| *n != 0);
-    Ok(changed
-        .map(|(i, n)| (band(i), n.to_le_bytes().to_vec()))
-        .collect())
+    bands.extend(changed.map(|(i, n)| (band(i), n.to_le_bytes().to_vec())));
+    Ok(())
 }
 
 pub(super) fn verify(bands: &mut bands::Bands, balance: &crate::Inventory) -> io::Result<()> {
-    let found = (0..STOCKS).filter_map(|i| bands.remove_entry(&band(i)));
-    if found.collect::<bands::Bands>() != rows(balance)? {
-        return Err(invalid("ground amount does not match its quantities"));
+    for (i, n) in count(balance)?.into_iter().enumerate() {
+        let found = bands.remove(&band(i));
+        if found.as_deref() != (n != 0).then_some(&n.to_le_bytes()[..]) {
+            return Err(invalid("ground amount does not match its quantities"));
+        }
     }
     Ok(())
 }
@@ -84,11 +85,12 @@ impl Atlas {
         let mut frame: Frame = staged.map(|(&k, t)| (k, t.difference())).collect();
         frame.extend(retiring);
         let boxed = self.site.is_fine();
-        let sheets = workers::map(live.to_vec(), 8, |i| {
+        let sheets = workers::map(live, 8, |&i| {
             // The writer counts the same columns again.
             let t = &self.patches[i];
             let (data, rubble) = exact_columns(t);
             Tile {
+                page: Default::default(),
                 archive: Some(Archive::of(data, rubble, t)),
                 fine: boxed.then(|| Arc::new(self.fine_box(t))),
                 reliefs: if boxed {
@@ -96,7 +98,7 @@ impl Atlas {
                 } else {
                     self.shapes(t.key)
                 },
-                ..Default::default()
+                prints: None,
             }
         });
         let keys = live.iter().map(|&i| self.patches[i].key);
