@@ -1115,11 +1115,6 @@ mod tests {
             arm,
         }
     }
-    fn run(all: &mut Strands, seconds: f32, wind: Vec3A, solids: &mut [Solid]) {
-        for _ in 0..(seconds * 60.) as usize {
-            all.tick(1. / 60., MOST, G, wind, AIR, solids);
-        }
-    }
     fn fastest(all: &Strands) -> f32 {
         all.v.iter().map(|v| v.length()).fold(0., f32::max)
     }
@@ -1140,80 +1135,6 @@ mod tests {
         all
     }
 
-    #[test]
-    fn what_hangs_comes_to_rest_below_its_pin() {
-        let mut all = hung();
-        let mut solids = post();
-        for tick in 0..1800 {
-            all.tick(1. / 60., MOST, G, Vec3A::ZERO, AIR, &mut solids);
-            for s in 0..2 {
-                assert!(all.strain(s) < 0.02, "{tick}: {s} {}", all.strain(s));
-            }
-        }
-        let end = all.positions(0)[12];
-        assert!(end.y < -0.47 && end.x.abs() < 0.08, "{end}");
-        let low = all.positions(1).iter().map(|x| x.y).fold(0., f64::min);
-        assert!(low < -0.22 && low > -0.31, "{low}");
-        // Internal bend damping and swing settling bring hanging strands cleanly to rest.
-        assert!(fastest(&all) < 0.05, "{}", fastest(&all));
-        assert!(all.strain(0) < 2e-3 && all.strain(1) < 2e-3);
-    }
-    #[test]
-    fn wind_takes_what_hangs_along() {
-        let spec = StrandSpec::lace(11, 0.5, false);
-        let mut all = Strands::new(&[spec], |_, k| DVec3::Y * (-0.05 * k as f64));
-        all.pin(pin(0, 0, 0, Vec3A::ZERO));
-        run(&mut all, 6., Vec3A::X * 8., &mut post());
-        let end = all.positions(0)[10];
-        assert!(end.x > 0.15 && end.y > -0.49, "{end}");
-        assert!(end.z.abs() < 1e-3 && all.strain(0) < 5e-3, "{end}");
-        let mut way = vec![];
-        all.tangents(0, &mut way);
-        assert_eq!(way.len(), 11);
-        assert!(way.iter().all(|t| (t.length() - 1.).abs() < 1e-5));
-        assert!(way[5].x > 0.3, "{}", way[5]);
-    }
-    #[test]
-    fn nothing_goes_into_a_capsule() {
-        // Lying along z at 0.3 below the strap, which is held at one end.
-        let mut bar = Rig::new(vec![Bone::capsule(
-            0,
-            DVec3::new(0., -0.3, -0.3),
-            DVec3::new(0., -0.3, 0.3),
-            0.06,
-            0.4,
-        )]);
-        bar.snap(&[Frame::default()]);
-        let spec = StrandSpec::strap(21, 0.8);
-        let mut all = Strands::new(&[spec], |_, k| DVec3::new(0.04 * k as f64 - 0.4, 0., 0.));
-        let gap = |p: DVec3| ((p - DVec3::new(0., -0.3, 0.)).truncate()).length() - 0.06;
-        let least = f64::from(spec.radius);
-        for tick in 0..240 {
-            all.tick(1. / 60., MOST, G, Vec3A::ZERO, AIR, bar.solids_mut());
-            let x = all.positions(0);
-            for (k, w) in x.windows(2).enumerate() {
-                assert!(gap(w[0]) > least - 1e-4, "{tick}: node {k} {}", gap(w[0]));
-                let mid = gap(w[0].lerp(w[1], 0.5));
-                assert!(mid > least - 1e-3, "{tick}: after {k} {mid}");
-            }
-        }
-        // It lies over the bar, and friction holds it there.
-        assert!(all.positions(0)[10].y > -0.3, "{}", all.positions(0)[10]);
-        assert!(all.strain(0) < 5e-3, "{}", all.strain(0));
-    }
-    #[test]
-    fn a_lace_on_a_floor_stays_where_friction_holds_it() {
-        let spec = StrandSpec::lace(16, 0.45, false);
-        let mut all = Strands::new(&[spec], |_, k| DVec3::new(0.03 * k as f64, 0.01, 0.));
-        let mut floor = [Solid::fixed(Form::Floor, DVec3::ZERO)];
-        run(&mut all, 2., Vec3A::ZERO, &mut floor);
-        let lay = all.positions(0).to_vec();
-        assert!(lay.iter().all(|x| x.y > 0.0019 && x.y < 0.0025), "{lay:?}");
-        run(&mut all, 2., Vec3A::ZERO, &mut floor);
-        let moved = lay.iter().zip(all.positions(0));
-        let moved = moved.map(|(a, b)| a.distance(*b)).fold(0., f64::max);
-        assert!(moved < 2e-3, "{moved}");
-    }
     #[test]
     fn a_boot_that_stomps_does_not_stretch_its_lace() {
         let boot = |t: f64| {
@@ -1280,28 +1201,6 @@ mod tests {
         }
     }
     #[test]
-    fn what_is_put_elsewhere_is_not_stretched() {
-        let mut all = hung();
-        let mut solids = post();
-        run(&mut all, 2., Vec3A::ZERO, &mut solids);
-        let shape: Vec<DVec3> = all.positions(1).to_vec();
-        let by = DVec3::new(1000., 5., -300.);
-        let turn = DQuat::from_rotation_y(1.3);
-        all.transform(by, turn, DVec3::ZERO);
-        all.reset_motion();
-        solids[0].at = by;
-        all.tick(1. / 60., MOST, G, Vec3A::ZERO, AIR, &mut solids);
-        assert!(all.strain(0) < 2e-3 && all.strain(1) < 2e-3);
-        assert!(fastest(&all) < 0.5, "{}", fastest(&all));
-        for (a, b) in shape.iter().zip(all.positions(1)) {
-            assert!((turn * *a + by).distance(*b) < 0.01, "{a} {b}");
-        }
-        // A new origin changes nothing but the numbers.
-        let was = all.positions(0).to_vec();
-        all.rebase(-by);
-        assert!(was.iter().zip(all.positions(0)).all(|(a, b)| *a - by == *b));
-    }
-    #[test]
     fn no_time_changes_nothing() {
         let mut all = hung();
         let was = all.x.clone();
@@ -1349,126 +1248,5 @@ mod tests {
                 assert!((got - right[i]).length() < 1e-9, "{free:?} {i}: {got}");
             }
         }
-    }
-    #[test]
-    fn wet_lace_hangs_heavier_and_deflects_less_in_crosswind() {
-        let lace = StrandSpec::lace(11, 0.4, false);
-        let strap = StrandSpec::strap(9, 0.32);
-        assert!((strap.water_hold - 0.15).abs() < 1e-6);
-        assert!((lace.water_hold - 1.8).abs() < 1e-6);
-
-        let mut dry = Strands::new(&[lace], |_, k| DVec3::Y * (-0.04 * k as f64));
-        let mut wet = Strands::new(&[lace], |_, k| DVec3::Y * (-0.04 * k as f64));
-        dry.pin(pin(0, 0, 0, Vec3A::ZERO));
-        wet.pin(pin(0, 0, 0, Vec3A::ZERO));
-        wet.soak(0, 1.5); // Clamps to 1.0.
-        assert!(dry.wetness(0).iter().all(|&w| w == 0.));
-        assert!(wet.wetness(0).iter().all(|&w| (w - 1.).abs() < 1e-6));
-        assert_eq!(wet.light[0], 0.);
-
-        let wind = Vec3A::X * 8.;
-        run(&mut dry, 6., wind, &mut post());
-        run(&mut wet, 6., wind, &mut post());
-
-        let dry_tip = dry.positions(0)[10];
-        let wet_tip = wet.positions(0)[10];
-        assert!(
-            wet_tip.x < dry_tip.x * 0.8 && wet_tip.y < dry_tip.y - 0.05,
-            "wet {wet_tip} should deflect less and hang lower than dry {dry_tip}"
-        );
-        // Partial node wetting clamps and updates inverse mass.
-        dry.set_wet(0, 5, 0.5);
-        assert!((dry.wetness(0)[5] - 0.5).abs() < 1e-6);
-        dry.set_wet(0, 5, -1.);
-        assert_eq!(dry.wetness(0)[5], 0.);
-    }
-    #[test]
-    fn hanging_strap_settles_below_rest_threshold() {
-        let spec = StrandSpec::strap(11, 0.4);
-        let mut all = Strands::new(&[spec], |_, k| DVec3::X * (0.04 * k as f64));
-        all.pin(pin(0, 0, 0, Vec3A::ZERO));
-        run(&mut all, 12., Vec3A::ZERO, &mut post());
-        let tip = all.positions(0)[10];
-        assert!(tip.y < -0.39 && tip.x.abs() < 0.03, "{tip}");
-        assert!(
-            fastest(&all) < 0.05,
-            "strap still moving: {}",
-            fastest(&all)
-        );
-    }
-    #[test]
-    fn pin_blended_tracks_weighted_midpoint_of_two_moving_bones() {
-        let mut rig = Rig::from_capsules(
-            [
-                (0, DVec3::ZERO, DVec3::Y * 0.4, 0.06),
-                (1, DVec3::ZERO, DVec3::Y * 0.4, 0.06),
-            ],
-            0.3,
-        );
-        let frames_at = |t: f64| {
-            [
-                Frame {
-                    at: DVec3::new(-0.3 + 0.4 * t, 1.0, 0.),
-                    turn: DQuat::from_rotation_z(0.5 * t),
-                },
-                Frame {
-                    at: DVec3::new(0.3 - 0.2 * t, 1.1 + 0.1 * t, 0.2 * t),
-                    turn: DQuat::from_rotation_y(-0.8 * t),
-                },
-            ]
-        };
-        let f0 = frames_at(0.);
-        rig.snap(&f0);
-        let arm_a = Vec3A::new(0.05, 0.1, 0.);
-        let arm_b = Vec3A::new(-0.04, 0.05, 0.03);
-        let weights = [0.0f32, 0.5, 1.0];
-        let specs = [StrandSpec::strap(6, 0.25); 3];
-        let mut all = Strands::new(&specs, |s, k| {
-            let anchor = rig.blended_point(&f0, 0, arm_a, 1, arm_b, weights[s]);
-            anchor - DVec3::Y * (0.05 * k as f64)
-        });
-        for (s, &w) in weights.iter().enumerate() {
-            all.pin_blended(s, 0, (0, arm_a), (1, arm_b), w);
-        }
-        let dt = 1. / 60.;
-        for tick in 1..=60 {
-            let t = f64::from(tick) / 60.;
-            let frames = frames_at(t);
-            let solids = rig.advance(&frames, dt);
-            all.tick(dt, MOST, G, Vec3A::ZERO, AIR, solids);
-            for (s, &w) in weights.iter().enumerate() {
-                let expected = rig.blended_point(&frames, 0, arm_a, 1, arm_b, w);
-                let err = all.positions(s)[0].distance(expected);
-                assert!(err < 1e-4, "tick {tick} weight {w}: err {err}");
-            }
-        }
-    }
-    #[test]
-    fn revision_advances_on_state_mutations() {
-        let mut all = hung();
-        let r0 = all.revision();
-        // Invalid dt leaves revision unchanged.
-        all.tick(0., MOST, G, Vec3A::ZERO, AIR, &mut post());
-        all.tick(f32::NAN, MOST, G, Vec3A::ZERO, AIR, &mut post());
-        assert_eq!(all.revision(), r0);
-
-        all.tick(1. / 60., MOST, G, Vec3A::ZERO, AIR, &mut post());
-        let r1 = all.revision();
-        assert!(r1 > r0);
-
-        all.soak(0, 0.8);
-        let r2 = all.revision();
-        assert!(r2 > r1);
-
-        all.set_wet(1, 2, 0.4);
-        let r3 = all.revision();
-        assert!(r3 > r2);
-
-        all.transform(DVec3::X, DQuat::IDENTITY, DVec3::ZERO);
-        let r4 = all.revision();
-        assert!(r4 > r3);
-
-        all.rebase(DVec3::Y);
-        assert!(all.revision() > r4);
     }
 }

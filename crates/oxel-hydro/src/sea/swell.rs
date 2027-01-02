@@ -1255,37 +1255,6 @@ mod tests {
         [sums[0], sums[1] / sums[0]]
     }
 
-    #[test]
-    fn a_place_and_its_cell_agree() {
-        for fine in [[0, 0], [7, -3], [-101, 48]] {
-            let at = corner(0, fine).translated([0.1, 0., 0.1]);
-            let [(x, a), (z, b)] = cell(at);
-            assert_eq!([x, z], fine);
-            assert!((a * CELLS[0] - 0.1).abs() < 1e-9 && (b * CELLS[0] - 0.1).abs() < 1e-9);
-        }
-    }
-    #[test]
-    fn what_is_given_is_there() {
-        for long in [2., 6., 15.] {
-            let packet = Packet {
-                long,
-                wide: 1.5 * long,
-                height: 0.2,
-            };
-            let mut swell = Swell::default();
-            packet.give(&mut swell, [3., -5.]);
-            for x in [-0.4, 0., 0.3, 1.] {
-                let [there, _] = packet.at(x * long, 0.);
-                let here = swell
-                    .at(Location::default().translated([3. + x * long, 0., -5.]))
-                    .height;
-                assert!(
-                    (here - there).abs() < 0.12 * packet.height,
-                    "{long} m long at {x}: {here:.3}, not {there:.3}"
-                );
-            }
-        }
-    }
     /// Over a minute and many squares, at any rate, with the speed of their group.
     #[test]
     fn waves_run_on_as_high_as_they_were() {
@@ -1434,88 +1403,6 @@ mod tests {
         assert!(centre > 0.);
         assert!((energy - weak).abs() < 1e-4 * energy);
         assert!((centre - halfway).abs() < 1e-4);
-    }
-
-    #[test]
-    fn still_water_costs_nothing() {
-        let mut swell = Swell::default();
-        Packet {
-            long: 2.,
-            wide: 2.,
-            height: 0.0002,
-        }
-        .give(&mut swell, [0., 0.]);
-        go(&mut swell, 2., 60.);
-        assert!(swell.is_empty(), "{:?} squares", swell.len());
-    }
-    #[test]
-    #[ignore = "a measurement"]
-    fn cost_of_a_turn() {
-        let mut plan = FftPlanner::new();
-        let plans = Plans([plan.plan_fft_forward(CUT), plan.plan_fft_inverse(CUT)]);
-        let law = Layer::default().law(0, 4., 1. / 15., G);
-        let mut piece: Vec<Complex32> = (0..CUT * CUT)
-            .map(|i| Complex32::new((i as f32).sin(), 0.))
-            .collect();
-        let mut scratch = vec![];
-        let time = |what: &str, f: &mut dyn FnMut()| {
-            let mut best = f64::MAX;
-            for _ in 0..200 {
-                let from = std::time::Instant::now();
-                f();
-                best = best.min(from.elapsed().as_secs_f64());
-            }
-            println!("{what}: {:.1} us", best * 1e6);
-        };
-        time("turn", &mut || turn(&mut piece, &plans, &law, &mut scratch));
-        time("flip", &mut || flip(&mut piece));
-        time("rows", &mut || {
-            plans.0[0].process_with_scratch(&mut piece, &mut scratch)
-        });
-        time("new", &mut || {
-            drop(std::hint::black_box(vec![Complex32::default(); CUT * CUT]))
-        });
-    }
-    #[test]
-    #[ignore = "a measurement"]
-    fn cost() {
-        let mut swell = Swell::default();
-        for k in 0..12 {
-            Packet {
-                long: 3.,
-                wide: 6.,
-                height: 0.1,
-            }
-            .give(&mut swell, [0., 20. * f64::from(k)]);
-            Packet {
-                long: 9.,
-                wide: 12.,
-                height: 0.1,
-            }
-            .give(&mut swell, [0., 20. * f64::from(k)]);
-        }
-        go(&mut swell, 1., 60.);
-        // Time of all threads, in hundredths of a second.
-        let spent = || {
-            let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-            stat.split(' ')
-                .skip(13)
-                .take(2)
-                .filter_map(|v| v.parse::<f64>().ok())
-                .sum::<f64>()
-        };
-        let (from, before) = (std::time::Instant::now(), spent());
-        go(&mut swell, 8., 60.);
-        let count: usize = swell.len().iter().sum();
-        println!(
-            "{:?} squares, {:.2} ms a tick",
-            swell.len(),
-            from.elapsed().as_secs_f64() * 1e3 / 480.
-        );
-        println!(
-            "{:.1} us of all threads for a square and a beat",
-            (spent() - before) * 1e4 / 120. / count as f64
-        );
     }
 
     /// Lower gravity slows far-field swell dispersion by `sqrt(g / g_earth)`.

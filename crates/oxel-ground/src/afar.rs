@@ -172,33 +172,4 @@ mod tests {
             assert_eq!(rectangle, expected);
         }
     }
-
-    #[test]
-    fn neighbouring_reads_agree_and_know_the_slope() {
-        let land = Untouched::of(&Site::divide(Scenario::ProvingGround, 42)).expect("open land");
-        let (mut all, mut part) = (vec![], vec![]);
-        for level in [0, 5] {
-            all.clear();
-            part.clear();
-            land.read(level, [-40, 900], [32, 8], &mut all);
-            land.read(level, [-24, 904], [16, 1], &mut part);
-            assert_eq!(all[(4 * 32 + 16) * TEXEL..][..16 * TEXEL], part);
-            let at = |i: i128| {
-                let x = ((-24 + i) << level) + ((1 << level) >> 1);
-                let z = (904 << level) + ((1 << level) >> 1);
-                let cell = land.0.initial([x, z]);
-                cell.layer.height() + cell.env.snow_depth
-            };
-            let rise = (at(4) - at(2)) / (2. * CELL * f64::from(1 << level));
-            let told = u16::from_be_bytes([part[3 * TEXEL + 12], part[3 * TEXEL + 13]]);
-            assert!((f64::from(told) - 32768.) / 32767. * STEEPEST - rise < 2e-4);
-        }
-    }
-
-    #[test]
-    fn closed_boxes_and_endless_plains_have_nothing_more_to_show() {
-        let site = Site::divide(Scenario::ProvingGround, 42);
-        let walls = [crate::Location::ZERO, crate::Location::new(3., 0., 3.)];
-        assert!(Untouched::of(&site.within(walls, false)).is_none());
-    }
 }

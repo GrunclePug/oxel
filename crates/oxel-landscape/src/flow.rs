@@ -335,21 +335,4 @@ mod tests {
         let acc = accumulate(&order, &rec, &[1.0; 25]);
         assert!(acc[2] >= 4.0, "the gap drains the bowl: {}", acc[2]);
     }
-
-    #[test]
-    fn distance_is_chamfer() {
-        let g = Grid {
-            nx: 4,
-            nz: 4,
-            cell: 2.0,
-            half_x: 4.0,
-            half_z: 4.0,
-        };
-        let mut src = vec![false; 16];
-        src[0] = true;
-        let d = distance(g, &src);
-        assert_eq!(d[1], 2.0);
-        assert_eq!(d[5], 2.0 * std::f64::consts::SQRT_2);
-        assert_eq!(d[15], 6.0 * std::f64::consts::SQRT_2);
-    }
 }

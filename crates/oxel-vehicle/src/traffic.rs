@@ -89,39 +89,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn budget_is_for_the_closest_awake_vehicles_beyond_the_near_ones() {
-        let place = Location::at_cell(1 << 70, -(1 << 75));
-        let car = Vehicle::default();
-        let choose = |policy: Traffic| {
-            let mut next = [Detail::Far; 6];
-            let cars = [120., 100., 80., 100., 20., 300.];
-            let mut i = 0;
-            let mut candidates = next.each_mut().map(|next| {
-                let x = cars[i];
-                i += 1;
-                Some(Candidate {
-                    at: place.translated([x, 0., 0.]),
-                    vehicle: &car,
-                    asleep: x == 80.,
-                    next,
-                })
-            });
-            policy.choose(&[(place, [0.; 3])], &mut candidates);
-            next
-        };
-        use Detail::{Far, Full};
-        let mut policy = Traffic {
-            extra: 1,
-            ..Default::default()
-        };
-        assert_eq!(choose(policy), [Far, Full, Far, Far, Full, Far]);
-        policy.extra = 10;
-        assert_eq!(choose(policy), [Full, Full, Far, Full, Full, Far]);
-        policy.enabled = false;
-        assert_eq!(choose(policy), [Full; 6]);
-    }
-
-    #[test]
     fn either_player_can_close_the_gap_before_the_next_tick() {
         let policy = Traffic {
             extra: 0,

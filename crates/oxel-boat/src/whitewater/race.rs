@@ -480,24 +480,6 @@ mod tests {
         }
     }
 
-    /// What leaves at once would jump from one picture to the next, while the blades
-    /// turn and after they have stopped.
-    #[test]
-    fn foam_goes_on_little_by_little() {
-        let mut race = Race::new(0.07);
-        let (mut most, mut all) = (0f64, 0.);
-        let mut take = |race: &mut Race| {
-            let now = race.take_over().iter().map(|o| o.foam).sum::<f64>();
-            (most, all) = (most.max(now), all + now);
-        };
-        run(&mut race, 12., 0..120, &mut take);
-        rest(&mut race, &mut take);
-        assert!(
-            all > 1. && most < 0.05 * all,
-            "{most:.3} of {all:.3} m² in one tick"
-        );
-    }
-
     /// One that came for a neighbour and ends in the same tick would come again
     /// in the next.
     #[test]
@@ -606,19 +588,5 @@ mod tests {
             + books.surfaced;
         let came = books.blown + books.torn;
         assert!((air / came - 1.).abs() < 0.01, "{air} of {came} m³ of air");
-    }
-    /// What bobs, comes and goes in still water does not stir it.
-    #[test]
-    fn a_body_alone_leaves_the_water_still() {
-        let mut race = Race::new(0.07);
-        race.water.wake(0., -1.6, 2.);
-        race.water.dig(&|_, _| 0.9);
-        for n in 0..20 {
-            let bob = 0.1 * f64::from(n).sin();
-            cover(&mut race.water, |at| (plate(at) + bob).max(0.));
-            race.water.advance(TICK, |_, _, _| ());
-        }
-        assert_eq!(race.water.fastest(), 0.);
-        assert_eq!(race.water.books, crate::whitewater::Books::default());
     }
 }

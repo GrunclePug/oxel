@@ -473,11 +473,6 @@ impl<S: Simulation> Live<S> {
         self.playhead.set_reserve(floor_s, headroom_s);
     }
 
-    /// How the picture stays even while the machine is too slow. It counts from the next frame on.
-    pub fn slow_motion(&mut self) -> &mut SlowMotion {
-        &mut self.playhead.even
-    }
-
     /// The moment to draw now. Call it once per frame. It never waits for a
     /// tick.
     ///

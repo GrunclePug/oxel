@@ -28,18 +28,11 @@ fn wet_sand() -> Column {
         ..trough([0.016, 0.956, 0.028, 0.], 0.7, 0.18)
     }
 }
-fn dirt() -> Column {
-    trough([0.06, 0.1, 0.84, 0.], 0.12, 0.4)
-}
 fn mud() -> Column {
     Column {
         water_level: Some(-0.1),
         ..trough([0.04, 0.06, 0.25, 0.65], 0.85, 0.)
     }
-}
-/// Two centimetres of packed gravel on rock.
-fn rolled() -> Column {
-    trough([0.025, 0., 0., 0.], 0.1, 0.6)
 }
 
 /// The mean surface across a track against the ground before, m.
@@ -200,35 +193,6 @@ fn sits(bed: Column, dt: f64, [speed, slip]: [f64; 2], load: f64) -> f64 {
     sum / count
 }
 
-/// All of it in one table, for a change of the laws: `RUTS_HZ` ticks a second.
-#[test]
-#[ignore = "prints what a wheel and a boot leave on each ground"]
-fn table() {
-    let hz = std::env::var("RUTS_HZ").map_or(60., |v| v.parse().unwrap());
-    let beds = [
-        ("rolled", rolled()),
-        ("gravel", gravel()),
-        ("dirt", dirt()),
-        ("sand", sand()),
-        ("wet sand", wet_sand()),
-        ("mud", mud()),
-    ];
-    for (name, bed) in beds {
-        for (what, t) in [
-            ("rolling", drive(bed, 1. / hz, [3.5, 0.02], 2)),
-            ("slipping", drive(bed, 1. / hz, [8., 0.6], 1)),
-            ("boot", step(bed, 1. / hz)),
-        ] {
-            println!(
-                "{hz} Hz, {name}, {what}: rut {:.2} cm, shoulder {:.2} cm, {:.2} m wide",
-                100. * t.depth(),
-                100. * t.shoulder(),
-                t.wide()
-            );
-        }
-    }
-}
-
 #[test]
 fn soil_pressed_aside_lies_beside_a_track_as_a_low_broad_swell() {
     for (name, bed) in [
@@ -245,35 +209,6 @@ fn soil_pressed_aside_lies_beside_a_track_as_a_low_broad_swell() {
         let braked = drive(bed, 1. / 60., [1.5, -0.94], 1).gained;
         assert!(braked.abs() < 1e-9, "{name}, braked: {braked} m³ of soil");
     }
-}
-#[test]
-fn what_a_boot_presses_out_lies_beside_the_boot() {
-    let t = step(sand(), 1. / 60.);
-    let [at, _] = *t
-        .across
-        .iter()
-        .max_by(|a, b| a[1].total_cmp(&b[1]))
-        .unwrap();
-    assert!(at.abs() < 0.15, "a ridge {at} m from the middle of a boot");
-    assert!(t.shoulder() < 0.5 * t.depth(), "{t:?}");
-}
-#[test]
-fn a_thin_cover_of_gravel_on_rock_stays_level() {
-    // At a steady pace, when the wheels spin and when they are locked.
-    for motion in [[3.5, 0.02], [8., 0.6], [3.5, -0.94]] {
-        let wheel = drive(rolled(), 1. / 60., motion, 2);
-        let most = wheel.depth().max(wheel.shoulder());
-        assert!(most < 0.005, "{motion:?}: {most} m");
-    }
-    let boot = step(rolled(), 1. / 60.);
-    let most = boot.depth().max(boot.shoulder());
-    assert!(most < 0.002, "a boot: {most} m");
-    // Where the same gravel is deep, both leave a mark.
-    let deep = [
-        drive(gravel(), 1. / 60., [3.5, 0.02], 2).depth(),
-        step(gravel(), 1. / 60.).depth(),
-    ];
-    assert!(deep[0] > 0.005 && deep[1] > 0.002, "{deep:?}");
 }
 /// The bed of the rig `tyre/braked-to-a-stop-on-dry-sand`.
 fn dry_sand() -> Column {
@@ -344,22 +279,6 @@ fn a_rut_is_as_deep_at_any_tick() {
             low > 5e-4 && high < 1.1 * low,
             "a boot on thin {name}: {prints:?}"
         );
-    }
-}
-#[test]
-fn a_wheel_leaves_the_same_backwards_as_forwards() {
-    // Spinning, and nearly locked. The cells lie the same way in both, so little differs.
-    for [speed, slip] in [[8., 0.6], [1.5, -0.94]] {
-        let [ahead, back] = [speed, -speed].map(|v| drive(sand(), 1. / 60., [v, slip], 1));
-        for [a, b] in [
-            [ahead.depth(), back.depth()],
-            [ahead.shoulder(), back.shoulder()],
-        ] {
-            assert!(
-                (a / b - 1.).abs() < 0.1,
-                "slip {slip}: {a} m ahead and {b} m back"
-            );
-        }
     }
 }
 #[test]

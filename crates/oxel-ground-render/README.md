@@ -25,7 +25,6 @@
 ```sh
 cargo test -p oxel-ground-render
 cargo run --release -p oxel-ground-render --example island -- island.png
-cargo run --release -p oxel-ground-render --example prints -- target/captures/prints
 ```
 
 GPU tests in `tests/draw.rs`, `tests/crowd.rs`, and `src/haze/` draw with the fastest driver they find and fail without one. Mesa's lavapipe will do. Those about rays end early on a driver that cannot trace them.

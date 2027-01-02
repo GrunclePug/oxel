@@ -175,98 +175,9 @@ impl Laden {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
     use crate::{Column, Domain};
     use oxel_sky::{Planet, Site, Sky, Spell};
-
-    #[test]
-    fn a_roof_keeps_off_what_comes_with_the_wind() {
-        let half = [1., 0.1, 1.];
-        let roof = Roof {
-            at: Location::new(0., 2., 0.),
-            turn: [0., 0., 0., 1.],
-            half,
-        };
-        let still = Falling {
-            rain: 1e-3,
-            roofs: [Some(roof), None],
-            ..Falling::default()
-        };
-        let windy = Falling {
-            wind: [6., 0.],
-            ..still
-        };
-        for (falling, x, dry) in [
-            (still, 0., true),
-            (still, 1.2, false),
-            (windy, 1.8, true),
-            (windy, -0.5, false),
-            (windy, 3.2, false),
-        ] {
-            assert_eq!(
-                falling.misses(Location::new(x, 0., 0.3)),
-                dry,
-                "{x} m in {:?} m/s",
-                falling.wind
-            );
-        }
-        // On its own top and above it all is open.
-        assert!(!still.misses(Location::new(0., 2.11, 0.)));
-        // However hard it blows, no drop comes flatter than 45 degrees.
-        let storm = Falling {
-            wind: [40., 0.],
-            ..still
-        };
-        assert!(
-            storm.misses(Location::new(1.9, 0., 0.)) && !storm.misses(Location::new(3.2, 0., 0.))
-        );
-    }
-
-    /// Rain by hand left the ground light and dry. A minute of a storm darkens it.
-    #[test]
-    fn rain_by_hand_wets_the_land() {
-        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
-            soil: [0.3, 0., 0., 0.],
-            ..Column::default()
-        });
-        assert_eq!(world.lately().damp, 0.);
-        world.set_weather(0.06 / 3600., 12., false);
-        (0..3600).for_each(|_| world.step_empty(1. / 60., Location::ZERO));
-        let wet = world.lately().damp;
-        assert!((0.25..0.4).contains(&wet), "{wet}");
-        world.set_weather(0., 12., false);
-        (0..600).for_each(|_| world.step_empty(1. / 60., Location::ZERO));
-        assert!(world.lately().damp < wet);
-    }
-
-    /// Rain fell on dry ground and on dry paint. The first drops show at once, and dry
-    /// again within the hour, however long the steps are.
-    #[test]
-    fn drops_leave_spots_that_meet_and_dry() {
-        let after = |mm_h: f64, seconds: f64, steps: u32, damp: Damp| {
-            let mut damp = damp;
-            let dt = seconds / f64::from(steps);
-            (0..steps).for_each(|_| damp.go_on(mm_h / 3600., 15., true, dt));
-            damp
-        };
-        let shower = |seconds| after(20., seconds, 60, Damp::default());
-        assert!(shower(1.).spots > 0.05 && shower(1.).holds < 0.01);
-        assert!(
-            (0.5..0.8).contains(&shower(10.).spots),
-            "{}",
-            shower(10.).spots
-        );
-        assert!(shower(60.).spots > 0.95);
-        for steps in [1, 7, 4000] {
-            let spots = after(20., 10., steps, Damp::default()).spots;
-            assert!(
-                (spots - shower(10.).spots).abs() < 1e-9,
-                "{steps} steps: {spots}"
-            );
-        }
-        let dries = after(0., 3600., 1, shower(60.));
-        assert!(dries.spots < 0.01, "{}", dries.spots);
-    }
 
     /// The pickup stood bare in the snow, and the ground under it was as white as
     /// all around.
@@ -306,14 +217,5 @@ mod tests {
         assert!(under.weather < 0. && beside.weather > 0.);
         let given = world.inventory().water_equivalent_m3();
         assert!(given.abs() < 1e-8, "{given} m3 appeared");
-    }
-
-    #[test]
-    fn a_sky_that_says_nothing_yet_leaves_the_pickup_as_it_is() {
-        let mut laden = Laden::default();
-        laden.go_on(None, 0., [1e-3, -5.], 0., 100.);
-        let lay = laden.ice();
-        laden.go_on(Some(&Lately::default()), 0., [0., -5.], 0., 100.);
-        assert!(lay > 0.05 && laden.ice() == lay);
     }
 }

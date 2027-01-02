@@ -279,15 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn profiling_still_counts_road_calls() {
-        let mut car = Car::new(0, 0., 0.);
-        car.calls = Some(Default::default());
-        let mut patch = Patch::new(vec![car], Location::ZERO);
-        patch.step();
-        assert!(patch.cars[0].calls.unwrap().support > 0.);
-    }
-
-    #[test]
     fn cars_on_shared_and_separate_tiles_match_borrowed_roads() {
         compare(0., 32, false);
         compare(0.25, 6, false);

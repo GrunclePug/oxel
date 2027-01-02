@@ -141,10 +141,6 @@ impl Snow {
         }
         hooks + self.joined_with(bond, p) * p.holds_pa * (density / p.plates_kg_m3).powf(p.denser)
     }
-    /// Pull in Pa that tears it apart.
-    pub fn tensile_pa(&self) -> f64 {
-        self.tensile_pa_with(&SnowBondParams::default())
-    }
     /// Tensile strength using caller-supplied bond parameters, Pa.
     pub fn tensile_pa_with(&self, p: &SnowBondParams) -> f64 {
         self.joined_with(self.bonds_with(p), p) * p.pulls_pa * (self.density() / ICE).powf(2.39)

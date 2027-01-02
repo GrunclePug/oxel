@@ -58,19 +58,22 @@ pub fn pieces() -> Pieces {
     super::pickup::pickup().pieces()
 }
 impl Build {
-    /// What of it is solid, from the reference of its body: the shell, and the wheels where they
-    /// are when it stands. A trunk finds one box around all below the belt and one around all
-    /// above it, as one that touches several parts would feel the stiffness of the front once for
-    /// each. And a tyre is a ball for it.
+    /// The shell and the wheels where they are when it stands, from the body reference.
+    /// A standing tree finds one box below the belt, one above and a ball for each tyre,
+    /// so a blow that spans several panels feels the front's stiffness once. Loose wood
+    /// meets the individual panels and the wheels as they move.
     pub fn pieces(&self) -> Pieces {
-        self.solids(&self.body.shell)
+        self.solids(self.shell(false))
     }
     /// The same while nobody sits on it. The last part of the shell of a motorcycle is its
     /// rider. Left there on one that lies on its side they were in the way of whoever wanted
     /// to pick it up, and lay on whoever was under it.
     pub fn pieces_alone(&self) -> Pieces {
-        let rider = usize::from(self.rider.is_some());
-        self.solids(&self.body.shell[..self.body.shell.len() - rider])
+        self.solids(self.shell(true))
+    }
+    pub(super) fn shell(&self, empty: bool) -> &[[Vec3; 2]] {
+        let rider = usize::from(empty && self.rider.is_some());
+        &self.body.shell[..self.body.shell.len() - rider]
     }
     fn solids(&self, shell: &[[Vec3; 2]]) -> Pieces {
         let around = |above: bool| {
@@ -127,20 +130,3 @@ pub const ROOFS: [[[f64; 3]; 2]; 2] = [
     [[-1., -0.313, -2.49], [1., 0.6, 2.28]],
     [[-0.93, 0.6, -0.603], [0.93, 1.374, 0.595]],
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn two_roofs_lie_over_all_of_the_hull() {
-        // The light bar and its rails keep nothing dry.
-        for [low, high] in HULL_BOXES.iter().filter(|b| b[1][1] < 1.4) {
-            for (x, z) in [(low[0], low[2]), (high[0], high[2])] {
-                let over = |[a, b]: &[[f64; 3]; 2]| {
-                    a[0] <= x && x <= b[0] && a[2] <= z && z <= b[2] && b[1] >= high[1] - 0.001
-                };
-                assert!(ROOFS.iter().any(over), "{low:?} to {high:?}");
-            }
-        }
-    }
-}

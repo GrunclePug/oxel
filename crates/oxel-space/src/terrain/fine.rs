@@ -2,13 +2,12 @@
 //! rock, dunes, beaches, soil and water. All of it is a function of the place
 //! and of the nodes close to it, so there is nothing to store and no order.
 use crate::terrain::cover::{self, Bed, Lie};
-use crate::terrain::globe::*;
 use crate::terrain::law::{Ground, exp2};
 use crate::terrain::noise::{self, floor, floor32, hash, ramp, unit};
 use crate::terrain::rivers::{self, EDGE, Found, Net, Web, bank};
 use crate::terrain::sphere::*;
 use crate::terrain::store::Globe;
-use crate::terrain::tile::{SIDE, World};
+use crate::terrain::tile::{Reader, SIDE, World};
 use crate::terrain::tuning::Covering;
 use oxel_ground::Column;
 use std::sync::Arc;
@@ -167,41 +166,20 @@ impl World {
         let s = &g.sphere;
         let from = [x, y].map(|t| t * SIDE as i32 - EDGE as i32);
         let n = WIDE * WIDE;
-        let mut last: Option<((u8, i32, i32), Arc<crate::terrain::tile::Tile>)> = None;
-        let mut flow = vec![
-            Flow {
-                to: DEEP,
-                ..Flow::default()
-            };
-            n
-        ];
-        let mut mean = vec![0f32; n];
+        let mut net = Net::new(self, LAST, EDGE, false);
         let mut ground = vec![Ground::default(); n];
-        let mut key = vec![None; n];
-        let mut turns = vec![Turn(0); n];
+        let mut read = Reader::new(self);
         for k in 0..n {
-            let id = Id {
-                level: LAST,
-                face,
-                i: from[0] + (k % WIDE) as i32,
-                j: from[1] + (k / WIDE) as i32,
-            };
-            let Some((id, turn)) = s.resolve(id) else {
+            let [i, j] = [k % WIDE, k / WIDE].map(|v| v as i32);
+            let Some((id, turn)) = s.resolve(Id::new(LAST, face, from[0] + i, from[1] + j)) else {
                 continue;
             };
-            let side = SIDE as i32;
-            let at = (id.face, id.i / side, id.j / side);
-            if last.as_ref().is_none_or(|l| l.0 != at) {
-                last = Some((at, self.tile(LAST, at.0, at.1, at.2)));
-            }
-            let t = &last.as_ref().expect("set just above").1;
-            let m = (id.j % side * side + id.i % side) as usize;
-            (flow[k], mean[k], ground[k]) = (t.flow[m], t.mean[m], t.ground[m]);
-            flow[k].to = turn_dir(flow[k].to, turn.back());
-            key[k] = Some(id);
-            turns[k] = turn;
+            let (t, m) = read.at(id);
+            ground[k] = t.ground[m];
+            net.put(k, (t.flow[m], t.mean[m]), id, turn);
         }
-        self.behind_corners(face, from, &mut mean);
+        self.behind_corners(face, from, &mut net.mean);
+        let (flow, mean, key) = (&net.flow, &net.mean, &net.key);
         let h = pitch(LAST) as f32;
         let mid = |k: usize| key[k].map(|id| s.centre(id));
 
@@ -210,9 +188,9 @@ impl World {
         if mean.iter().any(|&z| z.abs() < 60.) {
             let cells: Vec<f32> = self.wide(face, from);
             let pool = |k: usize| flow[k].pool;
-            let land = rivers::inland(&mean, pool, WIDE, h);
+            let land = rivers::inland(mean, pool, WIDE, h);
             let strand = rivers::strand(&land, h);
-            coast = rivers::coast(&mean, pool, &land, WIDE, h);
+            coast = rivers::coast(mean, pool, &land, WIDE, h);
             (open.iter_mut().zip(cells).zip(strand)).for_each(|((o, wide), near)| *o = wide * near);
         }
         let (mut sand, mut phase) = (vec![0f32; n], vec![[0f64; 3]; n]);
@@ -258,17 +236,6 @@ impl World {
             }
         }
 
-        let net = Net {
-            world: self,
-            level: LAST,
-            edge: EDGE,
-            wide: WIDE,
-            alone: false,
-            flow,
-            mean,
-            key,
-            turns,
-        };
         let web = net.web(&sand, 0.);
         let Net { flow, mean, .. } = net;
         let pool = flow.iter().map(|f| f.pool).collect();
@@ -302,20 +269,13 @@ impl World {
         };
         let [i, j] = at.map(|v| v.clamp(0, last));
         let [a, b] = at.map(|v| if v < 0 { -1 } else { last + 1 });
-        let side = SIDE as i32;
         let around = [[i, j], [a, j], [i, b]].map(|[i, j]| {
             let (id, _) = self
                 .globe
                 .sphere
-                .resolve(Id {
-                    level: LAST,
-                    face,
-                    i,
-                    j,
-                })
+                .resolve(Id::new(LAST, face, i, j))
                 .expect("beside a corner lie cells");
-            self.tile(LAST, id.face, id.i / side, id.j / side).mean
-                [(id.j % side * side + id.i % side) as usize]
+            self.tile(id.tile()).mean[id.in_tile()]
         });
         let middle = around.iter().sum::<f32>() / 3.;
         (0..mean.len())
@@ -332,28 +292,12 @@ impl World {
         let q = [x, y].map(|v| v as f32 - 0.5);
         let (i, j) = (floor32(q[0]), floor32(q[1]));
         let (a, b) = (spline(q[0] - i).0, spline(q[1] - j).0);
-        let side = SIDE as i32;
+        let mut read = Reader::new(self);
         let mut z = 0.;
-        let mut last = None;
         for k in 0..16 {
-            let id = Id {
-                level,
-                face,
-                i: i as i32 + k % 4 - 1,
-                j: j as i32 + k / 4 - 1,
-            };
+            let id = Id::new(level, face, i as i32 + k % 4 - 1, j as i32 + k / 4 - 1);
             if let Some((id, _)) = s.resolve(id) {
-                // The globe itself has no tiles.
-                let mean = if level == self.globe.level {
-                    self.globe.mean(index(id))
-                } else {
-                    let key = (id.face, id.i / side, id.j / side);
-                    if last.as_ref().is_none_or(|(k, _)| *k != key) {
-                        last = Some((key, self.tile(level, key.0, key.1, key.2)));
-                    }
-                    let (_, t) = last.as_ref().expect("it was just put there");
-                    t.mean[(id.j % side * side + id.i % side) as usize]
-                };
+                let mean = read.mean(id);
                 z += a[k as usize % 4] * b[k as usize / 4] * smooth(0., -4., mean);
             }
         }
@@ -366,20 +310,13 @@ impl World {
         let by = 1 << UP;
         let lo = from.map(|v| v.div_euclid(by) - 2);
         let side = WIDE / by as usize + 7;
+        let mut read = Reader::new(self);
         let data: Vec<f32> = (0..side * side)
             .map(|k| {
-                let id = Id {
-                    level,
-                    face,
-                    i: lo[0] + (k % side) as i32,
-                    j: lo[1] + (k / side) as i32,
-                };
-                self.globe.sphere.resolve(id).map_or(0., |(id, _)| {
-                    let s = SIDE as i32;
-                    let z = self.tile(level, id.face, id.i / s, id.j / s).mean
-                        [(id.j % s * s + id.i % s) as usize];
-                    smooth(0., -4., z)
-                })
+                let [i, j] = [k % side, k / side].map(|v| v as i32);
+                let id = Id::new(level, face, lo[0] + i, lo[1] + j);
+                let cell = self.globe.sphere.resolve(id);
+                cell.map_or(0., |(id, _)| smooth(0., -4., read.mean(id)))
             })
             .collect();
         (0..WIDE * WIDE)
@@ -538,12 +475,7 @@ impl Patch {
             );
         }
         g.sphere
-            .resolve(Id {
-                level,
-                face: self.sheet.face,
-                i: at[0],
-                j: at[1],
-            })
+            .resolve(Id::new(level, self.sheet.face, at[0], at[1]))
             .map_or(0, |c| noise::of(g.seed ^ salt, c.0))
     }
     /// Gullies run down the slope: a few straight waves that fade into each
@@ -589,6 +521,19 @@ pub struct Spot {
     pub rock: f32,
     /// Rise over run without gullies and small relief.
     pub slope: f32,
+}
+impl Spot {
+    /// Of the ground or of the water over it, seen from above, linear.
+    pub fn colour(&self) -> [f32; 3] {
+        let c = &self.column;
+        let depth = c.water_level.map_or(0., |l| l - c.height);
+        if depth > 0. {
+            let bed = Column { moisture: 1., ..*c };
+            cover::through(cover::colour(&bed, self.slope), depth as f32)
+        } else {
+            cover::colour(c, self.slope)
+        }
+    }
 }
 
 impl Patch {
@@ -1048,126 +993,49 @@ pub fn look(w: &World, at: V3, pixel: f64, size: usize) -> Vec<Spot> {
         let (c, r) = (k % size, size - 1 - k / size);
         [lo[0] + (c as f64 + 0.5) * by, lo[1] + (r as f64 + 0.5) * by]
     };
-    let mut jobs: std::collections::BTreeMap<
-        (i32, i32),
-        std::collections::BTreeMap<(i32, i32), Vec<usize>>,
-    > = Default::default();
-    for k in 0..size * size {
-        let [x, y] = place(k).map(|v| v.floor() as i32);
-        let s = SIDE as i32;
-        jobs.entry((x.div_euclid(s), y.div_euclid(s)))
-            .or_default()
-            .entry((x.rem_euclid(s), y.rem_euclid(s)))
-            .or_default()
-            .push(k);
-    }
-    let parts: Vec<Vec<(usize, Spot)>> = jobs
-        .into_iter()
-        .collect::<Vec<_>>()
-        .into_par_iter()
-        .map(|((x, y), cells)| {
+    // Sorted by sheet and cell, so that each of them is made once.
+    let side = SIDE as i32;
+    let mut jobs: Vec<([i32; 4], usize)> = (0..size * size)
+        .map(|k| {
+            let [x, y] = place(k).map(|v| v.floor() as i32);
+            let sheet = [x, y].map(|v| v.div_euclid(side));
+            let cell = [x, y].map(|v| v.rem_euclid(side));
+            ([sheet[0], sheet[1], cell[0], cell[1]], k)
+        })
+        .collect();
+    jobs.sort_unstable();
+    let spots: Vec<(usize, Spot)> = jobs
+        .par_chunk_by(|a, b| a.0[..2] == b.0[..2])
+        .flat_map(|group| {
+            let [x, y, ..] = group[0].0;
             let sheet = Arc::new(w.sheet(face, x, y));
-            cells
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_par_iter()
-                .flat_map_iter(|((i, j), all)| {
-                    let mut patch = Patch::new(
-                        &w.globe,
-                        sheet.clone(),
-                        i as usize,
-                        j as usize,
-                        1.2 * pixel as f32,
-                    );
-                    all.into_iter()
-                        .map(|k| {
-                            (k, {
-                                let [x, y] = place(k);
-                                patch.spot(&w.globe, (x - x.floor()) as f32, (y - y.floor()) as f32)
-                            })
+            group
+                .par_chunk_by(|a, b| a.0 == b.0)
+                .flat_map_iter(move |all| {
+                    let [.., i, j] = all[0].0;
+                    let finest = 1.2 * pixel as f32;
+                    let mut patch =
+                        Patch::new(&w.globe, sheet.clone(), i as usize, j as usize, finest);
+                    all.iter()
+                        .map(|&(_, k)| {
+                            let [u, v] = place(k).map(|v| (v - v.floor()) as f32);
+                            (k, patch.spot(&w.globe, u, v))
                         })
                         .collect::<Vec<_>>()
                 })
-                .collect()
         })
         .collect();
     let mut out = vec![Spot::default(); size * size];
-    for (k, s) in parts.into_iter().flatten() {
+    for (k, s) in spots {
         out[k] = s;
     }
     out
 }
 
-/// Colours of the ground as it is: soil, plants, rock, water and snow.
-pub fn colour(s: &Spot) -> [f64; 3] {
-    let c = &s.column;
-    let mix = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
-        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t.clamp(0., 1.))
-    };
-    let sum: f64 = c.soil.iter().sum::<f64>().max(1e-6);
-    let kinds = [
-        [150., 143., 132.],
-        [214., 190., 146.],
-        [138., 112., 82.],
-        [112., 100., 86.],
-    ];
-    let mut ground: [f64; 3] =
-        std::array::from_fn(|k| (0..4).map(|m| kinds[m][k] * c.soil[m] / sum).sum());
-    ground = mix(ground, [142., 132., 122.], s.rock as f64);
-    let [green, dry, moss, litter] = c.turf;
-    ground = mix(ground, [96., 118., 62.], green + moss);
-    ground = mix(ground, [170., 152., 104.], dry + 0.5 * litter);
-    ground = mix(ground, [62., 84., 48.], c.crowns);
-    ground = ground.map(|v| v * (1.08 - 0.35 * c.moisture));
-    ground = mix(ground, [244., 246., 250.], c.snow_depth / 0.8);
-    let deep = c.water_level.map_or(0., |l| (l - c.height).max(0.));
-    if deep > 0. {
-        ground = mix(ground, [92., 142., 146.], 0.35 + 0.65 * (deep / 2.));
-        ground = mix(ground, [34., 78., 104.], deep / 14.);
-    }
-    ground
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_last_high_water_leaves_one_line_on_a_beach() {
-        for (beach, open) in [(BEACH[0], 1.), (BEACH[1], 1.), (0.05, 0.3)] {
-            // From the water up, 1 cm of height at a time.
-            let all: Vec<f32> = (0..300)
-                .map(|k| reached(0.01 * k as f32, beach, open))
-                .collect();
-            assert_eq!((all[0], all[299]), (2., 0.));
-            assert!(all.windows(2).all(|w| w[1] <= w[0]), "{all:?}");
-            let line = all.iter().position(|&s| s <= 1.).unwrap() as f32 * 0.01;
-            assert!((0.1..1.8).contains(&line), "the line lies at {line} m");
-            // It ends a metre up the beach.
-            assert_eq!(reached(line + 1.05 * beach, beach, open), 0.);
-        }
-        // It fades with the waves.
-        assert!(reached(0., 0.05, 1e-3) < 0.01 && reached(0., 0.05, 1e-40) == 0.);
-        // Pebbles are steep, and waves run up farther.
-        assert!(reached(1., BEACH[1], 1.) > reached(1., BEACH[0], 1.));
-    }
-
-    /// Low hills with flat sand between them, and none where waves come.
-    #[test]
-    fn the_first_dunes_lie_behind_the_berm() {
-        let part = |x: f32| shore(3., 0.02, x, 1., &Ground::default(), [0.; 3]).dunes;
-        assert!(part(120.) > 0.9 && part(400.) == 0.);
-        // Noise is as often below zero as above.
-        let all: Vec<f32> = (0..1000)
-            .map(|k| [0, 1, 2].map(|c| 2. * unit(hash(k, c)) as f32 - 1.))
-            .map(heap)
-            .collect();
-        let flat = all.iter().filter(|h| **h < 0.05).count();
-        let high = all.iter().filter(|h| **h > 0.5).count();
-        assert!((400..700).contains(&flat) && high > 80, "{flat} and {high}");
-        // Shells lie along one line.
-        assert!(shells(1., 1.) > 0.3 && shells(0.2, 1.) == 0. && shells(1.6, 1.) == 0.);
-    }
+    use crate::terrain::globe::*;
 
     /// Deserts looked like salt and pepper from orbit: each square was all sand or none.
     #[test]

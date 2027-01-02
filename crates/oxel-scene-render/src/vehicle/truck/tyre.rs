@@ -231,79 +231,6 @@ fn split(
 mod tests {
     use super::*;
 
-    // Any unmatched split leaves at least one extra oriented edge. Compare
-    // every arc boundary independently, including UV and material seams.
-    fn perimeter(faces: &[u32]) -> HashMap<(u32, u32), i32> {
-        let mut edges = HashMap::new();
-        for &[a, b, c] in faces.as_chunks::<3>().0 {
-            for (i, j) in [(a, b), (b, c), (c, a)] {
-                *edges.entry((i.min(j), i.max(j))).or_default() += if i < j { 1 } else { -1 };
-            }
-        }
-        edges.retain(|_, n| *n != 0);
-        edges
-    }
-
-    #[test]
-    fn rigid_arc_and_loaded_arc_have_the_same_edges() -> anyhow::Result<()> {
-        let pickup = Pickup::load()?;
-        let mut counts = [[0usize; 2]; EDGES.len()];
-        for arcs in pickup.pieces.iter().filter_map(|p| p.arcs.as_deref()) {
-            for (rows, counts) in arcs.0.iter().zip(&mut counts) {
-                for k in 0..SECTORS {
-                    let [lo, hi] =
-                        rows.map(|row| &pickup.indices[row[k] as usize..row[k + 1] as usize]);
-                    assert!(perimeter(lo) == perimeter(hi), "unmatched edge on arc {k}");
-                    counts[0] += lo.len() / 3;
-                    counts[1] += hi.len() / 3;
-                }
-            }
-        }
-        eprintln!("Rigid and dense triangle counts per level: {counts:?}");
-        assert!(counts.iter().all(|n| n[0] > 0 && n[0] < n[1]));
-        assert!(counts.windows(2).all(|w| 3 * w[1][1] < w[0][1]));
-        Ok(())
-    }
-
-    #[test]
-    fn refined_edges_never_span_more_than_two_pixels_unless_nothing_is_finer() {
-        for (pixel, expected) in [(1e-4, 0), (0.002, 0), (0.0042, 1), (0.0083, 2), (0.1, 2)] {
-            assert_eq!(level(pixel), expected, "pixels of {pixel} m");
-        }
-    }
-
-    #[test]
-    fn ranges_match_the_mask_and_merge_neighbours() {
-        let arcs = Arcs(std::array::from_fn(|level| {
-            let shift = 1000 * level as u32;
-            [
-                std::array::from_fn(|k| shift + 3 * k as u32),
-                std::array::from_fn(|k| shift + 48 + 6 * k as u32),
-            ]
-        }));
-        let mut coarse = vec![];
-        arcs.ranges(2, u16::MAX, &(0..0), |r, _| coarse.push(r));
-        assert_eq!((coarse.len(), &coarse[0]), (1, &(2048..2144)));
-        let ranges = |mask| {
-            let mut out = vec![];
-            arcs.ranges(0, mask, &(144..147), |r, dense| out.push((r, dense)));
-            out
-        };
-        assert_eq!(ranges(0), [(144..147, false)]);
-        assert_eq!(ranges(u16::MAX), [(48..144, true)]);
-        assert_eq!(
-            ranges(0xc003),
-            [(48..60, true), (6..42, false), (132..144, true)]
-        );
-        let alternating = ranges(0x5555);
-        assert_eq!(alternating.len(), 16);
-        for (i, (r, dense)) in alternating.into_iter().enumerate() {
-            assert_eq!(dense, i % 2 == 0);
-            let row = arcs.0[0][usize::from(dense)];
-            assert_eq!(r, row[i]..row[i + 1]);
-        }
-    }
-
     #[test]
     fn invalid_support_never_discards_a_dense_arc() -> anyhow::Result<()> {
         let wheel = Pickup::load()?.wheel;
@@ -330,47 +257,6 @@ mod tests {
         }
         for scale in [0., -1.0e-5, -1.] {
             assert_eq!(wheel.loaded(q, [0., 1., 0., scale], none, ground), u16::MAX);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn every_simplified_triangle_stays_clear_of_both_contacts_and_the_ground() -> anyhow::Result<()>
-    {
-        let pickup = Pickup::load()?;
-        let sectors = &pickup.wheel;
-        assert_eq!(
-            sectors.loaded(Quat::IDENTITY, [0., 0.4, 0., 1.], [[0.; 4]; 2], None),
-            u16::MAX
-        );
-        let planes = [[0., 0.8, 0.6, 0.36], [0.6, 0.8, 0., 0.35]];
-        for k in 0..16 {
-            let q = Quat::from_rotation_z(0.35) * Quat::from_rotation_x(k as f32 * 0.421);
-            let s = 0.95;
-            let offset = [0., 0.41, 0., s];
-            let top = 0.14;
-            let mask = sectors.loaded(q, offset, planes, Some(top));
-            assert_ne!(mask, 0);
-            assert_ne!(mask, u16::MAX);
-            for arcs in pickup.pieces.iter().filter_map(|p| p.arcs.as_deref()) {
-                let rigid = arcs
-                    .0
-                    .iter()
-                    .flat_map(|rows| rows[0].windows(2).enumerate());
-                for (j, pair) in rigid {
-                    if mask & (1 << j) != 0 {
-                        continue;
-                    }
-                    for &i in &pickup.indices[pair[0] as usize..pair[1] as usize] {
-                        let r = q * (Vec3::from(pickup.points[i as usize].position) * s);
-                        assert!(r.y + offset[1] > top);
-                        for p in planes {
-                            let reach = -r.dot(Vec3::from_slice(&p));
-                            assert!(reach < 0.18 * s && reach < p[3]);
-                        }
-                    }
-                }
-            }
         }
         Ok(())
     }

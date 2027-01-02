@@ -29,7 +29,6 @@ let _ = spot.at(3.);
 ```
 
 - Run unit tests (`airy`, `foam`, `swell`, `wind`): `cargo test -p oxel-hydro` (add `-- --ignored` for the `cost` timing tests).
-- Run the single-core cost benchmark: `cargo run --release -p oxel-hydro --example sea_cost`.
 
 ## Dependencies and limits
 

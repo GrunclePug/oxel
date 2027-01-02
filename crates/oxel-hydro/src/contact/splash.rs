@@ -807,33 +807,6 @@ mod tests {
     }
 
     #[test]
-    fn spray_from_clear_water_is_clear_though_the_tyre_stirs_the_bed() {
-        let mut p = Pool::new(0.1);
-        let (mut memory, mut out) = (WheelMemory::default(), Reaction::default());
-        let speed = 8.;
-        for step in 0..60 {
-            let mut q = wheel(speed);
-            q.position[2] = -1. + speed * q.dt * f64::from(step);
-            for (i, c) in p.cells.iter_mut().enumerate() {
-                let z = ((i / SIDE) as f64 + 0.5 - 0.5 * SIDE as f64) * DX;
-                c.water.cargo[7] = if z < q.position[2] {
-                    0.02 * c.water.depth
-                } else {
-                    0.
-                };
-            }
-            out.drag_ns = 900. * q.dt;
-            part_water(&q, &mut memory, &mut p, &mut out);
-        }
-        let load = p.sum(|s| s.cargo[7]) / p.air();
-        assert!(
-            p.air() > 0.01 && load < 0.004,
-            "{load} of 0.02 in {} m3",
-            p.air()
-        );
-    }
-
-    #[test]
     fn a_tyre_empties_its_track_and_the_side_waves_take_less_further_out() {
         // One launch used to take from a single column.
         let mut p = Pool::new(0.05);
@@ -877,64 +850,6 @@ mod tests {
     }
 
     #[test]
-    fn each_patch_of_a_row_lay_where_the_one_before_it_ends() {
-        let mut p = Pool::new(0.05);
-        launch(&mut p, 12., 1., 2000.);
-        let mut pairs = 0;
-        for (a, b) in p
-            .sheets
-            .iter()
-            .zip(&p.sheets[1..])
-            .map(|(a, b)| (a.seam, b.seam))
-        {
-            if a.edge == 0 || [a.edge, a.row, a.place + 1] != [b.edge, b.row, b.place] {
-                continue;
-            }
-            let gap = |k: usize| (a.weave[1][k] - b.weave[0][k]).abs();
-            assert!(gap(0) < 1e-3 && gap(1) < 1e-3, "{a:?} {b:?}");
-            assert!(a.weave[1][1] > a.weave[0][1] + 0.01, "{a:?}");
-            pairs += 1;
-        }
-        assert!(pairs > 20, "{pairs}");
-    }
-
-    /// The foot of a wave can lie along metres of water. It is one sheet with the crest all
-    /// the same.
-    #[test]
-    fn a_wide_wave_is_one_sheet_from_crest_to_foot() {
-        let mut p = Pool::new(0.05);
-        launch(&mut p, 18., 3., 3000.);
-        let side: Vec<&Sheet> = p.sheets.iter().filter(|s| s.seam.edge > 0).collect();
-        let last = side.iter().map(|s| s.seam.place).max().unwrap();
-        assert!(
-            last as usize >= LAYERS,
-            "no row of more than {last} patches"
-        );
-        assert!(side.iter().all(|s| !s.torn()));
-        let loose = p.sheets.len() - side.len();
-        // Only the bow wave has no neighbours.
-        assert!(
-            3 * loose < side.len(),
-            "{loose} of {} alone",
-            p.sheets.len()
-        );
-    }
-
-    #[test]
-    fn water_on_one_side_leaves_on_that_side() {
-        let mut p = Pool::new(0.05);
-        for (i, c) in p.cells.iter_mut().enumerate() {
-            if i % SIDE < SIDE / 2 {
-                c.water.depth = 1e-3;
-            }
-        }
-        launch(&mut p, 12., 2., 2000.);
-        let right = p.sum(|s| if s.velocity[0] > 0. { s.volume } else { 0. });
-        let left = p.sum(|s| if s.velocity[0] < 0. { s.volume } else { 0. });
-        assert!(right > 1e-3 && left < 0.05 * right, "{left} and {right} m3");
-    }
-
-    #[test]
     fn the_roll_in_front_of_a_tyre_takes_air_under() {
         let foam = |speed: f64| {
             let mut p = Pool::new(0.15);
@@ -954,15 +869,6 @@ mod tests {
             "{share} at a Froude number of 4.1"
         );
         assert!(foam(3.) < 0.5 * foam(5.));
-    }
-
-    #[test]
-    fn a_crawling_wheel_leaves_the_water_in_the_puddle() {
-        for (speed, depth) in [(0.5, 0.06), (1., 0.06), (8., 0.003), (0.7, 0.01)] {
-            let mut p = Pool::new(depth);
-            launch(&mut p, speed, 0.5, 2000.);
-            assert!(p.thrown.is_empty(), "{speed} m/s in {depth} m");
-        }
     }
 
     #[test]

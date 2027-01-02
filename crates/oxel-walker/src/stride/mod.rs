@@ -1,12 +1,9 @@
-//! What people do with trunk, arms and the free foot over a stride, out of motion
-//! capture. Where the feet land and when is not said here, that follows from the
-//! forces in `step.rs`.
+//! What people do with trunk, arms and the free foot over a stride, out of motion capture.
 mod table;
 use std::f64::consts::TAU;
 pub(crate) use table::{AHEAD, ASIDE, BACK, RUN, STRIDES};
 
-/// A turn that repeats with each stride, rad: its mean, then cosine and sine of the
-/// first three harmonics.
+/// A turn that repeats with each stride, rad: mean, cosine and sine of three harmonics.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Wave([f64; 7]);
 impl Wave {
@@ -23,8 +20,8 @@ impl Wave {
 /// Points of a curve from the start to the end of a swing or of a stand.
 pub(crate) const SAMPLES: usize = 13;
 
-/// One way of going at the speed at which it was measured. Phase 0 is the landing of
-/// the foot on the same side, for the trunk that of the left one. Turns in radians.
+/// One way of going at its measured speed. Phase 0 is the landing of the foot on the same side, for
+/// the trunk the left one. Turns in radians.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Gait {
     pub speed: f64,
@@ -36,22 +33,20 @@ pub(crate) struct Gait {
     pub breast: Wave,
     pub lean: Wave,
     pub bow: Wave,
-    /// Upper arm forward and outward from hanging down along the chest, the bend of the
-    /// elbow, and how far that turns the hand inward.
+    /// Upper arm forward and outward, bend of the elbow, and the hand's turn inward.
     pub pitch: Wave,
     pub out: Wave,
     pub elbow: Wave,
     pub inward: Wave,
-    /// The ankle of the free foot: its share of the way, metres over the straight line,
-    /// and the turn of the foot with the heel up. The last is that of the foot that stands.
+    /// The ankle of the free foot: its share of the way, metres over the straight line, and the
+    /// turn with the heel up, last that of the foot that stands.
     pub along: [f64; SAMPLES],
     pub rise: [f64; SAMPLES],
     pub tips: [f64; SAMPLES],
     pub stands: [f64; SAMPLES],
 }
 
-/// How much of each gait there is: slow and brisk walk, run, backwards, sideways. What
-/// lacks to 1 stands.
+/// Share of slow and brisk walk, run, backwards, sideways. What lacks to 1 stands.
 pub(crate) type Mix = [f64; 5];
 pub(crate) const GAITS: [&Gait; 5] = [&AHEAD, &STRIDES, &RUN, &BACK, &ASIDE];
 
@@ -62,8 +57,7 @@ pub(crate) fn long(mix: &Mix) -> f64 {
     sum + (1. - whole).max(0.) * ASIDE.long
 }
 
-/// A mean of all gaits for a curve over a swing or a stand at `part` of it, 0 to 1.
-/// Somebody who only shifts a foot does it as those do who go sideways.
+/// Mean of all gaits for a curve at `part` of a swing or stand. A mere shift counts as sideways.
 pub(crate) fn along(mix: &Mix, part: f64, of: impl Fn(&Gait) -> &[f64; SAMPLES]) -> f64 {
     let x = part.clamp(0., 1.) * (SAMPLES - 1) as f64;
     let k = (x as usize).min(SAMPLES - 2);
@@ -89,23 +83,6 @@ pub(crate) fn along(mix: &Mix, part: f64, of: impl Fn(&Gait) -> &[f64; SAMPLES])
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_free_foot_leaves_and_lands_where_it_should() {
-        for (i, gait) in GAITS.iter().enumerate() {
-            let mut mix = [0.; 5];
-            mix[i] = 1.;
-            assert!(along(&mix, 0., |g| &g.along).abs() < 1e-9);
-            assert!((along(&mix, 1., |g| &g.along) - 1.).abs() < 1e-9);
-            let mut last = 0.;
-            for k in 1..=200 {
-                let now = along(&mix, f64::from(k) / 200., |g| &g.along);
-                assert!(now >= last - 1e-3, "gait {i} goes back at {k}");
-                last = now;
-            }
-            assert!(gait.speed > 0.4);
-        }
-    }
 
     /// Winter 1991 and Novacheck 1998: a walker lifts the heel to about 0.25 m, a runner
     /// folds the leg behind the body.

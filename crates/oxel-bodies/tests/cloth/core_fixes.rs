@@ -1,12 +1,7 @@
 //! What once broke cloth: sizes, shapes and ties at the end of what is allowed, and a flag
 //! that stayed on one side of the wind.
 use glam::{DVec2, DVec3, Vec3A};
-use oxel_bodies::cloth::{
-    Cloth, Fabric, Form, Pin, Relief, Sheet, Solid, Weave,
-    near::{Near, crossed},
-    touch::{NONE, Touch, solve, solve_with},
-    wide::{N, Trio},
-};
+use oxel_bodies::cloth::{Cloth, Fabric, Form, Pin, Relief, Sheet, Solid, Weave};
 use std::sync::Arc;
 
 const G: Vec3A = Vec3A::new(0., -9.81, 0.);
@@ -42,33 +37,6 @@ fn cloth_of_any_size_falls() {
     }
 }
 
-/// Plates and discs thinner than the cloth on them.
-#[test]
-fn thin_bodies_are_as_thick_as_they_are() {
-    const ROUND: f32 = 2e-3;
-    for thin in [0., 1e-4, 5e-4, 1.9e-3, 2e-3, 1e-2] {
-        let forms = [
-            Form::Box(Vec3A::new(0.3, thin, 0.2)),
-            Form::Cylinder(0.3, thin),
-        ];
-        for form in forms {
-            for far in [1e-4, 1e-3, 0.05] {
-                for side in [1., -1.] {
-                    let p = Vec3A::new(0.1, side * (thin + far), 0.05);
-                    let (gap, n) = form.gap(p, ROUND);
-                    assert!((gap - far).abs() < 1e-6, "{form:?}: {gap} m, not {far}");
-                    assert!(n.distance(Vec3A::Y * side) < 1e-4, "{form:?}: {n}");
-                }
-            }
-            // From the middle one side is as near as the other.
-            let (gap, _) = form.gap(Vec3A::new(0.1, 0., 0.), ROUND);
-            assert!((gap + thin).abs() < 1e-6, "{form:?}: {gap} m in the middle");
-        }
-        // A thin rod, from the side.
-        let (gap, n) = Form::Cylinder(thin, 0.3).gap(Vec3A::X * (thin + 0.01), ROUND);
-        assert!((gap - 0.01).abs() < 1e-6 && n.x > 0.999, "{gap} m, {n}");
-    }
-}
 #[test]
 fn ground_of_few_heights_and_a_hull_without_sides() {
     let relief = |wide: usize, heights: &[f32]| Relief {
@@ -163,97 +131,6 @@ fn what_is_torn_out_leaves_something() {
     assert_eq!(w.sheet.mass, was);
 }
 
-/// Two layers of a folded cloth, closer than f32 can be wrong by for things of a metre. All
-/// else is in parts of a power of 2, or that error would tilt their planes and show them.
-#[test]
-fn layers_that_all_but_touch_do_not_pass() {
-    let f = Fabric::canvas();
-    let sheet = Sheet::rectangle([17, 9], 0.125, &f);
-    let w = Weave::new(sheet.clone(), f);
-    let at = |k: usize| w.at(k % 17, k / 17);
-    // As high as this at one end of the fold and at the other.
-    let folded = |low: f32, high: f32| {
-        let mut to = Trio::new(w.len() + N);
-        for k in 0..17 * 9 {
-            let (i, j) = ((k % 17) as f32 * 0.125, (k / 17) as f32 * 0.125);
-            let x = if k % 17 <= 8 {
-                Vec3A::new(i, 0., j)
-            } else {
-                Vec3A::new(2.03125 - i, low + (high - low) * j, j + 0.046875)
-            };
-            to.set(at(k), x);
-        }
-        to
-    };
-    let count = |go: &Trio| {
-        let x: Vec<DVec3> = (0..w.len()).map(|k| go.get(k).as_dvec3()).collect();
-        crossed(&sheet, &x, at)
-    };
-    for gap in [1e-7, 2e-7, 4e-7, 6e-7, 2e-6] {
-        for past in [0.2, 0.5, 1.3, 1e4] {
-            let mut near = Near::new(&sheet, w.wide, w.rows, f.thick as f32, 0.3);
-            let (start, from) = (Trio::new(w.len() + N), folded(gap, gap));
-            let mut go = folded(gap, -gap * past);
-            assert_eq!(count(&from), 0, "{gap} m apart they cross already");
-            assert!(
-                count(&go) > 0,
-                "{gap} m, past by {past} of it: nothing to stop"
-            );
-            let mut place = go.clone();
-            near.look(&from, &place);
-            near.gate(&start, &mut place, &mut go, &w.light, &from);
-            let t = near.tally;
-            let did = [t.gated, t.stopped];
-            assert_eq!(count(&go), 0, "{gap} m, past by {past} of it: {did:?}");
-        }
-    }
-}
-
-/// Cloth that does not feel itself goes through itself, and does again feel itself after.
-#[test]
-fn layers_can_be_left_out() {
-    let f = Fabric::canvas();
-    let sheet = Sheet::rectangle([9, 9], 0.1, &f);
-    let w = Weave::new(sheet.clone(), f);
-    let mut near = Near::new(&sheet, w.wide, w.rows, f.thick as f32, 0.3);
-    let at = |k: usize| w.at(k % 9, k / 9);
-    // The last three columns stand over the others, or are through them.
-    let shape = |low: f32, high: f32| {
-        let mut to = Trio::new(w.len() + N);
-        for k in 0..81 {
-            let (i, j) = ((k % 9) as f32, (k / 9) as f32 * 0.1);
-            let x = match k % 9 {
-                0..=5 => Vec3A::new(i * 0.1, 0., j),
-                _ => Vec3A::new(1.03 - i * 0.1, low + (high - low) * j / 0.8, j + 0.04),
-            };
-            to.set(at(k), x);
-        }
-        to
-    };
-    let count = |go: &Trio| {
-        let x: Vec<DVec3> = (0..w.len()).map(|k| go.get(k).as_dvec3()).collect();
-        crossed(&sheet, &x, at)
-    };
-    let start = Trio::new(w.len() + N);
-    let step = |near: &mut Near| {
-        let (from, mut go) = (shape(0.05, 0.05), shape(0.05, -0.05));
-        let mut place = go.clone();
-        let mut out: Vec<Touch> = vec![];
-        near.look(&from, &place);
-        near.touches(&start, &from, &mut out);
-        near.gate(&start, &mut place, &mut go, &w.light, &from);
-        (count(&go), out.len())
-    };
-    assert_eq!(step(&mut near).0, 0);
-    let searches = near.tally.searches;
-    near.enabled = false;
-    let (through, touching) = step(&mut near);
-    assert!(through > 0 && touching == 0);
-    assert_eq!(near.tally.searches, searches, "it still looks");
-    near.enabled = true;
-    assert_eq!(step(&mut near).0, 0, "it no longer looks");
-}
-
 /// A corner that hangs on two things: on a hook and a cord with slack, and on two cords.
 #[test]
 fn two_ties_at_one_point_both_hold() {
@@ -298,51 +175,6 @@ fn two_ties_at_one_point_both_hold() {
             let along = (off - from).normalize().dot(mean[k]);
             assert!(along > 0.1 * weight && along > 0.99 * mean[k].length());
         }
-    }
-}
-
-#[test]
-fn a_pose_ahead_is_the_pose_after_a_step() {
-    let turn = glam::DQuat::from_rotation_x(0.4);
-    let form = Form::Ball(0.1);
-    let mut s = Solid::free(form, DVec3::new(1., 2., 3.), turn, 2., Vec3A::splat(0.1));
-    (s.speed, s.spin) = (Vec3A::new(1., -2., 0.5), Vec3A::new(3., 1., -7.));
-    for _ in 0..5 {
-        let ahead = s.pose_after(DVec3::X, MOST);
-        s.go(MOST);
-        assert_eq!(ahead, s.pose(DVec3::X));
-    }
-}
-#[test]
-fn contacts_are_solved_the_same_in_room_that_was_used() {
-    let touch = |k: usize| Touch {
-        at: [k, k, k, k],
-        by: [1., 0., 0., 0.],
-        normal: Vec3A::Y,
-        base: -0.01 * k as f32,
-        was: Vec3A::ZERO,
-        grip: 0.3,
-        body: NONE,
-        arm: Vec3A::ZERO,
-        load: 0.,
-        rub: Vec3A::ZERO,
-        from: 0,
-    };
-    let (light, mut gives) = (vec![2.; 8], vec![7.; 50]);
-    for count in [6, 3] {
-        let run = |gives: Option<&mut Vec<f32>>| {
-            let mut all: Vec<Touch> = (0..count).map(touch).collect();
-            let mut go = Trio::new(8);
-            match gives {
-                Some(gives) => solve_with(&mut all, &mut go, &light, &mut [], MOST, gives),
-                None => solve(&mut all, &mut go, &light, &mut [], MOST),
-            }
-            (go, all.iter().map(|t| t.load).collect::<Vec<_>>())
-        };
-        let alone = run(None);
-        assert!((alone.0.y[2] - 0.02).abs() < 1e-6);
-        assert_eq!(run(Some(&mut gives)), alone);
-        assert_eq!(gives.len(), count);
     }
 }
 

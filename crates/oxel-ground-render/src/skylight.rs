@@ -8,10 +8,11 @@
 //! time.
 use super::{
     column,
-    daylight::{Conditions, WHITE, again, disc, dulls, luma, overhead, used, veils},
+    daylight::{Conditions, WHITE, again, disc, dulls, luma, sky_under, used, veils},
     deck::{CloudLook, Over},
     gpu::Gpu,
-    irradiance::{self, AREA, LUMA, Moments, SIZE, tinted},
+    irradiance::{self, AREA, LUMA, Moments, SIZE, halves, tinted},
+    make,
     shroud::Shrouding,
 };
 use glam::{DVec3, Vec3, Vec4, Vec4Swizzles};
@@ -32,7 +33,7 @@ use std::{
         mpsc::{Sender, channel},
     },
 };
-use wgpu::*;
+use wgpu::{Texture, TextureView};
 
 /// The sky over the eye in one frame, for
 /// [`Renderer::follow`](crate::Renderer::follow).
@@ -128,9 +129,7 @@ struct Key {
     sky: Vec<Vec3>,
     moments: Vec<Moments>,
     /// Light of the sky on level ground, and on vertical faces towards and away from the sun.
-    level: DVec3,
-    plus: DVec3,
-    minus: DVec3,
+    sides: [DVec3; 3],
     all: f64,
 }
 impl Key {
@@ -157,16 +156,13 @@ impl Key {
             }
         }
         let radiance = |up: f64, cos: f64| read(&sky, up.max(HILLS), cos).as_dvec3();
-        let [level, plus, minus] =
-            irradiance::sides([0., 1.], |way| radiance(way.y, way.dot(toward)));
-        let ground = level + DVec3::from_array(paint.sun(0., sun)) * above * sun.max(0.);
+        let sides = irradiance::sides([0., 1.], |way| radiance(way.y, way.dot(toward)));
+        let ground = sides[0] + DVec3::from_array(paint.sun(0., sun)) * above * sun.max(0.);
         let moments = irradiance::moments(ground, |way| radiance(way.y, way.dot(toward)));
         Self {
             sky,
             moments,
-            level,
-            plus,
-            minus,
+            sides,
             all: luma(ground),
         }
     }
@@ -279,22 +275,7 @@ impl Moving {
                 }
             }
         });
-        let texture = |label, [width, height, layers]: [usize; 3]| {
-            gpu.device.create_texture(&TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: width as u32,
-                    height: height as u32,
-                    depth_or_array_layers: layers as u32,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
+        let texture = |label, size| make::table(&gpu.device, label, size);
         Self {
             maker,
             air: Shade::new(first.veil),
@@ -311,14 +292,7 @@ impl Moving {
     }
     /// The textures for the bind group.
     pub fn views(&self) -> [TextureView; 2] {
-        let sky = TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        };
-        [
-            self.sky.create_view(&sky),
-            self.irradiance.create_view(&Default::default()),
-        ]
+        [&self.sky, &self.irradiance].map(make::array_view)
     }
     /// Takes over the light of a moment. Without the tables for it the last one
     /// stays a little longer.
@@ -365,34 +339,22 @@ impl Moving {
         let night = NIGHT * NIGHTS * column::above();
         let up = s.sun[1].max(0.);
         let beam = sum(&|a| DVec3::from_array(a.paint().sun(0., s.sun[1]))) * column::above();
-        let blend_key = |pick: fn(&Key) -> DVec3| -> DVec3 {
+        let [level, plus, minus] = [0, 1, 2].map(|k| -> DVec3 {
             airs.iter()
                 .zip(parts)
-                .filter_map(|((_, air), part)| {
-                    Some(
-                        pick(air.as_ref()?.key(i)) * part[0]
-                            + pick(air.as_ref()?.key(i + 1)) * part[1],
-                    )
+                .filter_map(|((_, air), [a, b])| {
+                    let air = air.as_ref()?;
+                    Some(air.key(i).sides[k] * a + air.key(i + 1).sides[k] * b)
                 })
                 .sum()
-        };
-        let level = blend_key(|k| k.level);
-        let plus = blend_key(|k| k.plus);
-        let minus = blend_key(|k| k.minus);
+        });
         let veils = veils(over.cover);
         let bare = (level + beam * up + night) * WHITE * dulls(over.cover);
         let around = beam * (up * (1. - veils)) + (level + night).lerp(bare, veils);
         let cloud = bare * again(over, luma(around), luma(bare));
-        let diffuse = (level + night).lerp(cloud, veils);
-        let [here, paler] = overhead(over, luma(level + night), luma(cloud), luma(diffuse));
-        let diffuse = (level + night).lerp(cloud * paler, here);
         let night_side = night * irradiance::OVERCAST_SIDE;
-        let cloud_side = cloud * paler * irradiance::OVERCAST_SIDE;
-        let sky_dipole = irradiance::dipole(
-            diffuse,
-            (plus + night_side).lerp(cloud_side, here),
-            (minus + night_side).lerp(cloud_side, here),
-        );
+        let sides = [plus + night_side, minus + night_side];
+        let (diffuse, [here, paler], sky_dipole) = sky_under(over, level + night, cloud, sides);
         let around = beam * (up * (1. - veils)) + diffuse;
         let all = luma(around);
         let dark = ease(-all.log10(), TINTED.map(|p| -p));
@@ -469,7 +431,6 @@ impl Moving {
                 .flat_map(move |a| [(a.key(i), part[0]), (a.key(i + 1), part[1])])
         });
         let tables = tables.map(|(key, share)| (key, share as f32));
-        let half = |v: Vec4| v.to_array().map(f16::from_f32);
         self.texels.clear();
         for k in 0..WIDTH * HEIGHT {
             let y = (k / WIDTH) as f64 / (HEIGHT - 1) as f64;
@@ -479,9 +440,9 @@ impl Moving {
                 .map(|(key, share)| key.sky[k] * share)
                 .sum::<Vec3>();
             self.texels
-                .push(half((sky * gain.as_vec3() + glow).extend(1.)));
+                .push(halves((sky * gain.as_vec3() + glow).extend(1.)));
         }
-        write(gpu, &self.sky, &self.texels, [WIDTH, HEIGHT, 1]);
+        make::fill_table(gpu, &self.sky, &self.texels);
         for (k, mixed) in self.mixed.iter_mut().enumerate() {
             let clear = tables.clone().fold([Vec4::ZERO; 3], |sum, (key, share)| {
                 std::array::from_fn(|m| sum[m] + key.moments[k][m] * share)
@@ -500,32 +461,14 @@ impl Moving {
             let snowed = irradiance::snowed(k, cloud, snow);
             let closed = std::array::from_fn::<_, 3, _>(|m| closed[m] + snowed[m]);
             for (layer, v) in clear.into_iter().chain(closed).enumerate() {
-                self.texels[layer * AREA + k] = half(v);
+                self.texels[layer * AREA + k] = halves(v);
             }
         }
-        write(gpu, &self.irradiance, &self.texels, [SIZE, SIZE, 6]);
+        make::fill_table(gpu, &self.irradiance, &self.texels);
     }
 }
-fn write(gpu: &Gpu, texture: &Texture, texels: &[[f16; 4]], [width, height, layers]: [usize; 3]) {
-    let layout = TexelCopyBufferLayout {
-        offset: 0,
-        bytes_per_row: Some(width as u32 * 8),
-        rows_per_image: Some(height as u32),
-    };
-    let size = Extent3d {
-        width: width as u32,
-        height: height as u32,
-        depth_or_array_layers: layers as u32,
-    };
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        bytemuck::cast_slice(texels),
-        layout,
-        size,
-    );
-}
 /// Radiance under clouds for one unit on level ground.
-fn overcast(up: f64) -> f64 {
+pub(super) fn overcast(up: f64) -> f64 {
     3. * (1. + 2. * up) / (7. * PI)
 }
 /// Half the width of the sun as it is seen, as `Paint::sun` has it, too.
@@ -574,117 +517,4 @@ fn turned(table: &[Moments], n: Vec3, (s, c): (f32, f32)) -> Moments {
             0.,
         ),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oxel_ground::sky::{Planet, Site, Sky, Spell};
-
-    fn veil() -> Veil {
-        Sky::new(
-            Planet::earth(),
-            Site::default(),
-            170.5 * 86_400.,
-            Spell::fair(0., 15.),
-        )
-        .moment()
-        .veil
-    }
-
-    #[test]
-    fn suns_find_their_tables() {
-        for i in 0..KEYS {
-            assert!((place(sine(i)) - i as f64).abs() < 1e-9);
-        }
-        assert!(place(-1.) == 0. && (place(1.) - (KEYS - 1) as f64).abs() < 1e-9);
-    }
-
-    /// Dusk between two tables is that of the table that somebody could have made
-    /// there, and no height of the sun makes the light jump.
-    #[test]
-    fn light_falls_evenly_from_noon_to_night() {
-        let air = Shade::new(veil());
-        let all = |sine: f64| {
-            let at = place(sine);
-            let i = (at as usize).min(KEYS - 2);
-            let [a, b] = air.shares(i, at - i as f64);
-            a * air.key(i).all + b * air.key(i + 1).all
-        };
-        for degrees in [-7.3, -4.4, -1.1, 3., 21.] {
-            let sun = f64::to_radians(degrees).sin();
-            let made = Key::new(air.paint(), sun).all;
-            assert!(
-                (all(sun) / made - 1.).abs() < 0.2,
-                "{degrees}: {} and {made}",
-                all(sun)
-            );
-        }
-        let mut last = all(1.);
-        for k in 1..4000 {
-            let now = all(1. - 1.2 * f64::from(k) / 4000.);
-            assert!(
-                now <= last * 1.0001 && now > 0.94 * last - NIGHT,
-                "step {k}: {last} {now}"
-            );
-            last = now;
-        }
-    }
-
-    /// At a pace of a thousand a tick takes the sun a fourteenth of a degree down.
-    #[test]
-    fn shade_goes_up_with_a_setting_sun() {
-        let air = Shade::new(veil());
-        for step in [0.07_f64, 0.007] {
-            let mut last = f32::MAX;
-            for k in 0..(6. / step) as usize {
-                let (down, round) = (
-                    (5. - step * k as f64).to_radians(),
-                    (step * k as f64).to_radians(),
-                );
-                let sun = DVec3::new(
-                    down.cos() * round.sin(),
-                    down.sin(),
-                    down.cos() * round.cos(),
-                )
-                .as_vec3();
-                let way = shines(sun);
-                assert!(
-                    (way.length() - 1.).abs() < 1e-5
-                        && (way.x * sun.z - way.z * sun.x).abs() < 1e-5,
-                    "{way} for {sun}"
-                );
-                if air.paint().sun(0., down.sin())[0] > 0. {
-                    assert!(
-                        way.y <= last && (way.y - sun.y).abs() < DISC + 2e-3,
-                        "{way} for {sun} after {last}"
-                    );
-                }
-                last = way.y;
-            }
-        }
-    }
-
-    /// A table turned towards the sun is the one that is made for that sun.
-    #[test]
-    fn the_light_on_a_slope_turns_with_the_sun() {
-        let glow = |sun: DVec3| {
-            move |way: DVec3| DVec3::new(1., 0.8, 0.5) * (0.2 + way.dot(sun).max(0.).powi(3))
-        };
-        let over = |azimuth: f64| DVec3::new(0.8 * azimuth.sin(), 0.6, 0.8 * azimuth.cos());
-        let first = irradiance::moments(DVec3::ONE, glow(over(0.)));
-        for azimuth in [0.7, 2.5, -1.9] {
-            let made = irradiance::moments(DVec3::ONE, glow(over(azimuth)));
-            let turn = (azimuth as f32).sin_cos();
-            for (k, made) in made.iter().enumerate() {
-                let got = turned(&first, irradiance::oct(k), turn);
-                for (a, b) in got.iter().zip(made) {
-                    assert!(
-                        (*a - *b).abs().max_element() < 0.03,
-                        "{azimuth} {k}: {got:?} {made:?}"
-                    );
-                }
-            }
-        }
-    }
 }

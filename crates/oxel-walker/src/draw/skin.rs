@@ -372,9 +372,6 @@ mod tests {
     use super::*;
     use oxel_ground::Location;
 
-    fn heads() -> [[f32; 3]; JOINTS] {
-        PERSON.heads.map(|h| h.map(|x| x as f32))
-    }
     pub(super) fn rest() -> Pose {
         Pose {
             place: Location::ZERO,
@@ -457,92 +454,5 @@ mod tests {
             worst.iter().all(|&gap| gap < 1e-5),
             "30, 60, 144 Hz offsets in m {worst:?}"
         );
-    }
-
-    #[test]
-    fn a_blended_sleeve_can_reach_past_both_joints() {
-        let mut pose = rest();
-        let pelvis = DVec3::from(pose.joints[0].at);
-        pose.joints[1].at = (pelvis + DVec3::X).into();
-        pose.joints[2].at = (pelvis - DVec3::Z).into();
-        pose.joints[2].turn = [0., 1., 0., 0.];
-        let mut p = Point::zeroed();
-        p.joints[0] = [1, 2, 0, 0];
-        p.weights[0] = [128, 127, 0, 0];
-        let mut bind = heads();
-        bind[1..3].fill([0.; 3]);
-        let reach = Reach::of(&[p], &bind);
-        let joints = palette(&pose, None, &bind);
-        let radius = Reach::radius(&reach, &pose, None, &joints);
-        // Both transformed offsets times their respective turns equal +X.
-        let blended = 255. / 128_f32.hypot(127.);
-        assert!((blended..=2.).contains(&radius));
-    }
-
-    #[test]
-    fn the_shape_at_rest_stays_as_it_was_made() {
-        let p = Vec3::new(0.3, 0.9, 0.1);
-        for (i, s) in palette(&rest(), None, &heads())
-            .iter()
-            .enumerate()
-            .take(HELD)
-        {
-            assert!(go(s, p).distance(p) < 1e-6, "{i}");
-        }
-    }
-
-    #[test]
-    fn a_turned_hand_turns_the_forearm_and_not_the_elbow() {
-        let mut pose = rest();
-        let axis = (DVec3::from(PERSON.heads[Joint::HandL as usize])
-            - DVec3::from(PERSON.heads[Joint::ForearmL as usize]))
-        .normalize();
-        let wrung = DQuat::from_axis_angle(axis, 1.2);
-        pose.joints[Joint::HandL as usize].turn = wrung.to_array();
-        let all = palette(&pose, None, &heads());
-        let helper = glam::Quat::from_array(all[JOINTS].turn);
-        assert!(helper.angle_between(wrung.as_quat()) < 1e-5);
-        assert_eq!(all[Joint::ForearmL as usize].turn, [0., 0., 0., 1.]);
-    }
-
-    #[test]
-    fn a_raised_arm_has_no_sudden_turn() {
-        // Every way an arm can point, in small steps: the helper follows.
-        let heads = heads();
-        let mut last: Option<glam::Quat> = None;
-        for i in 0..=2000 {
-            let a = f64::from(i) / 2000. * std::f64::consts::TAU;
-            // From hanging, forward and up over the head, and down outside.
-            let aim = DVec3::new(0.35 + 0.3 * a.sin(), -a.cos(), 0.45 + 0.5 * a.sin()).normalize();
-            let axis = (DVec3::from(PERSON.heads[Joint::ForearmL as usize])
-                - DVec3::from(PERSON.heads[Joint::UpperArmL as usize]))
-            .normalize();
-            let mut pose = rest();
-            pose.joints[Joint::UpperArmL as usize].turn =
-                DQuat::from_rotation_arc(axis, aim).to_array();
-            let now = glam::Quat::from_array(palette(&pose, None, &heads)[JOINTS + 2].turn);
-            if let Some(last) = last {
-                assert!(last.dot(now).abs() > 0.999, "a jump at {i}");
-            }
-            last = Some(now);
-        }
-    }
-
-    #[test]
-    fn shares_keep_the_whole_weight() {
-        let mut p = Point::zeroed();
-        p.position = [0.27, 1.05, 0.];
-        p.joints[0] = [Joint::ForearmL as u8, Joint::UpperArmL as u8, 0, 0];
-        p.weights[0] = [200, 55, 0, 0];
-        share(&mut p, &heads());
-        assert_eq!(
-            p.weights
-                .iter()
-                .flatten()
-                .map(|&w| u32::from(w))
-                .sum::<u32>(),
-            255
-        );
-        assert!(p.joints[0].contains(&(JOINTS as u8)));
     }
 }

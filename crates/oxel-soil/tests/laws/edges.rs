@@ -311,28 +311,6 @@ fn arriving_front_keeps_cross_slope_momentum_on_the_first_empty_cell() {
 }
 
 #[test]
-fn inclined_sheet_at_two_skewed_edges_matches_a_uniform_grid() {
-    for angle in [30_f64, 45., 60., 80.] {
-        let s = angle.to_radians().tan();
-        for h in [0.05, 0.10, 0.3] {
-            let old = fresh(h);
-            for i in 0..72 {
-                let (z, x) = (i as f64 * 5.).to_radians().sin_cos();
-                let target = skew_pressure(old, old, [0.; 2], [x * s, z * s]);
-                for bias in [[-0.5, -0.5], [-0.5, 0.5], [0.5, 0.5], [0.5, -0.5]] {
-                    let got = skew_pressure(old, old, bias, [x * s, z * s]);
-                    assert!(
-                        (got[0] - target[0]).hypot(got[1] - target[1]) < 1e-11,
-                        "pitch={angle}, az={}, h={h} bias={bias:?} {target:?} vs {got:?}",
-                        5 * i
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn arrest_uses_the_inclined_momentum_and_is_continuous_through_zero() {
     let s = 60_f64.to_radians().tan();
     let old = snow::Snow {

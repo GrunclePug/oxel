@@ -53,7 +53,6 @@ see [Replays](../../games/lab/REPLAY.md).
 
 ```sh
 cargo run --profile play --locked -p oxel-walker --features draw --example figure -- target/captures/body front,three-quarter,side,back,crouch,walk --base-body
-cargo run --profile play --locked -p oxel-walker --features draw --example film -- swim 8 12 --base-body
 ```
 
 ## Keeping dirt on the garment

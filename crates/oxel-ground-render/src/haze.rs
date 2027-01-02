@@ -731,41 +731,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "prints how long the lists take"]
-    fn what_lists_cost() {
-        for count in [300, 1000, 3000] {
-            // A trail that leads away from the camera.
-            let puffs: Vec<Puff> = (0..count)
-                .map(|k| {
-                    let far = 40. * f64::from(k) / f64::from(count);
-                    let [x, y] = [0.618, 0.755].map(|g| (g * f64::from(k)).fract() - 0.5);
-                    let wide = 0.2 + 0.05 * far;
-                    let p = Particle {
-                        position: Location::ZERO.translated([4. * wide * x, wide + wide * y, -far]),
-                        radius: 0.01,
-                        drop_diameter: 1e-5,
-                        scatter: wide as f32,
-                        haze: true,
-                        ..Default::default()
-                    };
-                    puff(&p, &lens(7.), 0.).unwrap()
-                })
-                .collect();
-            let lens = lens(7.);
-            let size = DETAIL.cells([2560, 1440]);
-            let tiles: [u32; 3] = std::array::from_fn(|k| size[k] / BLOCK[k]);
-            let mut best = f64::INFINITY;
-            let mut held = 0;
-            for _ in 0..50 {
-                let start = std::time::Instant::now();
-                held = Blocks::new(&lens, tiles, &puffs).lists.len();
-                best = best.min(start.elapsed().as_secs_f64() * 1e3);
-            }
-            println!("{count} puffs: {best:.3} ms, {held} entries");
-        }
-    }
-
-    #[test]
     fn dust_is_paler_than_its_ground_and_keeps_its_hue() {
         let red = [0.157, 0.078, 0.036];
         for width in [6e-6, 18e-6, 60e-6] {

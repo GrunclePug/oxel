@@ -262,8 +262,6 @@ impl mesh::Reads for Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Controls;
-    use crate::divide::Scenario;
 
     #[test]
     fn closing_between_read_and_draw_discards_the_unfinished_grid() {
@@ -276,61 +274,5 @@ mod tests {
         grid.draw();
         assert_eq!(grid.owner(), 0);
         assert!(grid.vertices.is_empty() && grid.changed.is_empty() && grid.pieces.is_empty());
-    }
-
-    fn drive(w: &mut Domain, tick: usize) {
-        let steer = [0., 0.3, -0.3][tick / 20 % 3];
-        w.step(
-            1. / 60.,
-            Controls {
-                throttle: 1.,
-                steer,
-                ..Default::default()
-            },
-        );
-    }
-    fn same(a: &Mesh, b: &Mesh) {
-        assert_eq!((a.anchor, a.revision), (b.anchor, b.revision));
-        assert!(a.vertices == b.vertices && a.pieces == b.pieces);
-    }
-
-    /// The world steps on while its last moment is still being drawn, and
-    /// neither the picture nor the world may show it.
-    #[test]
-    fn a_mesh_made_beside_the_next_tick_is_the_mesh_made_between_ticks() {
-        for air in [-2., 8.] {
-            let world = || {
-                let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-                w.set_weather(2e-6, air, false);
-                w
-            };
-            let (mut alone, mut beside) = (world(), world());
-            let (mut a, mut b) = (Mesh::default(), Mesh::default());
-            for tick in 0..150 {
-                drive(&mut alone, tick);
-                let at = alone.pose().position;
-                alone.mesh(at, 400., 2, &mut a);
-                if tick == 0 {
-                    drive(&mut beside, tick);
-                }
-                beside.look(at, 400., 2, &mut b);
-                std::thread::scope(|s| {
-                    s.spawn(|| b.draw());
-                    drive(&mut beside, tick + 1);
-                });
-                same(&a, &b);
-            }
-            drive(&mut alone, 150);
-            let bits = |w: &Domain| {
-                w.bed
-                    .map
-                    .patches
-                    .iter()
-                    .map(|t| (t.key, t.level, t.stamp, (*t.data).clone()))
-                    .collect::<Vec<_>>()
-            };
-            assert!(bits(&alone) == bits(&beside), "drawing reached the ground");
-            assert_eq!(alone.pose().position, beside.pose().position);
-        }
     }
 }

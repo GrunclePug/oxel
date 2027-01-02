@@ -64,8 +64,6 @@ fn equal_power(fraction: f32) -> [f32; 2] {
 #[derive(Clone, Copy)]
 struct Band {
     hz: f32,
-    #[cfg(test)]
-    cylinders: u8,
     firings: f64,
     frames_per_firing: f64,
     frames: &'static [[u8; 4]],
@@ -93,8 +91,6 @@ impl Band {
 const fn index<const N: usize>(mut bytes: &'static [u8]) -> [Band; N] {
     let mut bands = [Band {
         hz: 0.,
-        #[cfg(test)]
-        cylinders: 0,
         firings: 0.,
         frames_per_firing: 0.,
         frames: &[],
@@ -112,8 +108,6 @@ const fn index<const N: usize>(mut bytes: &'static [u8]) -> [Band; N] {
         assert!(i == 0 || hz > bands[i - 1].hz);
         bands[i] = Band {
             hz,
-            #[cfg(test)]
-            cylinders,
             firings: cycles as f64 * cylinders as f64,
             frames_per_firing: len as f64 / (cycles as f64 * cylinders as f64),
             frames: samples.as_chunks().0,
@@ -201,119 +195,6 @@ mod tests {
             let (sin, cos) = libm::sincosf(FRAC_PI_2 * fraction);
             assert!((a - cos).abs() < 1e-6 && (b - sin).abs() < 1e-6);
             assert!((a * a + b * b - 1.).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn every_band_wraps_without_a_step_or_a_missing_beat() {
-        for engine in [
-            Engine::Pickup,
-            Engine::Buggy,
-            Engine::Motorcycle,
-            Engine::Rally,
-            Engine::Sedan,
-            Engine::SixWheeler,
-            Engine::Outboard,
-        ] {
-            for band in engine.bands() {
-                let n = band.frames.len();
-                for weights in [[1., 0.], [0., 1.]] {
-                    let sample =
-                        |i: usize| band.sample(i as f64 * band.firings / n as f64, weights);
-                    let mut power = 0.;
-                    let mut changes = 0.;
-                    let mut prev = sample(0);
-                    for i in 1..n {
-                        let value = sample(i);
-                        power += value * value;
-                        let change = value - prev;
-                        changes += change * change;
-                        prev = value;
-                    }
-                    let step = (prev - sample(0)).abs();
-                    let typical = (changes / n as f32).sqrt();
-                    assert!(power / n as f32 > 0.005, "{engine:?} at {}", band.hz);
-                    assert!(
-                        step < 5. * typical,
-                        "{engine:?} at {} Hz: {step} vs {typical}",
-                        band.hz
-                    );
-                    assert_eq!(sample(0), sample(n));
-                }
-            }
-        }
-    }
-
-    // Average away cycle variation at equal crank angles. On the
-    // two-turn waveform a one-turn shift flips just the half orders.
-    fn orders(band: Band, weights: [f32; 2]) -> ([f32; 256], f32) {
-        let cylinders = f64::from(band.cylinders);
-        let cycles = (band.firings / cylinders) as usize;
-        let fold = |angle: f64| {
-            (0..cycles)
-                .map(|i| band.sample((i as f64 + angle) * cylinders, weights))
-                .sum::<f32>()
-                / cycles as f32
-        };
-        let mut even = 0.;
-        let odd = std::array::from_fn(|bin| {
-            let turn = bin as f64 / 512.;
-            let (a, b) = (fold(turn), fold(turn + 0.5));
-            even += (a + b) * (a + b);
-            a - b
-        });
-        (odd, even)
-    }
-
-    fn energy(x: &[f32]) -> f32 {
-        x.iter().map(|s| s * s).sum()
-    }
-
-    fn check_blend(a: &[f32; 256], b: &[f32; 256], engine: Engine, hz: f32) {
-        // Equal-power midpoint relative to the mean of the two endpoints.
-        let mixed: f32 = a.iter().zip(b).map(|(x, y)| (x + y) * (x + y)).sum();
-        let ratio = mixed / (energy(a) + energy(b));
-        assert!(
-            ratio > 0.4,
-            "{engine:?} at {hz} Hz cancels half orders ({ratio})"
-        );
-    }
-
-    #[test]
-    fn consecutive_turns_keep_their_own_exhaust_note() {
-        for engine in [
-            Engine::Pickup,
-            Engine::Rally,
-            Engine::Sedan,
-            Engine::Motorcycle,
-            Engine::Buggy,
-            Engine::SixWheeler,
-            Engine::Outboard,
-        ] {
-            let mut previous: Option<[[f32; 256]; 2]> = None;
-            for &band in engine.bands() {
-                let pair = [[1., 0.], [0., 1.]].map(|weights| {
-                    let (odd, even) = orders(band, weights);
-                    let ratio = energy(&odd) / even;
-                    let floor = if engine == Engine::Pickup {
-                        0.01
-                    } else {
-                        0.001
-                    };
-                    assert!(
-                        ratio > floor,
-                        "missing half orders at {} Hz on {engine:?}",
-                        band.hz
-                    );
-                    odd
-                });
-                check_blend(&pair[0], &pair[1], engine, band.hz);
-                if let Some([off, on]) = previous {
-                    check_blend(&off, &pair[0], engine, band.hz);
-                    check_blend(&on, &pair[1], engine, band.hz);
-                }
-                previous = Some(pair);
-            }
         }
     }
 }

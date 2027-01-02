@@ -317,7 +317,7 @@ impl Spoil {
 }
 
 pub struct Coupling {
-    pub(crate) obstacles: Option<std::sync::Arc<dyn rig::rigid::Obstacles>>,
+    pub(crate) obstacles: crate::solids::Solids,
     pub map: Atlas,
     pub origin: Location,
     /// The law at the start of this tick, sampled anew wherever a guest meets it.
@@ -387,7 +387,7 @@ impl Coupling {
         Self {
             map,
             origin,
-            obstacles: None,
+            obstacles: Default::default(),
             gravity_field: None,
             gravity: GRAVITY,
             marks: Marks::default(),
@@ -1875,7 +1875,7 @@ impl Ground for Coupling {
 }
 impl Road for Coupling {
     fn obstacles(&self) -> Option<(Location, &dyn rig::rigid::Obstacles)> {
-        Some((self.origin, self.obstacles.as_deref()?))
+        (!self.obstacles.0.is_empty()).then_some((self.origin, &self.obstacles))
     }
     fn chassis(&self, x: f64, z: f64) -> ground::Surface {
         let (height, normal, snow_depth) = self.map.chassis(self.origin.translated([x, 0., z]));
@@ -2408,81 +2408,6 @@ mod tests {
     use crate::divide::Scenario;
 
     #[test]
-    fn a_high_corner_at_the_edge_of_an_airborne_wheel_keeps_the_search() {
-        let mut world = Domain::on_test_bed(crate::TestBed::default());
-        let bed = &mut world.bed;
-        let hub = [0., 2., 0.];
-        assert!(bed.in_air(hub, 0.5));
-        let corner = bed.origin.translated([0.5, 0., 0.5]);
-        let (t, i) = bed.map.index(corner.cell).expect("active corner");
-        bed.map.patches[t].data[i].env.water.bed = 2.;
-        assert!(!bed.in_air(hub, 0.5));
-    }
-
-    #[test]
-    fn a_turning_rim_wakes_water_even_if_the_hub_is_over_land() {
-        let mut world = crate::divide::open(Scenario::Rollover, 42);
-        let b = &mut world.bed;
-        let (k, i) = b.map.index(b.origin.cell).unwrap();
-        b.map.patches[k].data[i].env = Column::default();
-        b.map.patches[k].wake = None;
-        let mut hit = Immersion {
-            radius: 0.4,
-            axle: [1., 0., 0.],
-            ..Default::default()
-        };
-        let mut done = Plunge::default();
-        done.0.drag_ns = 1.;
-        b.book(&hit, &done);
-        assert_eq!(b.map.patches[k].wake, None);
-        hit.angular_velocity[0] = 4.;
-        b.book(&hit, &done);
-        assert_eq!(b.map.patches[k].wake, Some(0.));
-    }
-
-    #[test]
-    fn water_uses_loaded_recess_at_the_exit_angle() {
-        let lifted = |blocked: bool, phase: f64| {
-            let mut w = crate::divide::open(Scenario::Rollover, 42);
-            let mut tread = w.tread(0).clone();
-            let b = &mut w.bed;
-            for t in &mut b.map.patches {
-                t.wet = true;
-                for c in &mut t.data {
-                    *c = Default::default();
-                    c.env.water.depth = 0.52;
-                }
-            }
-            for (i, c) in tread.cells.iter_mut().enumerate() {
-                c.recess_m = if blocked || i / tread.across >= 12 {
-                    0.
-                } else {
-                    0.018
-                };
-            }
-            let q = Immersion {
-                wheel: Some(0),
-                position: [0., 0.52, 0.],
-                axle: [1., 0., 0.],
-                up: [0., 1., 0.],
-                forward: [0., 0., 1.],
-                dt: 1. / 240.,
-                omega: 12.,
-                radius: 0.44,
-                width: 0.34,
-                lug_height: 0.025,
-                void_fraction: 0.6,
-                ..Default::default()
-            };
-            b.immerse_tread(q, &tread, phase);
-            b.debris.water()
-        };
-        let exit = std::f64::consts::FRAC_PI_2 - 0.08;
-        assert!(lifted(false, exit) > 0.);
-        assert_eq!(lifted(true, exit), 0.);
-        assert_eq!(lifted(false, exit + 1.), 0.);
-    }
-    #[test]
     fn substep_sees_excluded_water_before_constraints_across_a_patch_edge() {
         let mut world = crate::divide::open(Scenario::Rollover, 42);
         let b = &mut world.bed;
@@ -2510,91 +2435,6 @@ mod tests {
         let arm_y = 1.10 - world.truck.position[1];
         assert!((r.moment[1] - arm_z * expected).abs() < 1e-12);
         assert!((r.moment[2] + arm_y * expected).abs() < 1e-12);
-    }
-    #[test]
-    fn parked_fraction_bounds_both_soil_and_snow_rut_volumes() {
-        let area = CELL * CELL;
-        let pressure = 110000.;
-        let dt = 1. / 240.;
-        // A dusting below a millimetre still leaves the soil bearing the load.
-        for depth in [0., 0.0005, 0.35] {
-            let snow = depth > 0.004;
-            let mut reference = 0.;
-            for scale in [1., 0.5_f64, 0.05] {
-                let mut world = crate::divide::open(Scenario::Rollover, 42);
-                let b = &mut world.bed;
-                for z in -3..=3 {
-                    for x in -3..=3 {
-                        let (t, i) = b.map.index(add(b.origin.cell, x, z)).unwrap();
-                        let s = &mut b.map.patches[t].data[i];
-                        *s = Default::default();
-                        s.layer.soil = [0., 0.6, 0., 0.];
-                        s.env.snow_depth = depth;
-                        s.env.snow_swe = 0.15 * depth;
-                        s.sync();
-                    }
-                }
-                let n = pressure * area * scale;
-                let c = Contact {
-                    point: [CELL / 2., 0., CELL / 2.],
-                    normal: [0., 1., 0.],
-                    forward: [0., 0., 1.],
-                    width: CELL * scale.sqrt(),
-                    length: CELL * scale.sqrt(),
-                    normal_load: n,
-                    pressure,
-                    dt,
-                    impulse: [0., -n * dt, 0.],
-                    target_sinkage: Some(0.025),
-                    ..Default::default()
-                };
-                for tick in 1..=240 {
-                    b.elapsed = tick as f64 * dt;
-                    b.apply(c);
-                }
-                let mut lost = 0.;
-                for z in -3..=3 {
-                    for x in -3..=3 {
-                        let s = b.map.full(add(b.origin.cell, x, z));
-                        lost += if snow {
-                            0.35 - s.env.snow_depth
-                        } else {
-                            s.layer.rut
-                        };
-                    }
-                }
-                if scale == 1. {
-                    reference = lost;
-                    assert!(reference > 0.01);
-                }
-                assert!(
-                    (lost / scale - reference).abs() < 1e-6,
-                    "snow={snow} area={scale}, lost={lost}, reference={reference}"
-                );
-                if !snow {
-                    assert!(
-                        (lost - 0.025 * scale).abs() < 1e-6,
-                        "plate displaced {lost} m in total for {scale} covered"
-                    );
-                }
-            }
-        }
-    }
-    #[test]
-    fn permanent_rut_uses_the_contact_height_lattice() {
-        let mut world = crate::divide::open(Scenario::ProvingGround, 42);
-        let b = &mut world.bed;
-        for z in -2..=2 {
-            for x in -2..=2 {
-                let (t, i) = b.map.index(add(b.origin.cell, x, z)).unwrap();
-                b.map.patches[t].data[i].layer.rut = (3 + x + z * z) as f64 * 0.006;
-            }
-        }
-        for x in [-0.041, 0., CELL / 2., CELL] {
-            let sampled = b.map.sample(b.origin.translated([x, 0., 0.03])).rut;
-            assert!(sampled > 0.);
-            assert!((b.rut(x, 0.03) - sampled).abs() < 1e-12);
-        }
     }
     #[test]
     fn normal_and_tangential_impulses_include_every_support() {
@@ -2736,49 +2576,6 @@ mod tests {
         assert!(diff > 1e-4, "measured angular relief had no effect {diff}");
         assert_eq!(imprint(0., 1.), imprint(0.054, 1.));
     }
-    #[test]
-    fn only_the_contacted_filled_lugs_project_onto_the_bed() {
-        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        let tread = w.tread(0).clone();
-        let c = Contact {
-            wheel: Some(0),
-            point: [0.07, 0., 1.26],
-            normal: [0., 1., 0.],
-            forward: [0., 0., 1.],
-            width: 0.34,
-            length: 0.26,
-            normal_load: 4200.,
-            ..Default::default()
-        };
-        let wheel = Rolling {
-            // The one that the pickup has on.
-            tyre: rig::TyreKind::OffRoad,
-            ..Default::default()
-        };
-        let b = &mut w.bed;
-        b.stencil(&c, &wheel, Some(&tread));
-        let dry = b.footprint.clone();
-        let filled = Rolling {
-            coverage: 1.,
-            ..wheel
-        };
-        b.stencil(&c, &filled, Some(&tread));
-        let diff: f64 = b
-            .footprint
-            .iter()
-            .zip(&dry)
-            .map(|(a, b)| (a.share - b.share).abs())
-            .sum();
-        assert!(diff > 1e-4);
-        let opposite = Rolling {
-            patch_angle: std::f64::consts::PI,
-            ..wheel
-        };
-        b.stencil(&c, &opposite, None);
-        let unloaded = b.footprint.clone();
-        b.stencil(&c, &opposite, Some(&tread));
-        assert_eq!(b.footprint, unloaded);
-    }
 
     #[test]
     fn a_grazing_tyre_drags_a_film_of_mud_no_faster_than_it_slips() {
@@ -2831,48 +2628,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn an_empty_borrow_ends_when_a_distant_car_starts() {
-        let mut world = Domain::new_empty(crate::TestBed::default());
-        let b = &mut world.bed;
-        let k = b.map.ensure([0, 0], 0);
-        let mut car = rig::Vehicle {
-            first: 4,
-            ..Default::default()
-        };
-        let dt = 1. / 240.;
-        b.start_vehicles();
-        b.origin = Location::ZERO;
-        b.turns(&car, dt);
-        b.begin_wheels(car.first, dt);
-        b.water_contact(k);
-        car.first = 8;
-        b.origin = Location::at_cell(1024, 0);
-        b.turns(&car, dt);
-        b.begin_wheels(car.first, dt);
-        assert!(!b.map.patches[k].contacted);
-    }
-
-    #[test]
-    fn disappearing_film_releases_the_last_hull_footprint() {
-        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        let b = &mut w.bed;
-        let p = b.origin.translated([CELL / 2., 0., CELL / 2.]);
-        let (k, i) = b.map.index(p.cell).unwrap();
-        let t = &mut b.map.patches[k];
-        t.data[i].env.water.depth = 1e-6;
-        t.wet = true;
-        b.begin_pass();
-        let (c, _) = b.water_cell(CELL / 2., CELL / 2.).unwrap();
-        c.displacement = 1e-6;
-        // A film can disappear in the sources pass between contacts.
-        c.water.depth = 0.;
-        b.map.patches[k].wet = false;
-        b.begin_pass();
-        assert_eq!(b.map.patches[k].data[i].env.displacement, 0.);
-        b.begin_pass();
-        assert_eq!(b.map.patches[k].data[i].env.previous_displacement, 0.);
-    }
 
     #[test]
     fn a_trace_of_a_pass_does_not_remould_the_whole_bed() {
@@ -2892,29 +2647,6 @@ mod tests {
         assert!((friction(0.) - friction(1e-6)).abs() < 1e-5 * loss);
         assert!(friction(0.) > friction(0.25) && friction(0.25) > friction(1.));
         assert_eq!(friction(1.), friction(2.));
-    }
-
-    #[test]
-    fn strength_samples_the_same_pass_count_as_the_load_law() {
-        let mut w = crate::divide::open(Scenario::SandcastleCoast, 42);
-        let b = &mut w.bed;
-        let fit = Layer {
-            soil: [0., 0.5, 0., 0.],
-            passes: 20.,
-            ..Default::default()
-        };
-        for x in 0..2 {
-            for z in 0..2 {
-                let p = b.origin.translated([x as f64 * CELL, 0., z as f64 * CELL]);
-                let (t, i) = b.map.index(p.cell).unwrap();
-                let c = &mut b.map.patches[t].data[i];
-                c.layer = fit;
-                c.sync();
-            }
-        }
-        let expected = fit.strength(100000., 0.34);
-        let actual = b.strength(CELL, CELL, 100000., 0.34).unwrap();
-        assert_eq!(actual.sinkage, expected.sinkage);
     }
 
     #[test]

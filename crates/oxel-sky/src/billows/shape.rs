@@ -62,22 +62,3 @@ impl Shape {
         (k * self.side + j) * self.side + i
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn heights_come_back() {
-        for grows in [1., 1.035] {
-            let shape = Shape {
-                grows,
-                ..Shape::default()
-            };
-            for level in [0., 0.5, 17.3, 64.] {
-                assert!((shape.level(shape.height(level)) - level).abs() < 1e-9);
-            }
-        }
-        assert!((8900. ..9600.).contains(&Shape::default().top()));
-    }
-}

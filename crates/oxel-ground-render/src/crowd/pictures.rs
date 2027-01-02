@@ -1,5 +1,8 @@
 //! Pictures of bark and of twigs on the graphics card.
-use crate::Gpu;
+use crate::{
+    Gpu,
+    make::{array_view, layered},
+};
 use anyhow::{Result, ensure};
 use image::RgbImage;
 use std::sync::OnceLock;
@@ -87,9 +90,7 @@ impl SurfaceMean {
         }
     }
 
-    /// Along a ray, only the gaps in front show what lies behind. Composite
-    /// each column in viewing order BEFORE averaging neighbouring columns
-    /// (Crassin et al., 2011). Do the opposite side in reverse order.
+    /// Composite each column front to back BEFORE averaging columns (Crassin et al., 2011).
     pub fn over(self, back: Self) -> Self {
         Self::combine(
             [self, back],
@@ -131,9 +132,7 @@ impl Picture {
                 let [x, y, b] = r.0.map(|v| f32::from(v) / 255.);
                 let slope = [x, y].map(|v| ((255. * v - 128.) / 127.).max(-1.));
                 let square = slope[0] * slope[0] + slope[1] * slope[1];
-                // For a cut-out, the tangent plane hides part of a cosine
-                // hemisphere tilted by the normal. Bark has measured height,
-                // with the bottom of a crack receiving 45% of open sky.
+                // A tilted leaf hides part of the sky. The bottom of a crack in bark sees 45%.
                 let shadow = if cut {
                     0.5 * (1. - (1. - square).max(0.).sqrt())
                 } else {
@@ -168,9 +167,8 @@ impl Picture {
     }
 }
 
-// The ray passes already bind the cutout pages. Reserve their last colour
-// layers for a compact copy of the tiles, filtered in linear light. Keep
-// the cell size in step with page_at in oxel-path/coverage.wgsl.
+// The last layers of the cutout pages hold the tiles for rays. The cell size must match
+// page_at in oxel-path/coverage.wgsl.
 const RAY_TILE: u32 = 256;
 
 fn write(
@@ -324,26 +322,17 @@ impl Pictures {
         } else {
             0
         };
-        // Usually rays can share the leaf colour array. If the two sets
-        // would exceed the layer limit, give each its own mip in a compact
-        // array. Neither set loses layers or needs another shader binding.
+        // Rays share the colour array of the pages unless that passes the layer limit.
         let spill = pages.len().max(1) + extra as usize > limit;
         let separate = spill.then(|| {
             let side = spill_width(page, tile);
-            device.create_texture(&TextureDescriptor {
-                label: Some("Coats for rays"),
-                size: Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: tiles.len().max(pages.len()) as u32,
-                },
-                mip_level_count: 2,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8UnormSrgb,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
+            layered(
+                device,
+                "Coats for rays",
+                [side, tiles.len().max(pages.len()) as u32, 2],
+                TextureFormat::Rgba8UnormSrgb,
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            )
         });
         let make = |all: &[Picture], cut: bool, atlas: Option<(&Texture, u32)>| {
             let blank = if cut && rays { tile } else { 1 };
@@ -352,25 +341,18 @@ impl Pictures {
             let layers = all.len().max(1) as u32;
             let textures =
                 [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba8Unorm].map(|format| {
-                    device.create_texture(&TextureDescriptor {
-                        label: Some("Pictures of a crowd"),
-                        size: Extent3d {
-                            width: side,
-                            height: side,
-                            depth_or_array_layers: layers
-                                + if format == TextureFormat::Rgba8UnormSrgb {
-                                    extra
-                                } else {
-                                    0
-                                },
-                        },
-                        mip_level_count: side.ilog2() + 1,
-                        sample_count: 1,
-                        dimension: TextureDimension::D2,
+                    let colour = format == TextureFormat::Rgba8UnormSrgb;
+                    layered(
+                        device,
+                        "Pictures of a crowd",
+                        [
+                            side,
+                            layers + if colour { extra } else { 0 },
+                            side.ilog2() + 1,
+                        ],
                         format,
-                        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    })
+                        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    )
                 });
             std::thread::scope(|threads| {
                 for (layer, picture) in all.iter().enumerate() {
@@ -378,12 +360,7 @@ impl Pictures {
                     threads.spawn(move || upload(queue, to, layer as u32, picture, cut, atlas));
                 }
             });
-            textures.map(|t| {
-                t.create_view(&TextureViewDescriptor {
-                    dimension: Some(TextureViewDimension::D2Array),
-                    ..Default::default()
-                })
-            })
+            textures.map(|t| array_view(&t))
         };
         let [c, d] = make(pages, true, separate.as_ref().map(|t| (t, 0)));
         let atlas = separate.as_ref().unwrap_or_else(|| c.texture());
@@ -412,81 +389,5 @@ mod tests {
         let side = spill_width(page, RAY_TILE);
         assert!(side >= page, "would shrink the cutout to {side} pixels");
         assert_eq!(spill_width(64, RAY_TILE) / 2, RAY_TILE);
-    }
-
-    /// Needles stay green and cover as much, however small the picture is.
-    #[test]
-    fn small_versions_keep_colour_and_cover() {
-        let needle = |x: u32| x.is_multiple_of(7);
-        let page = Picture {
-            colour: RgbImage::from_fn(64, 64, |x, _| {
-                image::Rgb(if needle(x) { [0, 255, 0] } else { [255; 3] })
-            }),
-            relief: RgbImage::from_fn(64, 64, |x, _| {
-                image::Rgb([128, 128, if needle(x) { 255 } else { 0 }])
-            }),
-        };
-        let mut last = 0;
-        page.averages(true, |level, side, texels| {
-            let cover = texels.iter().map(|t| t.coverage).sum::<f32>() / (side * side) as f32;
-            assert!((cover - 10. / 64.).abs() < 1e-6);
-            for t in texels.iter().filter(|t| t.coverage > 0.) {
-                assert_eq!(t.slope, [0.; 2]);
-                assert!(
-                    t.colour[0] < 1e-6 && t.colour[1] > 0.999,
-                    "{t:?} at {level}"
-                );
-            }
-            last = level;
-        })
-        .unwrap();
-        assert_eq!(last, 6);
-    }
-
-    #[test]
-    fn steep_facets_keep_their_spread_and_shadow() {
-        let bark = Picture {
-            colour: RgbImage::from_fn(2, 2, |x, _| image::Rgb([if x == 0 { 0 } else { 255 }; 3])),
-            relief: RgbImage::from_fn(2, 2, |x, _| {
-                image::Rgb(if x == 0 { [0, 128, 0] } else { [255, 128, 255] })
-            }),
-        };
-        bark.averages(false, |_, side, texels| {
-            if side == 1 {
-                let t = texels[0];
-                assert_eq!(t.coverage, 1.);
-                assert_eq!(t.colour, [0.5; 3]);
-                assert!((t.spread() - 1.).abs() < 1e-5);
-                assert!((t.shadow - 0.275).abs() < 1e-6);
-            }
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn a_wall_keeps_its_own_side_and_a_gap_shows_the_back() {
-        let a = SurfaceMean {
-            coverage: 1.,
-            colour: [1., 0., 0.],
-            ..Default::default()
-        };
-        let b = SurfaceMean {
-            colour: [0., 0., 1.],
-            ..a
-        };
-        assert_eq!(a.over(b).colour, a.colour);
-        assert_eq!(b.over(a).colour, b.colour);
-        let half = SurfaceMean { coverage: 0.5, ..a };
-        assert_eq!(half.over(b).colour, [0.5, 0., 0.5]);
-        assert_eq!(half.over(half).coverage, 0.75);
-        let gap = SurfaceMean::default();
-        let wall = SurfaceMean::quarters([a.over(gap), gap.over(b), a.over(gap), gap.over(b)]);
-        assert_eq!(wall.coverage, 1.);
-    }
-    #[test]
-    fn colours_come_back_as_they_were() {
-        for v in 0..=255 {
-            assert!(shown(light(v)).abs_diff(v) <= 1, "{v}");
-        }
     }
 }

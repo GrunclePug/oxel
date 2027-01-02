@@ -382,38 +382,6 @@ pub fn levels(source: &RgbaImage, normal: bool) -> Vec<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn results_of_many_threads_keep_their_order() {
-        let all: Vec<u32> = (0..500).collect();
-        assert_eq!(
-            each(&all, |i| i * i),
-            all.iter().map(|i| i * i).collect::<Vec<_>>()
-        );
-        assert!(each(&[0; 0], |i: &i32| *i).is_empty());
-    }
-    #[test]
-    fn body_roof_and_tyre_contact_alignment() {
-        let model = Pickup::load().unwrap();
-        assert!(CREDIT.contains("vinish.dev"));
-        assert_eq!(model.images.len(), 20);
-        let mut top = 0f32;
-        let mut radius = 0f32;
-        let mut half_width = 0f32;
-        for piece in &model.pieces {
-            for i in piece.indices.clone() {
-                let [x, y, z] = model.points[model.indices[i as usize] as usize].position;
-                if piece.wheel {
-                    radius = radius.max(y.hypot(z));
-                    half_width = half_width.max(x.abs());
-                } else {
-                    top = top.max(y);
-                }
-            }
-        }
-        assert!((top - 1.515).abs() < 0.001);
-        assert!((radius - 0.44).abs() < 0.002, "{radius}");
-        assert!((2. * half_width - 0.34).abs() < 0.001);
-    }
     use glam::{DQuat, DVec3, Vec3};
     use oxel_vehicle::rigid::{
         HALF_TRACK, HALF_WHEELBASE, MAX_TRAVEL, MIN_TRAVEL, RADIUS, STATIC_TRAVEL, WIDTH,

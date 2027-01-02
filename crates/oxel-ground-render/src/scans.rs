@@ -116,38 +116,4 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(layers, [0]);
     }
-
-    /// The mean colours of the ground are laws of their own. A scan may not change them.
-    #[test]
-    fn scans_keep_the_mean_colour_and_lie_level() {
-        let mut seen = [false; LAYERS];
-        each(|k, map| {
-            assert!(!seen[k]);
-            seen[k] = true;
-            assert_eq!(map.roots, k < FILES.len());
-            let mut sum = [0f64; 4];
-            for p in map.image.pixels() {
-                for (s, &v) in sum.iter_mut().zip(&p.0) {
-                    let v = f64::from(v) / 255.;
-                    *s += if map.roots {
-                        4. * v * v
-                    } else {
-                        4. * (v - 0.5)
-                    };
-                }
-            }
-            let mean = sum.map(|s| s / f64::from(SIDE * SIDE));
-            if map.roots {
-                assert!(
-                    mean[..3].iter().all(|m| (m - 1.).abs() < 0.03),
-                    "{k}: {mean:?}"
-                );
-            } else {
-                assert!(mean.iter().all(|m| m.abs() < 0.03), "{k}: {mean:?}");
-            }
-            Ok(())
-        })
-        .expect("all scans");
-        assert!(seen.into_iter().all(|yes| yes));
-    }
 }

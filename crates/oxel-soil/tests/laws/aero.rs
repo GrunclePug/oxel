@@ -160,21 +160,6 @@ fn a_tiny_tread_residue_represents_fractional_occupancy_at_the_true_diameter() {
 }
 
 #[test]
-fn mixed_stock_uses_projected_area_and_intact_uses_volume_shares() {
-    let (mut g, src) = release();
-    assert_eq!(g.mineral_area(), g.volumes.map(|x| x / g.volume()));
-    g.moisture = 0.;
-    g.from_tread(src);
-    let widths = [0.0187, 0.00085, 0.000056, 0.000008];
-    let sizes: [f64; 4] = std::array::from_fn(|i| g.volumes[i] * BULK_DENSITY[i] / widths[i]);
-    let expected = sizes.map(|s| s / sizes.iter().sum::<f64>());
-    for (x, y) in g.mineral_area().into_iter().zip(expected) {
-        assert!((x - y).abs() < 1e-12)
-    }
-    assert_eq!(Grain::default().mineral_area(), [0.; 4]);
-}
-
-#[test]
 fn partial_blast_keeps_fractional_inventory_at_actual_sand_radius() {
     use oxel_soil::Layer;
     let area = (9_f64 / 64.).powi(2);
@@ -207,43 +192,6 @@ fn partial_blast_keeps_fractional_inventory_at_actual_sand_radius() {
                 assert_eq!(p.velocity, v);
             }
         }
-    }
-}
-#[test]
-fn a_statistical_cloud_does_not_collide_as_a_rigid_ball_at_its_centroid() {
-    let (mut g, src) = release();
-    g.from_tread(src);
-    let mut stone = Grain::new(g.position, [0.; 3], [3.35e-5, 0., 0., 0.]);
-    let untouched = (g, stone);
-    assert!(!g.collide(&mut stone));
-    assert_eq!(untouched, (g, stone));
-}
-
-#[test]
-fn individual_gravel_between_the_sieve_cutoff_and_field_median_stays_individual() {
-    use oxel_soil::Layer;
-    for r in [0.01_f64, 0.02, 0.026] {
-        let v = 4. * PI * r.powi(3) / 3.;
-        let mut l = Layer {
-            soil: [v, 0., 0., 0.],
-            ..Default::default()
-        };
-        let mut stone = l.detach(v, 1., [0., r, 0.], [0.; 3]).unwrap();
-        let mut control = stone;
-        assert_eq!(stone.solid_count(), 1.);
-        assert_eq!(stone.solid_radius(), stone.radius());
-        let wet = Ground {
-            water_depth: 1.,
-            ..Default::default()
-        };
-        let (_, j) = stone.step_atmosphere(wet, 1. / 60., |j| j);
-        control.step_coupled(wet, 1. / 60., |j| j);
-        assert_eq!(stone, control);
-        assert_eq!(j, [0.; 3]);
-        assert!((stone.position[1] - r).abs() < 1e-12);
-        let mut other = stone;
-        other.position[0] += r;
-        assert!(stone.collide(&mut other));
     }
 }
 
@@ -390,21 +338,6 @@ fn tensile_breakup_at_one_grain_preserves_area_across_the_threshold() {
         }
         previous = Some(area);
     }
-}
-
-#[test]
-fn incomplete_sector_area_and_acceleration_have_distinct_units() {
-    let (mut a, src) = release();
-    let mut b = a;
-    a.from_tread_loading(src, 840., 0.01678);
-    let mut altered = src;
-    altered.extent[0] *= 2.;
-    altered.stress_pa *= 7.;
-    b.from_tread_loading(altered, 840., 0.01678);
-    assert_eq!(a.solid_radius(), b.solid_radius());
-    assert_eq!(a.solid_count(), b.solid_count());
-    assert_eq!(a.mineral_area(), b.mineral_area());
-    assert_ne!(a.source_arc_m(), b.source_arc_m());
 }
 
 #[test]

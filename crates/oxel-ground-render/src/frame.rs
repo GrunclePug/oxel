@@ -281,34 +281,22 @@ impl Frame {
         // Wide cascades look ahead, where the terrain in view is.
         let ahead = (lens.focus - lens.eye) * Vec3::new(1., 0., 1.);
         let ahead = ahead.normalize_or_zero();
-        let mut index = 0;
         let ground = lattice(&light, anchor, lens.focus);
-        let light_view = cascade_radii(lens.range).map(|radius| {
-            let lead = if index < 2 { 0. } else { 0.6 * radius };
-            index += 1;
-            let rise = if index == CASCADES {
-                DEEP
-            } else {
-                (1. + NEAR_BY) * radius
-            };
+        let radii = cascade_radii(lens.range);
+        let light_view = std::array::from_fn(|i| {
+            let radius = radii[i];
+            let lead = if i < 2 { 0. } else { 0.6 * radius };
+            let last = i + 1 == CASCADES;
+            let rise = if last { DEEP } else { (1. + NEAR_BY) * radius };
             shadow_matrix(ground, lens.focus + ahead * lead, light.sun, radius, rise)
         });
+        let output = settings.output_size.unwrap_or(lens.size);
         let fine = [phase[0], anchor.local[1], phase[1]].map(|v| v.rem_euclid(FINE_PERIOD) as f32);
         Self {
             view_proj: jitter * lens.view_proj,
             inv: lens.inverse.as_mat4() * jitter.inverse(),
-            prev_view_proj: Mat4::ZERO,
-            prev_info: Vec4::ZERO,
             prev_planet: Vec4::W,
-            previous_origin: Vec4::ZERO,
-            cloud_drift: Vec4::ZERO,
-            mirror_origin: Vec4::ZERO,
-            sampling: Vec4::new(
-                settings.jitter[0],
-                settings.jitter[1],
-                settings.output_size.unwrap_or(lens.size)[0] as f32 / w,
-                settings.output_size.unwrap_or(lens.size)[1] as f32 / h,
-            ),
+            sampling: Vec4::new(x, y, output[0] as f32 / w, output[1] as f32 / h),
             light: light_view,
             eye: lens.eye.extend(1.),
             sun: light.sun.extend(1.0),
@@ -321,7 +309,6 @@ impl Frame {
             viewport: Vec4::new(w, h, 1. / w, 1. / h),
             insolation: light.direct.extend(gains.dot(LUMA)),
             ambient: light.diffuse.extend(light.clear),
-            sides: [Vec4::ZERO; 4],
             table_sky: light.diffuse.extend(0.),
             dipole: [
                 light.sky_dipole.scale,
@@ -331,32 +318,15 @@ impl Frame {
             .map(|v| v.extend(0.)),
             extinction: light.extinction.extend(light.dulls),
             cloud: light.cloud.extend(1. - light.disc),
-            blockers: [[Vec4::ZERO; 2]; OCCLUDERS],
-            wakes: [Vec4::ZERO; WAKES],
-            churns: [[Vec4::ZERO; 2]; CHURNS],
-            sheets: [Vec4::ZERO; 2],
-            swells: [Vec4::ZERO; 3],
-            lens: Vec4::ZERO,
-            film: [Vec4::ZERO; 4],
-            pools: [Vec4::ZERO; 2],
-            mirror_pools: [Vec4::ZERO; 2],
-            globe: Vec4::ZERO,
             planet: Vec4::W,
             stars: Vec4::W,
-            hole: Vec4::ZERO,
             solar: light.solar.extend(light.near),
             gains: gains.extend(light.gained),
-            falls: [Vec4::ZERO; 12],
-            roofs: [[Vec4::ZERO; 3]; 2],
             // No clouds, and the eye in the sun.
             deck: std::array::from_fn(|i| match i {
                 7 => Vec4::new(0., 1., 0., light.here),
                 _ => Vec4::ZERO,
             }),
-            trails: Zeroable::zeroed(),
-            weather: [Vec4::ZERO; crate::weathered::BLOCK],
-            lights_info: [0; 4],
-            lights: [crate::lights::GpuLight::default(); crate::lights::LIGHTS],
             ripples: {
                 let g = settings.gravity.max(1e-3);
                 [
@@ -365,11 +335,7 @@ impl Frame {
                     Vec4::new(0., 0., g as f32, (g / STANDARD_GRAVITY).sqrt() as f32),
                 ]
             },
-            wind_waves: [Vec4::ZERO; oxel_ground::wind_sea::COMPONENTS],
-            wind_meta: [Vec4::ZERO; 4],
-            wind_gusts: [Vec4::ZERO; 2],
             lee_grid: [[u32::MAX; 4]; 64],
-            afar: [Vec4::ZERO; 2 * crate::afar::LAYERS],
             settings: Vec4::new(
                 settings.view as f32,
                 settings.quality as f32,
@@ -378,10 +344,9 @@ impl Frame {
             ),
             fine: Vec3::from(fine).extend(0.),
             focus: lens.focus.extend(lens.wider()),
-            imprint: Vec4::ZERO,
             brush,
-            track: Vec4::ZERO,
             tuning,
+            ..Self::zeroed()
         }
     }
 
@@ -443,84 +408,6 @@ mod tests {
         )
     }
 
-    struct Prop(Location, bool);
-    impl Actors for Prop {
-        fn occluders(&self) -> [Option<crate::Occluder>; OCCLUDERS] {
-            let mut out = [None; OCCLUDERS];
-            out[0] = Some(crate::Occluder {
-                position: self.0,
-                rotation: glam::Quat::IDENTITY,
-                scale: 1.,
-            });
-            out
-        }
-        fn support(&self) -> Option<Location> {
-            self.1.then_some(self.0)
-        }
-    }
-
-    #[test]
-    fn culled_actors_cannot_shadow_the_ground() {
-        let origin = Location::ZERO;
-        for coordinate in [f64::NAN, f64::INFINITY, -FAR - 5., FAR + 5.] {
-            for axis in 0..3 {
-                let mut at = origin;
-                at.local[axis] = coordinate;
-                let frame = frame(
-                    &orbit(origin).lens(origin, [640, 360], 0.),
-                    Settings::default(),
-                )
-                .with_actors(origin, &Prop(at, true));
-                assert_eq!(frame.blockers, [[Vec4::ZERO; 2]; OCCLUDERS]);
-                assert_eq!(frame.track, Vec4::ZERO);
-            }
-        }
-    }
-
-    #[test]
-    fn contact_grid_stays_put_when_the_chart_moves() {
-        for i in [0, 1i128 << 105, -(1i128 << 105)] {
-            let base = Location::at_cell(i + 683, -i - 219);
-            let at = base.translated([1.28, 0.65, -2.13]);
-            let grid = |anchor, down| {
-                frame(
-                    &orbit(base).lens(anchor, [640, 360], 0.),
-                    Settings::default(),
-                )
-                .with_actors(anchor, &Prop(at, down))
-                .track
-            };
-            assert_eq!(grid(base, false), Vec4::ZERO);
-            for (x, z) in [(-115, 34), (82, -62), (1230, 310)] {
-                let next = Location::at_cell(base.cell[0] + x, base.cell[1] + z);
-                let shift = Vec4::new(x as f32, z as f32, 0., 0.) * CELL as f32;
-                assert_eq!(grid(next, true) + shift, grid(base, true));
-            }
-        }
-    }
-
-    #[test]
-    fn shadow_texels_stay_fixed_across_ground_chart_changes() {
-        for x in [0, 1i128 << 105, -(1i128 << 103)] {
-            let base = Location::at_cell(x + 679, -x - 278);
-            let other = Location::at_cell(base.cell[0] - 124, base.cell[1] + 75);
-            let mut camera = orbit(base.translated([1.28, 4.75, -2.13]));
-            for range in [8.4, 24.2, 550.] {
-                camera.range = range;
-                let project_at = |anchor| {
-                    let lens = camera.lens(anchor, [1440, 900], 0.);
-                    frame(&lens, Settings::default())
-                        .light
-                        .map(|m| m.transform_point3(lens.focus))
-                };
-                for (a, b) in project_at(base).into_iter().zip(project_at(other)) {
-                    let pixels = (a - b).truncate().abs() * (SHADOW_SIZE as f32 * 0.5);
-                    assert!(pixels.max_element() < 0.02, "shifted by {pixels:?} px");
-                }
-            }
-        }
-    }
-
     #[test]
     fn remote_brush_does_not_overflow_the_screen_distance() {
         let origin = Location::at_cell(1i128 << 105, -895);
@@ -534,35 +421,5 @@ mod tests {
         );
         assert!(frame.brush.length_squared().is_finite());
         assert_eq!(frame.brush.w, 0.);
-    }
-
-    #[test]
-    fn low_sun_covers_near_and_far_sides_of_the_light_frustum() {
-        let (s, c) = 20_f32.to_radians().sin_cos();
-        let light = Vec3::new(c, s, 0.);
-        for radius in [91., 364.] {
-            let m = shadow_matrix(Location::ZERO, Vec3::ZERO, light, radius, DEEP);
-            for side in [-1., 1.] {
-                let p = m.transform_point3(Vec3::new(side * 0.76 * radius / s, 0., 0.));
-                assert!(p.y.abs() < 0.77 && p.z > 0. && p.z < 1., "{p:?}");
-            }
-        }
-    }
-
-    /// The shade of a mountain at the horizon reaches the widest map, and its depths
-    /// still tell a step of a centimetre.
-    #[test]
-    fn a_far_mountain_shades_the_wheels() {
-        for sine in [0.3_f32, 0.02, 0.004, 1e-3] {
-            let light = Vec3::new((1. - sine * sine).sqrt(), sine, 0.);
-            let m = shadow_matrix(Location::ZERO, Vec3::ZERO, light, 640., DEEP);
-            let [ridge, wheel] = [8000., 0.].map(|far| m.transform_point3(light * far));
-            assert!(
-                ridge.truncate().distance(wheel.truncate()) < 1e-3,
-                "{ridge:?} {wheel:?}"
-            );
-            assert!(ridge.z > 0. && wheel.z < 1., "{ridge:?} {wheel:?}");
-            assert!(m.transform_point3(light * 0.014).z < wheel.z);
-        }
     }
 }

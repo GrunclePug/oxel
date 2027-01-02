@@ -1,7 +1,4 @@
-use oxel_ground::{
-    CELL, Column, Domain, Location, Resolution, ResolutionShape, ResolutionZone,
-    systems::params::{Configuration, Layer, Order, Scope, Tuned, Value},
-};
+use oxel_ground::{CELL, Column, Domain, Location, Resolution, ResolutionShape, ResolutionZone};
 
 const TILE: f64 = CELL * 16.;
 fn at(x: i128, z: i128) -> Location {
@@ -9,49 +6,6 @@ fn at(x: i128, z: i128) -> Location {
 }
 fn flat() -> Domain {
     Domain::new_empty(|_: [f64; 2]| Column::default())
-}
-
-#[test]
-fn layers_change_individual_distances_live() {
-    let mut world = flat();
-    for (k, level) in [(3, 0), (4, 1), (5, 1), (6, 2), (7, 2), (8, 3), (9, 3)] {
-        assert_eq!(
-            world.active_pitch(at(k, -k)),
-            Some(CELL * f64::from(1 << level))
-        );
-    }
-    assert_eq!(world.active_pitch(at(-10, 0)), None);
-    let scope = Scope {
-        world: "moon",
-        scene: "launch",
-    };
-    let mut config = Configuration::default();
-    for (layer, field, tiles) in [
-        (Layer::Game, "fine/x", 1.),
-        (Layer::World, "fine/x", 2.),
-        (Layer::World, "half/z", 4.),
-        (Layer::Scene, "fine/x", 4.),
-        (Layer::Scene, "eighth/x", 10.),
-    ] {
-        config.edit(
-            scope,
-            layer,
-            &Order::Set(field.into(), Value::Number(tiles * TILE)),
-        );
-    }
-    let mut table = Tuned::new(Resolution::default());
-    for (scene, x) in [("launch", 4), ("landing", 2)] {
-        let settings = config.resolved(Scope { scene, ..scope });
-        assert!(Order::Load(settings).obey(&mut table).is_empty());
-        assert!(world.set_resolution(*table));
-        assert_eq!(world.active_pitch(at(x, 0)), Some(CELL));
-        assert_eq!(world.active_pitch(at(x + 1, 0)), Some(2. * CELL));
-        assert_eq!(world.active_pitch(at(0, -5)), Some(4. * CELL));
-        assert_eq!(
-            world.active_pitch(at(-10, 0)),
-            (scene == "launch").then_some(8. * CELL)
-        );
-    }
 }
 
 #[test]

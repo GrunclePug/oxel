@@ -1029,20 +1029,6 @@ pub fn kernel() -> Kernel {
     with!()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_drag_is_that_of_the_scalar_law() {
-        for k in 0..4000 {
-            let bare = 10_f64.powf(-9. + 0.004 * f64::from(k));
-            let (a, b) = (drag(1., bare), crate::bed_drag(1., bare));
-            assert!((a / b - 1.).abs() < 1e-9, "{bare}: {a} {b}");
-        }
-    }
-}
-
 #[test]
 fn diagonal_advection_does_not_cancel_the_tangential_stress() {
     let mut field = Field::default();

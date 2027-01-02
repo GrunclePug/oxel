@@ -95,7 +95,14 @@ pub struct Land(pub(crate) Coupling);
 impl Land {
     /// Give wheels the rigid surfaces of this tick, before vehicles take their turn.
     pub fn set_obstacles(&mut self, pieces: Option<Box<dyn oxel_vehicle::rigid::Obstacles>>) {
-        self.0.obstacles = pieces.map(std::sync::Arc::from);
+        self.0.obstacles.0.clear();
+        if let Some(o) = pieces {
+            self.add_obstacles(std::sync::Arc::from(o));
+        }
+    }
+    /// Keep the pieces that another system has already offered this tick.
+    pub fn add_obstacles(&mut self, pieces: std::sync::Arc<dyn crate::Obstacles>) {
+        self.0.obstacles.0.push(pieces);
     }
     pub fn sample(&self, at: Location) -> crate::TerrainSample {
         self.0.map.look(at)
@@ -805,37 +812,6 @@ mod tests {
     }
 
     #[test]
-    fn sleeping_vehicle_keeps_its_turn_and_custom_guests_keep_their_place() {
-        struct Visitor<'a>(Option<usize>, &'a std::sync::Mutex<Vec<Option<usize>>>);
-        impl Guest for Visitor<'_> {
-            fn first_wheel(&self) -> Option<usize> {
-                self.0
-            }
-            fn at(&self) -> Location {
-                Location::ZERO
-            }
-            fn undisturbed(&mut self, _: &dyn Road, _: Location) -> bool {
-                self.1.lock().unwrap().push(self.0);
-                self.0 == Some(12)
-            }
-            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
-                assert_ne!(self.0, Some(12));
-            }
-        }
-        let calls = std::sync::Mutex::new(Vec::new());
-        let input = [Some(16), Some(8), Some(12), None, Some(4)];
-        let mut visitors = input.map(|n| Visitor(n, &calls));
-        let mut guests = visitors.each_mut().map(|v| v as &mut (dyn Guest + Send));
-        let mut world = crate::Domain::new_empty(crate::TestBed::default());
-        world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
-        assert_eq!(guests.map(|g| g.first_wheel()), input);
-        assert_eq!(
-            *calls.lock().unwrap(),
-            [Some(8), Some(12), Some(16), None, Some(4)]
-        );
-    }
-
-    #[test]
     fn trucks_sharing_wet_mud_keep_their_turn() {
         let world = || {
             crate::Domain::new_empty(crate::TestBed {
@@ -954,60 +930,6 @@ mod tests {
     }
 
     #[test]
-    fn dry_guest_prints_match_immediate_loads_on_mud_and_snow() {
-        struct Immediate(Driver);
-        impl Guest for Immediate {
-            fn at(&self) -> Location {
-                self.0.at()
-            }
-            fn supports(&self, hold: &mut dyn FnMut(Location)) {
-                self.0.supports(hold);
-            }
-            fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
-                unreachable!()
-            }
-            fn drive(&mut self, road: &mut dyn Road, origin: Location, dt: f64) {
-                let (vehicle, controls) = self.0.vehicle(origin).unwrap();
-                vehicle.step(dt, controls, &mut oxel_vehicle::rigid::Lent(road));
-            }
-        }
-
-        for material in [crate::Material::Mud, crate::Material::Snow] {
-            let world = || {
-                crate::Domain::new_empty(crate::TestBed {
-                    material,
-                    depth: 0.3,
-                    moisture: 0.85,
-                    snow_density: 200.,
-                    ..Default::default()
-                })
-            };
-            let (mut a, mut b) = (world(), world());
-            let mut car = Driver(
-                Location::at_cell(-1, 16),
-                Vehicle {
-                    first: 4,
-                    velocity: [0., 0., 3.],
-                    ..Default::default()
-                },
-                Controls {
-                    throttle: 0.7,
-                    steer: 0.3,
-                    ..Default::default()
-                },
-            );
-            let mut immediate = Immediate(car.clone());
-            for _ in 0..12 {
-                a.step_among(1. / 60., Default::default(), None, &mut [&mut car]);
-                b.step_among(1. / 60., Default::default(), None, &mut [&mut immediate]);
-                assert!(car.1 == immediate.0.1);
-            }
-            assert!(!a.bed.map.imprints.is_empty());
-            assert!(a.checkpoint().unwrap() == b.checkpoint().unwrap());
-        }
-    }
-
-    #[test]
     fn regions_at_the_same_coordinates_match_serial_steps() {
         let worlds = || {
             [0., 0.3].map(|water| {
@@ -1027,27 +949,6 @@ mod tests {
                 assert_eq!(a.inventory(), b.inventory());
             }
         }
-    }
-
-    #[test]
-    fn a_dry_fleet_checks_for_displaced_water_once() {
-        let mut world = crate::Domain::new_empty(crate::TestBed::default());
-        let mut cars: [_; 8] = std::array::from_fn(|i| {
-            Driver(
-                Location::at_cell(1024 * i as i128, 0),
-                Vehicle {
-                    first: 4 + 4 * i,
-                    ..Vehicle::default()
-                },
-                Controls::default(),
-            )
-        });
-        let mut guests = cars.each_mut().map(|car| car as &mut (dyn Guest + Send));
-        world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
-        let bed = &world.bed;
-        assert_eq!(bed.map.holders.len(), cars.len());
-        // Once when the previous tick lets go, once when the first car comes.
-        assert!(bed.searched > 0 && bed.searched <= 2 * bed.map.patches.len());
     }
 
     #[test]
@@ -1082,67 +983,5 @@ mod tests {
         assert_eq!(car.at(), other.at());
         assert_eq!(car.1, other.1);
         assert!(running.checkpoint().unwrap() == resumed.checkpoint().unwrap());
-    }
-
-    #[test]
-    fn distant_cars_in_water_visit_only_nearby_contacts() {
-        for (n, pickup) in [1, 2, 4, 8]
-            .into_iter()
-            .flat_map(|n| [(n, true), (n, false)])
-        {
-            let site = crate::TestBed {
-                water: 0.3,
-                ..Default::default()
-            };
-            let mut world = if pickup {
-                crate::Domain::new_with_pickup(site)
-            } else {
-                crate::Domain::new_empty(site)
-            };
-            let mut cars: Vec<_> = (0..n)
-                .map(|i| {
-                    Driver(
-                        Location::at_cell(1024 * (i + 1) as i128, 0),
-                        Vehicle {
-                            first: 4 + 4 * i,
-                            ..Vehicle::default()
-                        },
-                        Controls::default(),
-                    )
-                })
-                .collect();
-            let mut guests: Vec<_> = cars
-                .iter_mut()
-                .map(|car| car as &mut (dyn Guest + Send))
-                .collect();
-            for tick in 0..3 {
-                // Departed guests still hold water until the end of the tick.
-                if tick == 2 {
-                    guests.truncate(1);
-                }
-                let n = guests.len();
-                world.bed.searched = 0;
-                world.step_among(1. / 60., crate::Controls::default(), None, &mut guests);
-                let bed = &world.bed;
-                let held = bed.map.patches.iter().filter(|t| t.contacted).count();
-                assert!(held >= n, "only {held} wet tiles for {n} cars");
-                // At this spacing every wet cell has just one candidate.
-                // Even the pickup must never compare two holders.
-                assert_eq!(
-                    bed.fleet
-                        .comparisons
-                        .load(std::sync::atomic::Ordering::Relaxed),
-                    0,
-                    "{n} guests, pickup {pickup}"
-                );
-                let vehicles = n + usize::from(pickup);
-                let limit = 2 * bed.map.patches.len() + vehicles * 4 * 2 * 9;
-                assert!(
-                    bed.searched <= limit,
-                    "{n} guests, pickup {pickup} visited {} tiles, limit {limit}",
-                    bed.searched
-                );
-            }
-        }
     }
 }

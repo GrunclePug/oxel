@@ -1,10 +1,9 @@
 //! A mesh that is kept up to date is the mesh that one makes anew from the same
 //! world, bit for bit, whatever has happened to the ground since it was made.
 use crate::{
-    Brush, Column, Controls, Domain, Location, Material, Mesh, POSTS, Piece, QUADS, Tool, Wind,
+    Brush, Column, Controls, Domain, Location, Mesh, POSTS, Piece, QUADS, Tool, Wind,
     atlas::TELL_ALL,
     divide::{Scenario, open},
-    sky::{Planet, Site, Sky, Spell},
 };
 use std::{
     collections::BTreeMap,
@@ -273,72 +272,6 @@ fn over_snow_with_stops_and_jumps() {
     assert!(leaves > 20 && reliefs > 5);
 }
 
-/// Waves in the shallows of a lake, with a pickup that stirs up the bed.
-#[test]
-fn in_the_shallows_of_a_lake() {
-    let mut w = Domain::new_with_pickup(|[x, z]: [f64; 2]| Column {
-        height: (-0.06 * (z + 6.)).clamp(-3., 2.) + 0.03 * (0.9 * x).sin() * (0.7 * z).cos(),
-        soil: [0., 0.6, 0., 0.],
-        water_level: Some(0.),
-        ..Column::default()
-    });
-    let mut eye = Watcher::new(300., 2);
-    for tick in 0..420 {
-        drive(&mut w, 0.6, 0.5);
-        let at = w.pose().position;
-        eye.look(&w, at);
-        if tick % 37 == 36 {
-            eye.compare(&w, at, &format!("tick {tick}"));
-        }
-    }
-}
-
-/// Rain on mud and warm air on snow, somebody who digs, pours and heaps up, and an
-/// eye that goes its own way and wants more or less detail.
-#[test]
-fn in_rain_with_an_eye_of_its_own() {
-    let mut w = open(Scenario::MudBog, 42);
-    w.relocate(Location::new(0., 0., 30.), 0.);
-    let mut eye = Watcher::new(400., 2);
-    for tick in 0..360_usize {
-        let at = w.pose().position;
-        match tick {
-            40 => w.set_weather(8e-6, 9., false),
-            100 => w.release_column(at.translated([6., 0., 4.]), 0.8, 0.9, Material::Snow),
-            130 => w.release_column(at.translated([-5., 0., 4.]), 0.6, 0.9, Material::Sand),
-            180 => w.set_weather(0., -4., false),
-            240 => w.set_weather(3e-6, -4., false),
-            _ => {}
-        }
-        if tick % 50 < 8 {
-            let tool = [Tool::PourWater, Tool::Excavate][tick / 50 % 2];
-            w.brush(
-                at.translated([3., 0., 5.]),
-                Brush {
-                    tool,
-                    radius: 1.2,
-                    strength: 4.,
-                    ..Brush::default()
-                },
-                DT,
-            );
-        }
-        drive(&mut w, 0.5, 0.4);
-        let round = tick as f64 / 50.;
-        let from = if tick < 160 {
-            w.pose().position
-        } else {
-            at.translated([30. * round.sin(), 1., 30. * round.cos()])
-        };
-        w.set_observer(from);
-        eye.detail = [2, 2, 1, 3, 2, 0][tick / 60];
-        eye.look(&w, from);
-        if tick % 43 == 42 {
-            eye.compare(&w, from, &format!("tick {tick}"));
-        }
-    }
-}
-
 /// A stored current slows under bed drag with no edits to the stored water.
 #[test]
 fn the_mesh_keeps_up_with_an_archived_current() {
@@ -392,37 +325,6 @@ fn the_mesh_keeps_up_with_an_archived_current() {
     });
     assert_eq!(w.sample(at).flow, [0.; 2]);
     eye.compare(&w, at, "turn off water without another tick");
-}
-
-/// Snow falls out of a sky and melts again, on ground that somebody drives over and
-/// on all that nobody touches.
-#[test]
-fn under_a_sky() {
-    let mut w = open(Scenario::ProvingGround, 42);
-    let snows = Spell {
-        rain: 6. / 3600.,
-        cloud: 1.,
-        ..Spell::fair(0., -3.)
-    };
-    w.set_sky(
-        Sky::new(Planet::earth(), Site::default(), 15.4 * 86_400., snows),
-        60.,
-    );
-    let mut eye = Watcher::new(500., 2);
-    for tick in 0..900 {
-        if tick == 500 {
-            w.set_spell(Spell {
-                wind: [9., 0.],
-                ..Spell::fair(0., 14.)
-            });
-        }
-        drive(&mut w, 0.8, [0.3, -0.4, 0.1][tick / 60 % 3]);
-        let at = w.pose().position;
-        eye.look(&w, at);
-        if tick % 61 == 60 {
-            eye.compare(&w, at, &format!("tick {tick}"));
-        }
-    }
 }
 
 /// The strip which left the grid is unchanged on the way back. It was

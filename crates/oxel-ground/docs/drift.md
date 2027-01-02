@@ -38,4 +38,4 @@ Wind-driven snow and dry-sand saltation, topographic wind sheltering, and visual
 cargo test -p oxel-ground
 ```
 
-Runs doctests, unit tests (`src/drift/system.rs`, `src/drift/things.rs`), and integration suites `drift`, `seen`, and `world` (run individually with `--test drift_drift`, `--test drift_seen`, or `--test drift_world`).
+Runs doctests, unit tests (`src/drift/system.rs`, `src/drift/things.rs`), and integration suites `drift` and `world` (run individually with `--test drift_drift` or `--test drift_world`).

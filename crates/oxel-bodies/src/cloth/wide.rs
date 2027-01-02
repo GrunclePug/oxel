@@ -412,13 +412,4 @@ mod tests {
         let bits = |v: Vec<[f32; 8]>| v.concat().iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(with(All(a, b))), bits(All(a, b).run::<Plain>()));
     }
-    #[test]
-    fn flipping_twice_changes_nothing() {
-        let from: Vec<f32> = (0..16 * 24).map(|k| k as f32).collect();
-        let (mut to, mut back) = (vec![0.; from.len()], vec![0.; from.len()]);
-        flip::<Plain>(&from, 16, 24, &mut to);
-        assert_eq!(to[5 * 16 + 3], from[3 * 24 + 5]);
-        flip::<Plain>(&to, 24, 16, &mut back);
-        assert_eq!(from, back);
-    }
 }

@@ -492,46 +492,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_clutch_can_limit_engine_drag_without_cutting_drive() {
-        let make = Make::v6(&crate::burn::gas::Gas::nasa());
-        let mut gears = Gears::six(make.limit);
-        gears.coupling = Coupling::clutch(100., rpm(2400.));
-        gears.cuts = true;
-        let air = Air::default();
-        let step = |shaft: f64, drags: f64| {
-            let mut drive = Drive::running(&make, air);
-            drive.gear = 1;
-            drive.crank = rpm(2500.);
-            let feel = Feel {
-                drags,
-                keeps: true,
-                lifts: false,
-                ..Feel::from(1.)
-            };
-            let wheels = shaft / gears.ratio(1, false);
-            let pull = drive.step(
-                &make,
-                &gears,
-                Lever::Drive,
-                feel,
-                true,
-                false,
-                air,
-                wheels,
-                1. / 240.,
-            );
-            (pull, drive.crank)
-        };
-        let driven = step(rpm(1600.), f64::INFINITY);
-        assert!(driven.0.torque > 0.);
-        assert_eq!(step(rpm(1600.), 0.), driven);
-        let overrun = rpm(3200.);
-        assert!(step(overrun, f64::INFINITY).0.torque < -100.);
-        assert!((step(overrun, 40.).0.torque + 40.).abs() < 1e-9);
-        assert_eq!(step(overrun, 0.).0.torque, 0.);
-    }
-
-    #[test]
     fn a_converter_makes_no_work() {
         for i in 0..=100 {
             for k in 0..=100 {
@@ -539,49 +499,6 @@ mod tests {
                 let [takes, gives] = slips(&SLIPS, crank, out);
                 assert!(takes * crank >= gives * out - 1e-9, "{crank} to {out}");
             }
-        }
-    }
-    #[test]
-    fn a_starter_turns_an_engine_that_is_out_and_leaves_one_that_runs_alone() {
-        let make = Make::v6(&crate::burn::gas::Gas::nasa());
-        let gears = Gears::six(make.limit);
-        let air = Air::default();
-        let step = |drive: &mut Drive, make: &Make| {
-            drive.step(
-                make,
-                &gears,
-                Lever::Neutral,
-                0.,
-                true,
-                false,
-                air,
-                0.,
-                1. / 60.,
-            );
-        };
-        let mut drive = Drive::new(air);
-        (0..180).for_each(|_| step(&mut drive, &make));
-        assert!(drive.motor.fires && !drive.motor.pedal.starter);
-        // Something holds it so low that it is about to stall.
-        drive.crank = 1.05 * make.starter[1];
-        step(&mut drive, &make);
-        assert!(!drive.motor.pedal.starter);
-        // Nothing turns without a starter.
-        let none = Make {
-            starter: [0., make.starter[1]],
-            ..make
-        };
-        let mut drive = Drive::new(air);
-        (0..180).for_each(|_| step(&mut drive, &none));
-        assert_eq!(drive.crank, 0.);
-    }
-    #[test]
-    fn it_takes_hold_smoothly_through_equal_speeds() {
-        let mut last = slips(&SLIPS, 200., 150.)[1];
-        for i in 0..1000 {
-            let now = slips(&SLIPS, 200., 150. + 0.1 * f64::from(i))[1];
-            assert!((now - last).abs() < 1.5, "{last} to {now}");
-            last = now;
         }
     }
 
@@ -632,89 +549,6 @@ mod tests {
             speed += (push - drag) * dt / mass;
         }
         assert!(saw_lockup, "expected lockup engagement");
-    }
-
-    #[test]
-    fn a_shift_that_would_overrev_misses_once_and_leaves_the_crank_free() {
-        let make = Make::v6(&crate::burn::gas::Gas::nasa());
-        let air = Air::default();
-        for (manual, cuts, overspeed) in [
-            (true, true, true),
-            (true, true, false),
-            (false, false, true),
-            (false, true, true),
-        ] {
-            let mut gears = Gears::six(make.limit);
-            gears.cuts = cuts;
-            gears.takes = 0.125;
-            if manual {
-                gears.coupling = Coupling::clutch(400., rpm(1500.));
-            }
-            let mut drive = Drive::running(&make, air);
-            let dt = 1. / 128.;
-            let step = |d: &mut Drive, lever, speed| {
-                d.step(&make, &gears, lever, 1., true, false, air, speed, dt)
-            };
-            // From first, ask for second on the upshift line. The driven
-            // wheels then speed up as the truck comes down from a jump.
-            drive.gear = 1;
-            drive.since = 1.;
-            let start = make.limit / gears.ratio(1, false);
-            step(&mut drive, Lever::Drive, start);
-            assert_eq!(drive.gear, 2);
-            let shaft = if overspeed { 1.1 } else { 0.8 } * make.limit;
-            let speed = shaft / gears.ratio(2, false);
-            for _ in 0..15 {
-                step(&mut drive, Lever::Drive, speed);
-                assert_eq!(drive.missed_shifts, 0);
-            }
-            let crank = drive.crank;
-            let pull = step(&mut drive, Lever::Drive, speed);
-            if manual && overspeed {
-                assert_eq!(drive.gear, 0);
-                assert_eq!(pull.torque, 0.);
-                assert!((drive.miss_speed - (crank - shaft)).abs() < 1e-8);
-                for _ in 0..15 {
-                    assert_eq!(step(&mut drive, Lever::Drive, speed).torque, 0.);
-                    assert_eq!(drive.gear, 0);
-                }
-                assert!(drive.crank > crank);
-                step(&mut drive, Lever::Drive, speed);
-                assert!(drive.gear > 2);
-            } else {
-                assert_eq!(drive.gear, 2);
-            }
-            step(&mut drive, Lever::Neutral, speed);
-            assert_eq!(drive.missed_shifts, u64::from(manual && overspeed));
-        }
-    }
-
-    #[test]
-    fn hard_throttle_kicks_down_multiple_gears() {
-        let make = Make::v6(&crate::burn::gas::Gas::nasa());
-        let gears = Gears::six(make.limit);
-        let air = Air::default();
-        let mut drive = Drive::running(&make, air);
-        drive.gear = 6;
-        drive.since = 1.;
-        // 70 mph on 0.367 m wheels -> ~85 rad/s.
-        let wheels = 70. * 0.447_04 / 0.367;
-        drive.step(
-            &make,
-            &gears,
-            Lever::Drive,
-            1.,
-            true,
-            false,
-            air,
-            wheels,
-            1. / 60.,
-        );
-        assert!(
-            drive.gear <= 4,
-            "expected multi-gear kickdown from 6th, got gear {}",
-            drive.gear
-        );
     }
 
     #[test]

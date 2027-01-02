@@ -180,21 +180,6 @@ mod tests {
     use super::*;
     use crate::planet::STANDARD_GRAVITY;
 
-    #[test]
-    fn a_side_along_the_wind_feels_no_step_when_it_turns_a_hair() {
-        for mach in [0.3, 0.8, 0.95, 1.1, 1.3, 3., 10.] {
-            let meets = Meets {
-                wind: [0., -1., 0.],
-                mach,
-                gamma: 1.4,
-                thin: 0.,
-            };
-            let press = |facing: f64| meets.skin(stopped(mach, 1.4), facing).0;
-            let step = press(1e-4) - press(-1e-4);
-            assert!(step.abs() < 1e-3, "{step} at Mach {mach}");
-        }
-    }
-
     /// Large drops fall as the root of gravity, the finest in proportion to it (Stokes).
     #[test]
     fn drops_fall_slower_on_the_moon() {

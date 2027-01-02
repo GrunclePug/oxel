@@ -1,5 +1,4 @@
-//! What a sole finds under it: how high the ground stays under its load, how
-//! well it holds, and which way it faces.
+//! What a sole finds: how high the ground stays under its load, how it holds and how it faces.
 use oxel_ground::Ground;
 use oxel_systems::math::*;
 pub use oxel_systems::person::boot::{AREA, HALVES, SOLE, sole};
@@ -10,13 +9,10 @@ pub struct Bed {
     /// Elevation of the surface.
     pub top: f64,
     pub normal: Vec3,
-    /// How deep the sole goes under `weight`, and the power of the load it goes
-    /// with. Firm ground has a depth of 0.
+    /// How deep the sole goes under `weight`, and the power of the load. 0 is firm.
     pub deep: f64,
     power: f64,
-    /// The same for less than `weight`. In between that power and proportion,
-    /// where the work agrees with what walking in snow costs (Pandolf et al.
-    /// 1976).
+    /// For less than `weight`: between that power and proportion, as the cost of snow has it.
     soft: f64,
     weight: f64,
 }
@@ -46,8 +42,7 @@ impl Bed {
             oxel_systems::person::boot::sink(ground, s, x, z, load / AREA, SOLE[1])
         })
     }
-    /// The same under something else than a sole. `sink` tells how deep it goes
-    /// under a load in newtons.
+    /// The same under something else. `sink` is the depth under a load in newtons.
     pub(crate) fn fit(top: f64, normal: Vec3, weight: f64, sink: impl Fn(f64) -> f64) -> Self {
         let deep = sink(weight);
         if deep < FIRM {
@@ -101,8 +96,7 @@ impl Bed {
     }
 }
 
-/// Largest force along the ground in N that a sole holds with, `load` being the
-/// force across it.
+/// Largest force along the ground in N that a sole holds with under `load`.
 pub fn grip(ground: &dyn Ground, x: f64, z: f64, load: f64, sink: f64) -> f64 {
     if load <= 0. {
         return 0.;
@@ -123,8 +117,7 @@ pub fn grip(ground: &dyn Ground, x: f64, z: f64, load: f64, sink: f64) -> f64 {
             }
         }
     };
-    // The sole also leans against the wall of its own hole. That wall yields at
-    // the pressure under the sole at its foot, and at nothing at its top.
+    // The sole also leans against the wall of its hole, which yields at its pressure at the foot.
     surface + 0.5 * load * (sink / SOLE[0]).min(1.)
 }
 

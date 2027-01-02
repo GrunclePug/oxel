@@ -1,5 +1,4 @@
-//! What a root meets at a depth. The strength is the one that `oxel-soil` gives
-//! to everybody; here its depths count from the surface on which the tree grew.
+//! What a root meets at a depth, which counts from the surface on which the tree grew.
 use crate::math::*;
 pub use oxel_soil::Soil;
 use oxel_soil::{Layer, Plate, Profile, Strata, pores};
@@ -9,11 +8,9 @@ use oxel_soil::{Layer, Plate, Profile, Strata, pores};
 pub struct Ground {
     /// As it is now, with depths from the present surface.
     pub now: Profile,
-    /// Deepest place where roots can live: rock, a pan or the soil's end. This
-    /// and all depths below count from the surface on which the tree grew.
+    /// Deepest place where roots can live, below that surface.
     pub rootable: f64,
-    /// Soil that a flood or a shovel took from the top since. Negative where
-    /// more came to lie on it.
+    /// Soil that went from the top since, or came where it is negative.
     pub gone: f64,
     /// How strongly the place pulls down, m/s².
     pub gravity: f64,
@@ -27,9 +24,8 @@ impl Ground {
             compaction: 0.3,
             ..Default::default()
         };
-        // Packed soil lies less deep than the same soil when it is loose.
+        // Packed soil lies less deep than loose soil, and on bare rock there is none to spread.
         let loose = layer.depth();
-        // On bare rock there is none to spread.
         let per = if loose > 0. { rootable / loose } else { 0. };
         layer.soil = parts.map(|s| s * per);
         Self {
@@ -40,22 +36,19 @@ impl Ground {
         }
     }
     /// The same soil where something else pulls at it, m/s².
-    pub fn under(mut self, gravity: f64) -> Self {
-        self.gravity = gravity;
-        self
+    pub fn under(self, gravity: f64) -> Self {
+        Self { gravity, ..self }
     }
     pub fn wet_below(mut self, table: f64) -> Self {
         self.now.table = table - self.gone;
         self.damp()
     }
-    /// Water has had years to rise from the ground water to the roots. Soil that
-    /// is drier than that would hold them by a suction that is not there.
+    /// Water has had years to rise to the roots, so no suction of drier soil holds them.
     pub fn damp(mut self) -> Self {
         let now = &mut self.now;
         if now.table > 0. && now.table.is_finite() {
-            now.damp = now
-                .damp
-                .max(pores::rises(now.layer.fractions(), 0.5 * now.table));
+            let rises = pores::rises(now.layer.fractions(), 0.5 * now.table);
+            now.damp = now.damp.max(rises);
         }
         self
     }
@@ -83,7 +76,6 @@ impl Ground {
     pub fn frost(&self) -> f64 {
         self.now.frost[0].max(0.)
     }
-    /// Its strength at a depth.
     pub fn at(&self, depth: f64) -> Soil {
         self.strata().at(depth)
     }
@@ -94,11 +86,8 @@ impl Ground {
             ground: *self,
         }
     }
-    /// How it gives way under a plate of this width.
-    ///
-    /// The crate gives any flooded soil the plate test of a clay, so flooded
-    /// sand would carry four times dry sand. Here grains keep their own test
-    /// and lose the weight that the water carries. Only mud softens with water.
+    /// How it gives way under a plate of this width. Flooded sand keeps its grains and loses the
+    /// weight that the water carries, where `oxel-soil` would test it as a clay.
     pub fn bearing(&self, width: f64) -> Plate {
         let layer = self.now.layer;
         let mud = layer.fractions()[3];
@@ -142,8 +131,7 @@ impl Below {
             return Soil::default();
         }
         let soil = self.strata.at(deep.min(last));
-        // Its own weight presses the grains together. What holds clay and damp sand does not
-        // come from a weight.
+        // Weight presses the grains together, and cohesion does not come from it.
         Soil {
             stress: soil.stress * self.ground.gravity / STANDARD_GRAVITY,
             ..soil

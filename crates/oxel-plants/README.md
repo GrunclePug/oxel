@@ -40,9 +40,7 @@ assert!(lies.links[0].put([0., 6., 0.].into()).x > 5.);
 ## Running tests and examples
 
 - Tests: `cargo test -p oxel-plants` (unit tests plus `forest`, `moves`, and `water` integration tests).
-- Time a tick of the woods, from a calm forest to a storm: `cargo run --release -p oxel-plants --example cost`. Run it alone.
 - Fit root-law constants to `data/expected.json`: `cargo run --release -p oxel-plants --example fit`.
-- Render software overview sheets (sheets of each species, `*-heights.png` from foot to top, `walk.png` inside a wood): `cargo run --release -p oxel-plants --example picture -- target/captures/plants`.
 - Validation rigs: `cargo run --release -p oxel-validation -- plants`.
 
 ## Dependencies, limits, and data

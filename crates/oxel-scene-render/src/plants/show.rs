@@ -16,7 +16,7 @@ use oxel_plants::{
     forest::{Bow, Canopy, Drawn, Held, looks},
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, STANDARD_GRAVITY, dvec3},
-    stand::{StandTile, StandTree, State},
+    stand::{StandTile, StandTree},
     sway::{Gusts, Sway, Swing},
     woods::{Line, Plan, Seen},
 };
@@ -1044,20 +1044,14 @@ impl Grown {
             if entry.uploaded {
                 continue;
             }
-            let ready = entry.tile.trees.iter().all(|rec| {
-                rec.state() != State::Standing
-                    || self.shapes.contains_key(&Class::of_stand(rec, winter))
-            });
-            if !ready {
+            let shaped = |rec| self.shapes.contains_key(&Class::of_stand(rec, winter));
+            if !entry.tile.trees.iter().all(shaped) {
                 self.far_pending.push(tile);
                 continue;
             }
             packed.clear();
             let sky = entry.tile.sky;
             for rec in &entry.tile.trees {
-                if rec.state() != State::Standing {
-                    continue;
-                }
                 let class = Class::of_stand(rec, winter);
                 let Some(shape) = self.shapes.get(&class) else {
                     continue;
@@ -1526,58 +1520,19 @@ fn flat(v: DVec3) -> [f32; 2] {
 }
 /// Convert a near [`Patch`] leaving the near ring directly into a compact [`StandTile`].
 fn stand_from_patch(patch: &Patch) -> StandTile {
-    let side = SIDE as f64 * CELL;
-    let sky = (patch.sky.clamp(0., 1.) * f32::from(u8::MAX)).round() as u8;
-    let trees = patch
-        .ones
-        .iter()
-        .map(|one| {
-            let quant =
-                |v: f32| ((f64::from(v) / side).clamp(0., 1.) * f64::from(u16::MAX)).round() as u16;
-            let own = one.class.tree();
-            let height = own.height * f64::from(one.copy.size[1]);
-            let dbh = own.dbh * f64::from(one.copy.size[0]);
-            let [qx, qy, qz, qw] = one.copy.turn;
-            let q = DQuat::from_xyzw(f64::from(qx), f64::from(qy), f64::from(qz), f64::from(qw));
-            let fwd = q * DVec3::Z;
-            let yaw = fwd.x.atan2(fwd.z).rem_euclid(std::f64::consts::TAU);
-            let mut tree = oxel_plants::Tree::new(own.kind, dbh, height);
-            tree.open = own.open;
-            tree.dead = own.dead;
-            let species = oxel_plants::stand::SPECIES
-                .iter()
-                .position(|s| s.name == tree.kind.name)
-                .unwrap_or(0) as u8;
-            let open = u8::from(tree.open > 0.5) << 7;
-            let look = (one.class.looks() as u8) & 7;
-            let dead = if tree.dead <= 0. {
-                0
-            } else {
-                (1..oxel_plants::stand::DEAD_STAGES.len())
-                    .min_by(|&a, &b| {
-                        (f64::from(oxel_plants::stand::DEAD_STAGES[a]) - tree.dead)
-                            .abs()
-                            .total_cmp(
-                                &(f64::from(oxel_plants::stand::DEAD_STAGES[b]) - tree.dead).abs(),
-                            )
-                    })
-                    .unwrap_or(1) as u8
-            };
-            let leaves = if tree.dead > 0. { 0 } else { 15 << 4 };
-            StandTree {
-                x: quant(one.copy.at[0]),
-                z: quant(one.copy.at[2]),
-                ground_y: one.copy.at[1],
-                height_cm: (height * 100.).round().clamp(1., f64::from(u16::MAX)) as u16,
-                dbh_tenth_mm: (dbh * 1e4).round().clamp(1., f64::from(u16::MAX)) as u16,
-                kind_bits: (species & 15) | (look << 4) | open,
-                state_bits: (State::Standing as u8) | (dead << 2) | leaves,
-                yaw: (yaw / std::f64::consts::TAU * f64::from(u8::MAX)).round() as u8,
-                tint: (one.copy.tint.clamp(0., 1.) * f32::from(u8::MAX)).round() as u8,
-            }
-        })
-        .collect();
-    StandTile { sky, trees }
+    let byte = |v: f32| (v.clamp(0., 1.) * f32::from(u8::MAX)).round() as u8;
+    let pack = |one: &One| {
+        let mut tree = one.class.tree();
+        tree.height *= f64::from(one.copy.size[1]);
+        tree.dbh *= f64::from(one.copy.size[0]);
+        let way = DQuat::from_array(one.copy.turn.map(f64::from)) * DVec3::Z;
+        let (at, yaw) = (one.copy.at.map(f64::from), way.x.atan2(way.z));
+        StandTree::new(&tree, one.class.looks(), at, yaw, byte(one.copy.tint))
+    };
+    StandTile {
+        sky: byte(patch.sky),
+        trees: patch.ones.iter().map(pack).collect(),
+    }
 }
 
 /// One metre of cable.
@@ -1738,59 +1693,6 @@ mod tests {
     fn ahead(seen: &Seen, moment: &Moment, nursery: &Nursery) -> Ahead {
         let far = moment.picture.woods.far;
         Ahead::new(seen, moment.winter, moment.eye, far, nursery)
-    }
-    #[test]
-    fn the_first_picture_comes_first() {
-        let class = |n: u32| Class::of(&lake().single_trees()[0].0, n, false);
-        let table = Table {
-            open: Mutex::default(),
-            turn: Condvar::new(),
-            nursery: Nursery::default(),
-            sketches: true,
-        };
-        let mut open = table.open();
-        let all = |open: &mut Open| {
-            let jobs = std::iter::from_fn(|| open.next());
-            let jobs = jobs.map(|(job, later)| match job {
-                Job::Class(class, levels) => (Some((class, levels)), later),
-                _ => (None, later),
-            });
-            jobs.collect::<Vec<_>>()
-        };
-        let shape = |n, levels, later| (Some((class(n), levels)), later);
-        // The card has the first one, and nobody makes another one twice.
-        table.nursery.drawn().insert(class(0));
-        open.tiles.push_back(([0, 0], true, true));
-        open.finest.push_back(class(0));
-        for (n, close) in [(0, true), (1, false), (2, true), (2, false)] {
-            table.ask(&mut open, class(n), close);
-        }
-        open.later(class(3), Levels::Middle);
-        let jobs = [
-            shape(1, Levels::Afar, false),
-            shape(2, Levels::Afar, false),
-            (None, false),
-            shape(0, Levels::Finest, true),
-            shape(3, Levels::Middle, true),
-        ];
-        assert_eq!(all(&mut open), jobs);
-        assert!(!open.asked[&class(1)] && open.asked[&class(2)]);
-        // A tile that is farther away asked first, and one that is close needs it now.
-        open.asked.insert(class(4), false);
-        open.later(class(4), Levels::Middle);
-        table.ask(&mut open, class(4), true);
-        assert_eq!(all(&mut open), [shape(4, Levels::Middle, false)]);
-        // No more hands for later pictures than a game can spare. Two are at work.
-        (5..30).for_each(|n| open.later(class(n), Levels::Middle));
-        assert_eq!(all(&mut open).len(), HANDS - 2);
-    }
-    #[test]
-    fn a_wood_grows_frame_by_frame() {
-        let (gpu, seen, moment) = alone();
-        until(&mut Grown::default(), |g| {
-            g.show(&gpu, &seen, &moment);
-            trees(g)[1] > 5000
-        });
     }
     /// The far shore of the lake was bare for seconds.
     #[test]

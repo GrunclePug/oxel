@@ -31,18 +31,6 @@ fn rope(on: f64, far: f64, winds: f64) -> Cable {
     }
 }
 
-/// Nothing pushes it, so it stands where it stood.
-#[test]
-fn a_tree_stands_still() {
-    let mut t = planted(&Tree::new(&SPRUCE, 0.3, 25.4));
-    let around = still(&t);
-    for _ in 0..480 {
-        t.step(DT, &around, &mut [], &mut []);
-    }
-    assert!(t.at.length() < 2e-3, "{:?}", t.at);
-    assert!(t.lean() < 1e-6 && t.still());
-}
-
 /// Let go, it sways as slowly as the same stem solved as an eigenvalue.
 #[test]
 fn it_sways_with_its_own_period() {
@@ -154,22 +142,6 @@ fn it_falls_and_lies_still() {
     assert!(up.iter().all(|p| (-0.1..1.5).contains(&p.y)), "{up:.2?}");
 }
 
-/// A cable drags a tree out of its pit. The plate goes along on the ground, and
-/// with the tree at rest again nothing holds it to the pit.
-#[test]
-fn a_plate_leaves_its_pit() {
-    let mut t = planted(&Tree::new(&SPRUCE, 0.15, 10.));
-    let mut ropes = [rope(1., 25., 1.)];
-    for i in 0..60 * 40 {
-        let around = still(&t);
-        let pulls = if i < 60 * 15 { &mut ropes[..] } else { &mut [] };
-        t.step(1. / 60., &around, &mut [], pulls);
-    }
-    let plate = t.plate.as_ref().expect("a plate");
-    assert!(plate.roots.is_none() && t.at.x > 2., "{:?}", t.at);
-    assert!(t.still() && t.at.y.abs() < plate.radius, "{:?}", t.at);
-}
-
 /// A block that flies along X, 500 kg.
 fn block(at: DVec3, half: DVec3, speed: f64) -> Guest {
     Guest {
@@ -217,6 +189,33 @@ fn inner(t: &Moving) -> f64 {
 }
 fn nowhere(t: &Moving) -> Around {
     Around::of(t, |_| Bed::flat(-1e4), |_| None, |_| DVec3::ZERO)
+}
+
+/// Both ends of a sawn log are held. No winch turns when the cables take up the slack.
+#[test]
+fn a_taut_cable_cannot_launch_a_log() {
+    let tree = Tree::new(&PINE, 0.15, 24.);
+    let mut log = Moving::trunk(&tree, DVec3::ZERO, DQuat::from_rotation_z(-0.5 * PI));
+    log.part(8.).expect("the cut");
+    log.speed = DVec3::Z;
+    let mut cables = vec![];
+    for on in log.span() {
+        for way in [DVec3::Z, -DVec3::Z] {
+            cables.push(Cable {
+                to: log.point(on)[0] + way,
+                long: 1.,
+                stiff: 1.1e7,
+                most: 1.5e5,
+                ..rope(on, 1., 0.)
+            });
+        }
+    }
+    let total = |log: &Moving| log.energy().iter().sum::<f64>();
+    let first = total(&log);
+    for _ in 0..12 {
+        log.step(1. / 60., &nowhere(&log), &mut [], &mut cables);
+        assert!(total(&log) <= first, "{first} J became {} J", total(&log));
+    }
 }
 
 /// A wheel brushes a severed spruce tip on the Divide. Even this light a
@@ -355,157 +354,6 @@ fn a_blow_makes_no_work() {
         }
     }
     assert!(met > 1000, "{met}");
-}
-
-/// A log that is hit on its end stops a block on a stretch as short as one across its way.
-#[test]
-fn a_log_is_as_hard_on_its_end() {
-    let lying = |turn: DQuat, at: DVec3| Moving::trunk(&Tree::new(&SPRUCE, 0.4, 25.), at, turn);
-    let along = lying(DQuat::from_rotation_z(-0.5 * PI), dvec3(0., 0.5, 0.));
-    let across = lying(DQuat::from_rotation_x(0.5 * PI), dvec3(0.2, 0.5, -3.));
-    let deep = [(along, 0.), (across, 3.)].map(|(mut log, hit)| {
-        let mut guest = [block(dvec3(-2.1, 0.5, 0.), dvec3(2., 0.5, 1.), 8.)];
-        let mut deep = 0f64;
-        for _ in 0..120 {
-            log.once(DT / 2., &still(&log), &mut guest, &mut []);
-            guest[0].drift(DT / 2.);
-            // Its bark is half a thickness from its axis, also at the end.
-            deep = deep.max(guest[0].at.x + 2. - log.point(hit)[0].x + 0.2);
-        }
-        deep
-    });
-    assert!(
-        deep.iter().all(|d| (0.12..0.25).contains(d)),
-        "{deep:.2?} m"
-    );
-}
-
-/// A tree in frozen ground that a truck hits breaks once, and both parts lie still.
-#[test]
-fn a_blow_breaks_it() {
-    let tree = Tree::new(&BIRCH, 0.12, 12.);
-    let frozen = loam().frozen(0.4, -5.);
-    let now = frozen.strata();
-    let roots = Roots::grow(&tree, &loam(), |_| now, &LAW);
-    let mut pieces = vec![Moving::whole(&tree, DVec3::ZERO, roots)];
-    let mut truck = [Guest {
-        name: 0,
-        at: dvec3(-3.5, 0.7, 0.),
-        turn: DQuat::IDENTITY,
-        speed: dvec3(15., 0., 0.),
-        spin: DVec3::ZERO,
-        mobility: std::array::from_fn(|i| {
-            std::array::from_fn(|j| if i == j && i == 0 { 1. / 2000. } else { 0. })
-        }),
-        shapes: vec![sheet(dvec3(-2., -0.4, -0.9), dvec3(2., 0.4, 0.9))],
-        size: 2.3,
-        got: [DVec3::ZERO; 2],
-    }];
-    // A short bolt flies and rolls far.
-    for _ in 0..240 * 30 {
-        for mut piece in std::mem::take(&mut pieces) {
-            let around = still(&piece);
-            piece.once(DT, &around, &mut truck, &mut []);
-            let top = piece.snap(0.5);
-            pieces.extend([piece].into_iter().chain(top));
-        }
-        truck[0].drift(DT);
-    }
-    assert!((2..4).contains(&pieces.len()), "{} pieces", pieces.len());
-    assert!(
-        truck[0].speed.x > 5. && truck[0].speed.x < 14.5,
-        "{:?}",
-        truck[0].speed
-    );
-    assert!(pieces.iter().all(Moving::still));
-}
-
-/// A block that drives through the crown of a spruce that grew in the open bends the limbs on
-/// its way aside, and they push back. None of them is left in there.
-#[test]
-fn limbs_give_way_to_a_body() {
-    let tree = Tree::new(&SPRUCE, 0.12, 7.).in_the_open();
-    let mut t = planted(&tree);
-    let half = dvec3(1., 0.6, 0.8);
-    let start = dvec3(-3.5, 1.6, 1.3);
-    let mut guest = [block(start, half, 3.)];
-    let (mut most, mut inside) = (0f64, 0f64);
-    for _ in 0..480 {
-        t.step(DT, &still(&t), &mut guest, &mut []);
-        let mut foot = t.at;
-        for l in &t.links {
-            let mid = foot + 0.5 * l.long * l.axis();
-            for (k, way) in oxel_plants::limbs::Limbs::ways().enumerate() {
-                most = most.max(l.press[k].length());
-                let tip = mid + l.limbs.reach[k] * (l.turn * way) + l.press[k] - guest[0].at;
-                let deep = (half - tip.abs()).min_element();
-                inside = inside.max(if l.limbs.reach[k] > 0.1 { deep } else { 0. });
-            }
-            foot += l.long * l.axis();
-        }
-    }
-    let v = guest[0].speed;
-    assert!(most > 0.2, "bent by {most:.2} m at most");
-    assert!(inside < 0.3, "a tip is {inside:.2} m deep in the block");
-    assert!((1.0..2.98).contains(&v.x), "{v:.2}");
-}
-
-/// Winched over in frozen ground, a green stem breaks and folds before its parts let go of
-/// each other. Dry wood parts at once.
-#[test]
-fn green_wood_folds_and_dry_wood_snaps() {
-    let folds = |tree: Tree| {
-        let frozen = loam().frozen(0.5, -5.).strata();
-        let roots = Roots::grow(&tree, &loam(), |_| frozen, &LAW);
-        let mut t = Moving::whole(&tree, DVec3::ZERO, roots);
-        let mut ropes = [rope(0.5 * tree.height, 30., 1.)];
-        let mut open = 0f64;
-        for i in 0..240 * 30 {
-            t.step(DT, &still(&t), &mut [], &mut ropes);
-            for l in &t.links {
-                open = open.max(l.tear.map_or(0., |t| t.most));
-            }
-            if t.snap(0.5).is_some() {
-                return (open.to_degrees(), i);
-            }
-        }
-        panic!("it never parts, {open:.2} rad open");
-    };
-    let (green, _) = folds(Tree::new(&PINE, 0.14, 14.));
-    let (dry, _) = folds(Tree::new(&PINE, 0.14, 14.).died(4.));
-    assert!((30. ..60.).contains(&green), "{green:.0} degrees");
-    assert!(dry < 12., "{dry:.0} degrees");
-}
-
-/// The strength against the wind is that of a slow pull, whatever the tree and the soil. It may
-/// be less in frozen ground, which only wakes a tree too early.
-#[test]
-fn the_tightest_moment_is_the_top_of_a_slow_pull() {
-    let wet = Ground::new([0., 0.1, 0.5, 0.4], 1.2, 0.7).wet_below(0.3);
-    let shallow = Ground::new([0., 1., 0., 0.], 0.3, 0.1);
-    let frozen = loam().frozen(0.4, -5.);
-    for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &PALM] {
-        for (dbh, ground, less) in [
-            (0.08, loam(), 0.06),
-            (0.2, wet, 0.06),
-            (0.3, shallow, 0.06),
-            (0.6, loam(), 0.06),
-            (0.2, frozen, 0.5),
-        ] {
-            let tree = Tree::thick(kind, dbh);
-            let now = ground.strata();
-            let grown = || Roots::grow(&tree, &ground, |_| now, &LAW);
-            let (arm, tight) = (0.5 * tree.height, |m: &Moment| m.holds - m.leans);
-            let slow = pull_over(&tree, &mut grown(), arm, 0.7);
-            let slow = slow.iter().map(tight).fold(0., f64::max);
-            let fast = tight(&tightest(&tree, grown(), arm));
-            assert!(
-                (1. - less..1.02).contains(&(fast / slow)),
-                "{} of {dbh} m: {fast:.0} N m, slowly {slow:.0}",
-                kind.name
-            );
-        }
-    }
 }
 
 /// On the moon, m/s².

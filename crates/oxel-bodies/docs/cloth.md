@@ -18,8 +18,8 @@ Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubbe
 - `Fabric` and `Sheet` (`src/cloth/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `shell`, `knit`, `sailcloth`, `woven`, `rubber`) and flat or tubular mesh patterns (`Sheet::rectangle`, `disc`, `tube`, `skirt`, `hood`, `cut`).
 - `Weave` (`src/cloth/weave.rs`): thread and cell solver state built from a `Sheet` and `Fabric`.
 - `Cloth` (`src/cloth/piece.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `Pin::fixed`, `Pin::fixed_blended`, `soak`, `rain`, `tear_link`, `cut_segment`, `rests`, `wake`, `revision`, `topology_revision`) interacting with `Solid` / `Form`.
-- `Outfit`, `OutfitLod`, `OutfitEnv`, `OutfitMesh`, `Rig`, `Strands` (`src/cloth/garment.rs`, `src/cloth/rig.rs`, `src/cloth/strand.rs`): high-level dynamic person garments (`Outfit::person`, `tick`, `lay_hem`, `lay_hood`), articulated body collider rigs, and lightweight 1D strand chains.
-- `Clothes` (`src/cloth/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `sync_net`, `lay`, `lay_wet`, `soak`, `rain`, `set_sun`).
+- `Outfit`, `OutfitLod`, `OutfitEnv`, `OutfitMesh`, `Rig`, `Strands` (`src/cloth/garment.rs`, `src/cloth/rig.rs`, `src/cloth/strand.rs`): high-level dynamic person garments (`Outfit::person`, `tick`, `lay_hem`), articulated body collider rigs, and lightweight 1D strand chains.
+- `Clothes` (`src/cloth/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `lay`, `lay_wet`, `soak`, `rain`, `set_sun`).
 - `Net` (`src/cloth/mesh.rs`): smooth render mesh (`Net::new`, `sync`, `lay`, `lay_with_tangents`, `lay_wet`, `uvs`, `hem_edges`).
 
 ## Dependencies
@@ -35,8 +35,6 @@ Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depe
 
 - All unit and integration tests (`gate`, `rest`, `world`): `cargo test -p oxel-bodies`
 - Single integration suite: `cargo test -p oxel-bodies --test cloth_rest`
-- Drape timing and optional software-rendered PNGs: `cargo run --release -p oxel-bodies --example cloth_drape -- ball 32 240 4` (args: `ball|box|pile points hz seconds [image_dir]`)
-- Step-size convergence benchmark (Linux): `cargo run --release -p oxel-bodies --example cloth_pace`
 
 ## Data and sources
 

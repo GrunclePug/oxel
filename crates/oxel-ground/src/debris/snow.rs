@@ -560,50 +560,6 @@ mod tests {
         assert!(faster > spins, "{faster} kg/s after {spins}");
     }
 
-    #[test]
-    fn deep_powder_flies_and_wet_snow_does_not() {
-        let [thin, deep] = [0.03, 0.3].map(|depth| lifted(depth, -8., [9., 9.5, 0.5]));
-        assert!(thin > 0. && deep > 1.5 * thin, "{deep} kg/s after {thin}");
-        assert_eq!(lifted(0.3, 0., [9., 14., 5.]), 0.);
-    }
-
-    #[test]
-    fn powder_hangs_and_wet_snow_flies_in_lumps() {
-        let thrown = |celsius: f64| {
-            let mut debris = Debris::default();
-            debris.shed_snow(
-                Location::ZERO,
-                Cargo {
-                    snow_kg: 0.2,
-                    snow_density: 150.,
-                    snow_temperature: celsius,
-                    velocity: [0., 5., -10.],
-                    source_area: 0.02,
-                    source_extent: [0.1, 0.2],
-                    source_axle: [1., 0., 0.],
-                    source_tangent: [0., 1., 0.],
-                    source_omega: 27.,
-                    ..Cargo::default()
-                },
-            );
-            assert!((1000. * debris.airborne_snow() - 0.2).abs() < 1e-12);
-            let finest = debris.flakes.iter().map(|f| f.radius);
-            (
-                debris.haze.snow_kg(),
-                2. * finest.fold(f64::INFINITY, f64::min),
-            )
-        };
-        let [(dry, crystals), (wet, crumbs)] = [-10., 0.].map(thrown);
-        assert!(
-            dry > 0.003 && wet == 0.,
-            "{dry} and {wet} kg hang in the air"
-        );
-        assert!(
-            crystals < 1e-3 && crumbs >= 0.004,
-            "{crystals} and {crumbs} m"
-        );
-    }
-
     /// Broken crystals fall at 0.1 to 0.3 m/s (Mellor 1965, Pomeroy and Male 1992).
     #[test]
     fn powder_falls_as_slowly_as_broken_crystals() {

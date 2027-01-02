@@ -1,5 +1,4 @@
-//! What a renderer needs of a tree that moved: a mesh that is cut where it broke,
-//! and where each of its points goes.
+//! What a renderer needs of a tree that moved: a mesh cut where it broke, and where that goes.
 use super::piece::Piece;
 use crate::{
     grove::{Name, leaning},
@@ -24,9 +23,8 @@ pub enum Edge {
     Torn,
 }
 
-/// A tree that moved, or a part of one. Make its [`mesh`](Self::mesh) once, and
-/// again when its [`form`](Self::form) is another. Then [`pose`](Self::pose) each
-/// vertex in every frame, or let a shader do the same with the links as bones.
+/// A tree that moved, or a part of one. Make its [`mesh`](Self::mesh) again when its
+/// [`form`](Self::form) is another, and [`pose`](Self::pose) each vertex in every frame.
 #[derive(Clone, Debug)]
 pub struct Drawn {
     pub slot: Slot,
@@ -44,11 +42,9 @@ pub struct Drawn {
     pub ends: [Edge; 2],
     /// What a saw has taken out of it so far.
     pub cuts: super::Cuts,
-    /// What the saw left on the lower and upper ends. A log can have a notch
-    /// at the butt even while somebody makes another cut farther along it.
+    /// What the saw left on the lower and upper ends, also while somebody cuts farther along.
     pub end_cuts: [super::Cuts; 2],
-    /// Radius and depth of the plate and the share of its soil that it has kept,
-    /// once some of it has come out of the ground.
+    /// Radius and depth of a plate that came out, and the share of its soil that it has kept.
     pub plate: Option<[f64; 3]>,
     /// Where the foot of its plate grew, m from the origin, also once it has left.
     pub home: Option<DVec3>,
@@ -58,14 +54,12 @@ pub struct Drawn {
     pub roots: Vec<Root>,
     /// How the lower and the upper end broke. None where it grew or was sawn.
     pub breaks: [Option<Break>; 2],
-    /// Whether roots still hold it, and the shares of them that slid out of the
-    /// soil and that broke.
+    /// Whether roots still hold it, and the shares of them that slid out of the soil and broke.
     pub rooted: bool,
     pub gave: [f64; 2],
     /// How far the stem has yielded where it did most, over what breaks it.
     pub strain: f64,
-    /// Share of the sway of a standing tree, see [`Sway`](crate::sway::Sway), that comes
-    /// on top.
+    /// Share of the sway of a standing tree, see [`Sway`](crate::sway::Sway), that comes on top.
     pub sways: f64,
     pub asleep: bool,
     /// Its turn about the vertical when it still stood.
@@ -76,8 +70,7 @@ pub struct Drawn {
 /// All roots that leave a plate at one place, as one with their section.
 #[derive(Clone, Copy, Debug)]
 pub struct Root {
-    /// Where it leaves the plate and which way it goes, m from the foot, in the axes in which it
-    /// grew. The body of the lowest link carries it.
+    /// Where it leaves the plate and which way it goes, m from the foot, as it grew.
     pub at: DVec3,
     pub out: DVec3,
     pub thick: f64,
@@ -102,8 +95,7 @@ pub struct Break {
 /// A break whose fibres still hold.
 #[derive(Clone, Copy, Debug)]
 pub struct Hinge {
-    /// This joint folds at the saw cut. Its exposed faces follow the
-    /// kerfs already in the mesh.
+    /// It folds at the saw cut, whose faces are in the mesh.
     pub sawn: bool,
     /// How far it is open, and at what angle it parts, rad.
     pub open: f64,
@@ -117,24 +109,20 @@ pub struct Hinge {
 pub struct Held {
     /// Heights on the tree between which it lies.
     pub span: [f64; 2],
-    /// Where its lower end is, and how it turned since it stood as in the mesh, see
-    /// [`Drawn::lay`].
+    /// Where its lower end is, and how it turned since it stood as in the mesh.
     pub at: DVec3,
     pub turn: DQuat,
     /// The same of the body, which grew upright, straight and with one stem.
     pub body: (DVec3, DQuat),
     /// 0 while it stands about as it grew, 1 once it leans far.
     pub lies: f64,
-    /// How much of the bow of the drawn stem is taken out at its lower end, m, and
-    /// how much more with each metre. A stem that leans far is drawn as straight
-    /// as the body is, or an oak would lie half a metre deep in the ground.
+    /// How much of the bow of the drawn stem is taken out at its lower end, m, and with each metre:
+    /// one that leans far is drawn as straight as its body.
     pub bow: [DVec3; 2],
-    /// How far its limbs still reach from the axis in eight directions, m, and how
-    /// far they did.
+    /// How far its limbs still reach from the axis in eight directions, m, and how far they did.
     pub reach: [f64; WAYS],
     pub widest: f64,
-    /// By how much the tips of the limbs on each of these sides are pushed aside by the
-    /// ground, a body or a tree, m, in the axes of the origin.
+    /// How far the tips of the limbs on each side are pushed aside, m, in the axes of the origin.
     pub press: [DVec3; WAYS],
     /// Share of leaves and needle clusters left on this link, 0 to 1.
     pub leaves: f64,
@@ -155,8 +143,7 @@ impl Held {
     }
 }
 
-/// Where the middles of the drawn stem and of its second leader are at even heights. They are
-/// the same where it has but one.
+/// Where the middles of the drawn stem and of its second leader, if any, are at even heights.
 #[derive(Clone, Copy, Debug)]
 pub struct Bow {
     high: f64,
@@ -205,7 +192,7 @@ impl Piece {
             }
         }
         let bones = self.body.links.iter().zip(ends.iter().zip(turns));
-        let links = bones.map(|(l, (at, turn))| {
+        let links = bones.enumerate().map(|(i, (l, (at, turn)))| {
             let span = [l.from, l.from + l.long];
             // Straight from 70 degrees on, as it grew up to 20.
             let lean = (turn * DVec3::Y).y.clamp(-1., 1.).acos().to_degrees();
@@ -222,10 +209,7 @@ impl Piece {
                 press: l.press,
                 leaves: l.leaves,
                 hinge: l.tear.map(|t| Hinge {
-                    sawn: self
-                        .body
-                        .sawn
-                        .is_some_and(|c| (c.height - l.from).abs() < 1e-5),
+                    sawn: self.body.sawn_at(i).is_some(),
                     open: t.open,
                     parts: t.parts,
                     way: t.way,
@@ -236,9 +220,8 @@ impl Piece {
         let out = !self.body.is_rooted() || self.body.plate_lift() > 0.03;
         let plate = self.body.plate.as_ref().filter(|p| out && p.depth > 0.);
         let plate = plate.map(|p| {
-            let kept = self
-                .clod
-                .map_or(1., |c| c.soil.iter().sum::<f64>() / self.dug.max(1e-9));
+            let share = |c: Clod| c.soil.iter().sum::<f64>() / self.past.dug.max(1e-9);
+            let kept = self.past.clod.map_or(1., share);
             [p.radius, p.depth, kept.min(1.)]
         });
         let root = |s: &crate::roots::Strand| Root {
@@ -251,6 +234,7 @@ impl Piece {
             slides: s.slides,
         };
         let strands = self.body.strands().iter().filter(|_| plate.is_some());
+        let end_cuts = self.end_cuts.each_ref();
         let mut drawn = Drawn {
             slot,
             name: self.name,
@@ -260,21 +244,15 @@ impl Piece {
             links: links.collect(),
             fronds,
             ends: self.ends,
-            cuts: self
-                .sawing
-                .as_ref()
-                .map_or_else(Default::default, |w| w.cuts),
-            end_cuts: self
-                .end_cuts
-                .each_ref()
-                .map(|cut| cut.as_deref().copied().unwrap_or_default()),
+            cuts: self.sawing.as_ref().map(|w| w.cuts).unwrap_or_default(),
+            end_cuts: end_cuts.map(|cut| cut.as_deref().copied().unwrap_or_default()),
             plate,
             home: self.body.plate.as_ref().map(|p| p.home),
-            clod: self.clod,
+            clod: self.past.clod,
             roots: strands.map(root).collect(),
             breaks: self.breaks,
             rooted: self.body.is_rooted(),
-            gave: self.gave,
+            gave: self.past.gave,
             strain: self.body.strain()[1],
             sways: self.felt(self.owes)[1],
             asleep: self.asleep,
@@ -302,8 +280,7 @@ fn lay(links: &mut [Held], yaw: f64, leans: [f64; 2], bow: &Bow, [across, up]: [
             turn * (leans * (up + yaw * (stands * bow)) - up)
         };
         let [low, high] = [beside(from, bows[0]), beside(to, bows[1])];
-        // It begins where the one below ends, also in a fold between one that stands and one
-        // that lies, and comes back to its body towards the top.
+        // It begins where the one below ends, and comes back to its body towards the top.
         let gap = below.map_or(DVec3::ZERO, |b| b - low);
         let back = (to - from) / (top - from).max(1e-9);
         let way = high - low + long * (turn * DVec3::Y);
@@ -316,9 +293,8 @@ fn lay(links: &mut [Held], yaw: f64, leans: [f64; 2], bow: &Bow, [across, up]: [
 }
 
 impl Drawn {
-    /// Lays the stem of a mesh along the body. That stem leans and winds as the tree grew, and is
-    /// straight once it lies, as the body is. `bow` belongs to the tree of the mesh, whose corners
-    /// are drawn so many times as far across and as high.
+    /// Lays the stem of a mesh along the body, as it grew or straight once it lies. `bow` is of the
+    /// tree of the mesh, whose corners are drawn so many times as far across and as high.
     pub fn lay(&mut self, bow: &Bow, stretch: [f64; 2]) {
         lay(&mut self.links, self.yaw, self.leans, bow, stretch);
     }
@@ -330,8 +306,7 @@ impl Drawn {
     pub fn sawing(&self) -> bool {
         !self.cuts.is_empty() || self.end_cuts.iter().any(|c| !c.is_empty())
     }
-    /// Only the wood touched by the saw. The renderer can keep it while
-    /// the branches bend, and update it when the nose moves a millimetre.
+    /// Only the wood touched by the saw, to keep it while the branches bend.
     pub fn saw_form(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut sum = std::hash::DefaultHasher::new();
@@ -347,15 +322,10 @@ impl Drawn {
                     continue;
                 };
                 let [x, z] = c.way;
-                for v in [c.height, x, z, c.climbs, c.bank, c.depth, c.strap, c.kerf] {
-                    mark(v);
-                }
-                for v in c.other.unwrap_or([-1.; 2]) {
-                    mark(v);
-                }
-                for v in c.tip.unwrap_or([0.; 2]) {
-                    mark(v);
-                }
+                let own = [c.height, x, z, c.climbs, c.bank, c.depth, c.strap, c.kerf];
+                own.into_iter().for_each(&mut mark);
+                c.other.unwrap_or([-1.; 2]).into_iter().for_each(&mut mark);
+                c.tip.unwrap_or([0.; 2]).into_iter().for_each(&mut mark);
             }
         }
         for b in self.breaks {
@@ -363,27 +333,22 @@ impl Drawn {
         }
         sum.finish()
     }
-    /// Another number whenever the mesh is another: something broke, or soil fell
-    /// off.
+    /// Another number whenever the mesh is another: something broke, or soil fell off.
     pub fn form(&self) -> u64 {
-        let mut sum = u64::from(self.looks);
-        for z in self.span() {
-            sum = hash(sum as u32 ^ (sum >> 32) as u32, (z as f32).to_bits());
-        }
-        let mut add = |v: f64, step: f64| {
-            sum = hash(sum as u32 ^ (sum >> 32) as u32, (v / step) as i32 as u32)
-        };
-        self.ends.into_iter().for_each(|e| add(e as u8 as f64, 1.));
-        let limbs = self.links.iter().flat_map(|l| l.reach);
-        limbs.for_each(|r| add(r, 0.2));
-        add(self.plate.map_or(-1., |[.., kept]| kept), 0.125);
+        let kept = self.plate.map_or(-1., |[.., kept]| kept);
+        let limbs = self.links.iter().flat_map(|l| l.reach).map(|r| r / 0.2);
+        let steps = self.ends.into_iter().map(|e| e as u8 as f64).chain(limbs);
+        let steps = steps.chain([kept / 0.125]).map(|v| v as i32 as u32);
+        let marks = self.span().into_iter().map(|z| (z as f32).to_bits());
+        let add = |sum: u64, mark| hash(sum as u32 ^ (sum >> 32) as u32, mark);
+        let sum = marks.chain(steps).fold(u64::from(self.looks), add);
         if self.sawing() {
-            sum ^= self.saw_form();
+            sum ^ self.saw_form()
+        } else {
+            sum
         }
-        sum
     }
-    /// Its triangles in metres, standing at the origin as it grew. What broke off
-    /// is not there.
+    /// Its triangles in metres, standing at the origin as it grew, without what broke off.
     pub fn mesh(&self, detail: Detail, dress: Dress) -> Vec<Part> {
         let [low, high] = self.span();
         // An end that grew keeps what sticks out: the flare under the ground.
@@ -395,8 +360,8 @@ impl Drawn {
             let bow = Bow::new(&self.tree, self.looks);
             Some(Timber::of(&parts).cut(self, &bow, [1.; 2], detail, Default::default()))
         } else {
-            (grew != [true; 2])
-                .then(|| Timber::of(&parts).between([low as f32, high as f32], self.ends))
+            let between = || Timber::of(&parts).between([low as f32, high as f32], self.ends);
+            (grew != [true; 2]).then(between)
         };
         let yaw = DQuat::from_rotation_y(self.yaw);
         for part in &mut parts {
@@ -406,20 +371,14 @@ impl Drawn {
                     return wood.is_none();
                 }
                 let hangs = f64::from(v[0].hangs);
-                let sum = v.iter().fold(DVec3::ZERO, |s, v| {
-                    s + DVec3::from_array(v.position.map(f64::from))
-                });
-                (from..=to).contains(&hangs) && self.reaches(hangs, yaw * sum / 3.)
+                let at = v
+                    .iter()
+                    .map(|v| DVec3::from_array(v.position.map(f64::from)));
+                let middle = yaw * at.sum::<DVec3>() / 3.;
+                (from..=to).contains(&hangs) && self.reaches(hangs, middle)
             };
-            part.indices = part
-                .indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .filter(left)
-                .flatten()
-                .copied()
-                .collect();
+            let faces = part.indices.as_chunks::<3>().0.iter();
+            part.indices = faces.filter(left).flatten().copied().collect();
             if wood.is_some() && !part.indices.is_empty() {
                 // No unused copy of the uncut stem in a surviving branch.
                 part.compact();
@@ -442,17 +401,18 @@ impl Drawn {
                 continue;
             }
             let stand = Stand::new(&self.tree, self.looks);
-            for second in [false, true] {
-                if second && !stand.is_forked_at(z) {
-                    continue;
-                }
+            let leaders = [false, true]
+                .into_iter()
+                .filter(|s| !s || stand.is_forked_at(z));
+            for second in leaders {
                 let (middle, radius) = stand.leader_at(second, z);
                 let mut face = wound(2. * radius, self.looks ^ u32::from(up));
+                let middle = middle.map(|x| x as f32);
+                let turn = |[x, y, z]: [f32; 3]| if up { [x, y, z] } else { [x, -y, -z] };
                 for v in &mut face.vertices {
-                    let turn = |[x, y, z]: [f32; 3]| if up { [x, y, z] } else { [x, -y, -z] };
-                    let p = DVec3::from_array(middle).as_vec3()
-                        + glam::Vec3::from_array(turn(v.position));
-                    (v.position, v.normal, v.hangs) = (p.to_array(), turn(v.normal), z as f32);
+                    let p = turn(v.position);
+                    v.position = std::array::from_fn(|k| middle[k] + p[k]);
+                    (v.normal, v.hangs) = (turn(v.normal), z as f32);
                 }
                 parts.push(face);
             }
@@ -460,8 +420,7 @@ impl Drawn {
         parts.retain(|p| !p.indices.is_empty());
         parts
     }
-    /// Whether the limbs at a height are still as long as to `p`, in the axes in
-    /// which it grew.
+    /// Whether the limbs at a height are still as long as to `p`, in the axes in which it grew.
     fn reaches(&self, hangs: f64, p: DVec3) -> bool {
         let link = &self.links[self.link(hangs)];
         let way = (p.z.atan2(p.x) / (2. * PI) * WAYS as f64).round() as i32;
@@ -473,8 +432,7 @@ impl Drawn {
         let above = self.links.partition_point(|l| l.span[1] <= hangs);
         above.min(self.links.len() - 1)
     }
-    /// The two links that carry what hangs at a height, and their shares. So a
-    /// bend is round, where the links have a kink.
+    /// The two links that carry what hangs at a height, and their shares, so that a bend is round.
     pub fn bones(&self, hangs: f64) -> [(usize, f64); 2] {
         let i = self.link(hangs);
         let [from, to] = self.links[i].span;

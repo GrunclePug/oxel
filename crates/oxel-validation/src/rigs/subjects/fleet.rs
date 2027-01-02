@@ -524,26 +524,6 @@ struct RideOutcome {
     rear_load_end: f64,
     rear_rim_end: f64,
     end_speed: f64,
-    #[cfg(test)]
-    fell_at: Option<f64>,
-    #[cfg(test)]
-    max_speed: f64,
-    #[cfg(test)]
-    rear_torque_end: f64,
-    #[cfg(test)]
-    rear_tract_end: f64,
-    #[cfg(test)]
-    rear_grounded_frac: f64,
-    #[cfg(test)]
-    rpm_end: f64,
-    #[cfg(test)]
-    gear_end: i32,
-    #[cfg(test)]
-    gas_end: f64,
-    #[cfg(test)]
-    material_end: u32,
-    #[cfg(test)]
-    lean_max_deg: f64,
 }
 
 impl RideOutcome {
@@ -614,26 +594,6 @@ fn ride_start_map(
     let mut end_speed = 0_f64;
     let mut rear_rim_end = 0_f64;
     let mut rear_load_end = 0_f64;
-    #[cfg(test)]
-    let mut fell_at = None;
-    #[cfg(test)]
-    let mut max_speed = 0_f64;
-    #[cfg(test)]
-    let mut lean_max_deg = 0_f64;
-    #[cfg(test)]
-    let mut rear_torque_end = 0_f64;
-    #[cfg(test)]
-    let mut rear_tract_end = 0_f64;
-    #[cfg(test)]
-    let mut rear_grounded_n = 0_f64;
-    #[cfg(test)]
-    let mut rpm_end = 0_f64;
-    #[cfg(test)]
-    let mut gas_end = 0_f64;
-    #[cfg(test)]
-    let mut material_end = 0_u32;
-    #[cfg(test)]
-    let mut gear_end = 0_i32;
 
     for k in 0..steps {
         let t = k as f64 * dt;
@@ -657,11 +617,6 @@ fn ride_start_map(
         );
         let v = &guest.vehicle;
         let spd = ahead(v);
-        #[cfg(test)]
-        {
-            max_speed = max_speed.max(spd);
-            lean_max_deg = lean_max_deg.max(v.lean()[0].abs().to_degrees());
-        }
         if t >= 1. && v.chassis_grounded {
             chassis_ground_s += dt;
         }
@@ -670,35 +625,16 @@ fn ride_start_map(
         let rear = &v.wheels[rear_idx];
         front_sink_max = front_sink_max.max(front.sinkage);
         rear_sink_max = rear_sink_max.max(rear.sinkage);
-        #[cfg(test)]
-        {
-            material_end = rear.material;
-            gear_end = v.power.drive.gear;
-        }
 
         if k >= tail_start {
             tail_n += 1.;
             end_speed += spd;
             rear_rim_end += rear.omega * rear.mount.tyre.radius;
             rear_load_end += rear.normal_load;
-            #[cfg(test)]
-            {
-                rear_torque_end += rear.torque;
-                rear_tract_end += rear.tractive_force;
-                if rear.grounded {
-                    rear_grounded_n += 1.;
-                }
-                rpm_end += v.power.drive.crank * 30. / std::f64::consts::PI;
-                gas_end += v.feels.gas;
-            }
         }
 
         if !v.is_sound() || v.fallen || v.up()[1] < 0.35 {
             fell = true;
-            #[cfg(test)]
-            {
-                fell_at = Some(t);
-            }
             break;
         }
     }
@@ -713,26 +649,6 @@ fn ride_start_map(
         rear_load_end: rear_load_end / div,
         rear_rim_end: rear_rim_end / div,
         end_speed: end_speed / div,
-        #[cfg(test)]
-        fell_at,
-        #[cfg(test)]
-        max_speed,
-        #[cfg(test)]
-        rear_torque_end: rear_torque_end / div,
-        #[cfg(test)]
-        rear_tract_end: rear_tract_end / div,
-        #[cfg(test)]
-        rear_grounded_frac: rear_grounded_n / div,
-        #[cfg(test)]
-        rpm_end: rpm_end / div,
-        #[cfg(test)]
-        gear_end,
-        #[cfg(test)]
-        gas_end: gas_end / div,
-        #[cfg(test)]
-        material_end,
-        #[cfg(test)]
-        lean_max_deg,
     }
 }
 
@@ -858,67 +774,5 @@ fn rough_start_map_cars(bench: &mut Bench) {
             value,
             25. ..=180.,
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Run all 24 motorcycle rides and print a per-ride diagnostic table of
-    /// what a rider sees on each stuck ride.
-    #[test]
-    #[ignore = "slow 24-ride diagnostic (~6 min); run with --ignored --nocapture"]
-    fn diagnose_motorcycle_24() {
-        let dt = tick();
-        println!(
-            "{:<4} {:>4} {:>6} {:>4} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>5} {:>4} {:>5} {:>4} {:<16}",
-            "site",
-            "gas%",
-            "dist",
-            "fell",
-            "at_s",
-            "vmax",
-            "vend",
-            "fsink",
-            "rsink",
-            "ch_s",
-            "rim_v",
-            "trq",
-            "tract",
-            "rload",
-            "rgrd",
-            "rpm",
-            "ease",
-            "cause"
-        );
-        for (throttle, pct) in [(0.6, 60_u32), (0.3, 30_u32)] {
-            for (site, r) in run_motorcycle_batch(throttle, dt) {
-                let at_s = r
-                    .fell_at
-                    .map_or_else(|| "-".to_string(), |t| format!("{t:.1}"));
-                println!(
-                    "{site:<4} {pct:>4} {:>6.2} {:>4} {at_s:>5} {:>6.2} {:>6.2} {:>6.3} {:>6.3} {:>6.2} {:>6.2} {:>6.1} {:>6.0} {:>5.0} {:>4.2} {:>5.0} {:>4.2} {:<16} mat={} g={} lean={:.0}",
-                    r.dist,
-                    if r.fell { "Y" } else { "N" },
-                    r.max_speed,
-                    r.end_speed,
-                    r.front_sink_max,
-                    r.rear_sink_max,
-                    r.chassis_ground_s,
-                    r.rear_rim_end,
-                    r.rear_torque_end,
-                    r.rear_tract_end,
-                    r.rear_load_end,
-                    r.rear_grounded_frac,
-                    r.rpm_end,
-                    r.gas_end,
-                    r.cause(),
-                    r.material_end,
-                    r.gear_end,
-                    r.lean_max_deg,
-                );
-            }
-        }
     }
 }

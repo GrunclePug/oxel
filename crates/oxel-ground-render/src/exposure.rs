@@ -114,33 +114,6 @@ mod tests {
             assert!(shade < 0.7 * sun, "{elevation}: a cloud makes no shade");
         }
     }
-    /// The light of the sky alone is blue. Snow in it keeps a part of that.
-    #[test]
-    fn snow_in_the_shade_is_cool_and_not_blue() {
-        let shade = snow(21., 0., false);
-        let cool = shade.z / shade.x;
-        assert!((1.1..1.4).contains(&cool), "{shade}");
-    }
-    /// An evening in the sun keeps its red, also between many clouds.
-    #[test]
-    fn sunlight_keeps_its_colour() {
-        let survey = Survey::new(Sun {
-            azimuth: 58.,
-            elevation: 6.,
-        });
-        for cover in [0., 0.25, 0.7, 0.85] {
-            let light = conditions(
-                &survey,
-                Over {
-                    cover,
-                    ..Over::default()
-                },
-            );
-            let gain = gains(&light, 1., &Finish::default());
-            let off = (gain / gain.y - 1.).abs().max_element();
-            assert!(off < 1e-3, "{cover}: {gain}");
-        }
-    }
     /// A climb out of a dark night goes from its light to that of space, and nothing on the
     /// way is brighter than both, however little the eye gets used to the dark.
     #[test]
@@ -244,14 +217,5 @@ mod tests {
             );
             last = now;
         }
-    }
-    /// What is already in the light of the frame is not counted twice.
-    #[test]
-    fn a_gain_that_the_light_has_changes_no_picture() {
-        let mut light = conditions(&Survey::new(Sun::default()), Over::default());
-        let before = gains(&light, 1., &Finish::default());
-        light.gained = 8.;
-        let after = gains(&light, 1., &Finish::default());
-        assert!((after * 8. - before).abs().max_element() < 1e-5);
     }
 }

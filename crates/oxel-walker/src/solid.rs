@@ -6,8 +6,7 @@ use oxel_systems::{
 };
 use std::sync::LazyLock;
 
-/// Part of a body, so far over the hips and to the left. A chest gives way by a metre for
-/// each 26 kN, from memory of tests on the dead by Kroell.
+/// A part of a body over the hips. A chest gives a metre for each 26 kN, from memory (Kroell).
 pub(crate) fn part(shape: Shape, above: f64, left: f64) -> Piece {
     Piece::new(shape).at([left, above, 0.]).gives(Gives {
         stiff: 26e3,
@@ -17,9 +16,7 @@ pub(crate) fn part(shape: Shape, above: f64, left: f64) -> Piece {
 }
 /// Half as wide as somebody is who stands there.
 pub(crate) const GIRTH: f64 = 0.21;
-/// Upright and round, so that nobody catches on an edge. The hips are 0.95 m over the
-/// soles. What is lower than half a metre their feet step onto, so for bodies they begin
-/// there. Nobody can stand on a trunk.
+/// Upright and round. Feet step onto what is lower than half a metre. Nobody stands on a trunk.
 fn upright(low: f64, top: f64) -> Pieces {
     let from = |bottom| {
         let capsule = Shape::Capsule {

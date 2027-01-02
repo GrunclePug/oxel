@@ -43,12 +43,12 @@ pub struct Rolling {
     pub patch_angle: f64,
 }
 
-/// A wheel-to-solid contact witness in chart axes.
+/// A wheel or chassis contact with a solid in chart axes.
 #[derive(Clone, Copy, Debug)]
 pub struct SolidHit {
-    /// Witness on the obstacle relative to the wheel hub, m.
+    /// Witness on the obstacle relative to the hub or chassis reference, m.
     pub arm: Vec3,
-    /// Outward unit normal of the obstacle, pointing towards the wheel.
+    /// Outward unit normal of the obstacle, pointing towards the vehicle.
     pub normal: Vec3,
     /// Obstacle index if mobile, `None` if immovable.
     pub body: Option<usize>,
@@ -75,6 +75,11 @@ pub trait Obstacles: Send + Sync {
     fn moves(&self) -> bool {
         false
     }
+    /// Can a piece moving this tick reach the box? A loose piece at rest
+    /// still counts for [`Self::moves`]. It need not wake a parked vehicle.
+    fn moving_near(&self, at: Location, reach: f64) -> bool {
+        self.moves() && self.near(at, reach)
+    }
     /// Advance predicted mobile-body poses to fraction `alpha` in `[0, 1]` of this tick.
     fn advance(&self, _alpha: f64) {}
     /// For each piece within `travel` metres of the rubber, give its witness
@@ -87,6 +92,17 @@ pub trait Obstacles: Send + Sync {
         travel: f64,
         send: &mut dyn FnMut(SolidHit),
     );
+    /// Obstacles whose owner leaves the chassis to this solver too. Send the witness
+    /// relative to the body reference and the signed gap to its shell, in metres.
+    fn hull(
+        &self,
+        _at: Location,
+        _turn: oxel_systems::math::Quat,
+        _shell: &[[Vec3; 2]],
+        _travel: f64,
+        _send: &mut dyn FnMut(SolidHit, f64),
+    ) {
+    }
     /// Deliver an impulse (N s) applied to mobile obstacle `body` at `point` along `normal`,
     /// returning the resulting angular velocity change (rad/s).
     fn push(&self, _body: usize, _point: Location, _normal: Vec3, _impulse: Vec3) -> Vec3 {

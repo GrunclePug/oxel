@@ -1,5 +1,13 @@
 //! Restore only with the same ordered deck identities as the saved world.
-use crate::Person;
+use crate::{
+    Person,
+    climb::Mount,
+    effort::{Effort, Exertion, Run},
+    fall::Fall,
+    person::len,
+    step::Preparation,
+    swim::Breaks,
+};
 use oxel_systems::state::{self, invalid};
 use std::io;
 
@@ -8,7 +16,7 @@ const VERSION: u16 = 8;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Pace {
     height: f64,
-    exertion: crate::effort::Exertion,
+    exertion: Exertion,
 }
 
 impl Pace {
@@ -21,20 +29,17 @@ impl Pace {
     fn restore(self, p: &mut Person, scaled: bool) {
         p.stature.height = self.height;
         p.exertion = self.exertion;
-        // WALK 7 and FALL 2 saved the distance pace in the length of
-        // the stick, except when the player was wading or swimming.
+        // WALK 7 and FALL 2 saved the distance pace in the length of the stick.
         if scaled
             && p.intent.run
             && !p.intent.crouch
             && !p.wades
             && !p.floating
-            && p.run_mode() == crate::effort::Run::Distance
+            && p.run_mode() == Run::Distance
         {
             let pace = ((p.effort.critical() + 0.07) / p.build.run).min(1.);
-            let length = p.intent.go[0].hypot(p.intent.go[1]);
-            // A longer stick is necessarily raw, e.g. the first
-            // tick out of deep ground. For shorter sticks the old
-            // rows only retained the ground after the step.
+            let length = len(p.intent.go);
+            // A longer stick is raw, as in the first tick out of deep ground.
             if pace > 0. && length <= pace + 1e-12 {
                 p.intent.go = p.intent.go.map(|v| v / pace.max(length));
             }
@@ -73,8 +78,7 @@ fn check(p: &Person) -> io::Result<()> {
 
 pub fn encode(p: &Person) -> io::Result<Vec<u8>> {
     check(p)?;
-    // Keep the ordinary WALK row readable on its own. A fall also needs the previous
-    // water opening so a restart neither repeats nor cuts off the splash.
+    // A fall also needs the previous water opening, or a restart repeats the splash.
     if let Some(fall) = &p.fall {
         return state::encode(*b"FALL", 4, &(p, fall, p.body_entry.next(), Pace::of(p)));
     }
@@ -85,10 +89,9 @@ pub fn encode(p: &Person) -> io::Result<Vec<u8>> {
     )
 }
 
-/// Old rows saved even untouched speed limits. Move those two defaults
-/// along with a new walker, without discarding a player's tuning.
+/// Old rows saved even untouched speed limits. Move those two defaults along.
 fn previous(mut p: Person) -> Person {
-    let e = crate::effort::Effort::default();
+    let e = Effort::default();
     if p.effort.lasting == 13. {
         p.effort.lasting = e.lasting;
     }
@@ -101,23 +104,31 @@ fn previous(mut p: Person) -> Person {
     p
 }
 
+/// What WALK 5 saved. Each later row added to its end.
+type Steps = (Person, Option<Mount>, Preparation);
+fn walks((mut p, mount, prep): Steps, swing: f64) -> Person {
+    p.mount = mount;
+    p.prep = Preparation { swing, ..prep };
+    p
+}
+
 pub fn decode(bytes: &[u8]) -> io::Result<Person> {
-    let p = if bytes.starts_with(b"FALL") {
+    const WALK: [u8; 4] = *b"WALK";
+    const FALL: [u8; 4] = *b"FALL";
+    let p = if bytes.starts_with(&FALL) {
         let (mut p, entry) = if let Ok((mut p, fall, entry, pace)) =
-            state::decode::<(Person, Box<crate::fall::Fall>, crate::swim::Breaks, Pace)>(
-                *b"FALL", 4, bytes,
-            ) {
+            state::decode::<(Person, Box<Fall>, Breaks, Pace)>(FALL, 4, bytes)
+        {
             pace.restore(&mut p, false);
             p.fall = Some(fall);
             (p, entry)
         } else if let Ok(((mut p, _, entry, pace), scaled)) =
-            paced::<(Person, bool, crate::swim::Breaks, Pace)>(*b"FALL", 3, bytes)
+            paced::<(Person, bool, Breaks, Pace)>(FALL, 3, bytes)
         {
             pace.restore(&mut p, scaled);
             (p, entry)
         } else {
-            let (p, _, entry): (Person, bool, crate::swim::Breaks) =
-                state::decode(*b"FALL", 1, bytes)?;
+            let (p, _, entry): (Person, bool, Breaks) = state::decode(FALL, 1, bytes)?;
             (previous(p), entry)
         };
         if p.fall.is_none() {
@@ -125,44 +136,20 @@ pub fn decode(bytes: &[u8]) -> io::Result<Person> {
         }
         p.body_entry = entry;
         p
-    } else if let Ok(((mut p, mount, prep, swing, pace), scaled)) = paced::<(
-        Person,
-        Option<crate::climb::Mount>,
-        crate::step::Preparation,
-        f64,
-        Pace,
-    )>(*b"WALK", VERSION, bytes)
+    } else if let Ok((((steps, swing), pace), scaled)) =
+        paced::<((Steps, f64), Pace)>(WALK, VERSION, bytes)
     {
+        let mut p = walks(steps, swing);
         pace.restore(&mut p, scaled);
-        p.mount = mount;
-        p.prep = crate::step::Preparation { swing, ..prep };
         p
-    } else if let Ok((mut p, mount, prep, swing)) = state::decode::<(
-        Person,
-        Option<crate::climb::Mount>,
-        crate::step::Preparation,
-        f64,
-    )>(*b"WALK", 6, bytes)
-    {
-        p.mount = mount;
-        p.prep = crate::step::Preparation { swing, ..prep };
-        previous(p)
-    } else if let Ok((mut p, mount, prep)) = state::decode::<(
-        Person,
-        Option<crate::climb::Mount>,
-        crate::step::Preparation,
-    )>(*b"WALK", 5, bytes)
-    {
-        p.mount = mount;
-        p.prep = prep;
-        previous(p)
-    } else if let Ok((mut p, mount)) =
-        state::decode::<(Person, Option<crate::climb::Mount>)>(*b"WALK", 4, bytes)
-    {
-        p.mount = mount;
-        previous(p)
+    } else if let Ok((steps, swing)) = state::decode(WALK, 6, bytes) {
+        previous(walks(steps, swing))
+    } else if let Ok(steps) = state::decode(WALK, 5, bytes) {
+        previous(walks(steps, 0.))
+    } else if let Ok((p, mount)) = state::decode(WALK, 4, bytes) {
+        previous(Person { mount, ..p })
     } else {
-        previous(state::decode(*b"WALK", 3, bytes)?)
+        previous(state::decode(WALK, 3, bytes)?)
     };
     check(&p)?;
     Ok(p)
@@ -329,9 +316,7 @@ fn a_saved_distance_run_needs_only_one_speed_limit() -> io::Result<()> {
     assert_eq!(loaded.intent.go, q.intent.go);
     assert_eq!(loaded.body_entry, resumed.body_entry);
     assert!(loaded.lies());
-    // The old host received a speed fraction and no gesture. A short
-    // sprint stick and a distance run could be identical. Preserve
-    // the fraction as a direct movement request until new input.
+    // The old host sent a speed fraction and no gesture: keep it as a request until new input.
     let mut remote = Person::new(oxel_ground::Location::ZERO, 0.);
     remote.intent = p.intent;
     let raw = state::encode(

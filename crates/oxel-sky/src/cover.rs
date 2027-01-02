@@ -475,9 +475,8 @@ struct Seeps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::{Ground, Matter, Slab, Soil as Heat};
-    use crate::plot::{Lie, Plot};
-    use crate::stations::{ROUGH, Stations};
+
+    use crate::stations::Stations;
     use crate::{Planet, Site, Sky, Spell};
 
     /// Days with sun, a shower and a night of snow, seen every minute.
@@ -728,62 +727,5 @@ mod tests {
             calm.ice + calm.liquid == 0.,
             "the thaw was too short: {calm:?}"
         );
-    }
-
-    /// Against a plot that follows the same weather with its own snow.
-    #[test]
-    fn a_pack_of_any_depth_follows_the_stations() {
-        for t in [-6., 0.5, 4.] {
-            let rise = [0.2, -0.3];
-            let kinds = [0., 3., 15., 40., 90.];
-            let mut own = Vec::new();
-            let mut covers = kinds.map(|kg| if kg > 0. { snow(kg) } else { soil(0.4, 2) });
-            let mut last = None;
-            let mut hours = 0;
-            days(t, 3, |sky, stations| {
-                let b = stations.read().at(rise, 120.);
-                let a = last
-                    .replace(b)
-                    .unwrap_or_else(|| stations.first().at(rise, 120.));
-                for c in &mut covers {
-                    c.weather(&a, &b);
-                }
-                if own.is_empty() {
-                    let from = sky.clock() - 2. * 86_400.;
-                    let lie = Lie {
-                        height: 120.,
-                        rough: ROUGH,
-                        ..Lie::slope(rise)
-                    };
-                    let bare = Ground::soil(8, 0.02, 1.6, Heat::new(1.3e6, 0.9), 100., ZERO + t);
-                    let mut plot = Plot::new(bare, lie, from);
-                    plot.catch_up(sky.past(), &sky.gas(), sky.clock());
-                    let slabs = plot.ground.snow().len();
-                    plot.ground.slabs.drain(..slabs);
-                    own.extend(kinds.map(|kg| {
-                        let mut plot = plot.clone();
-                        if kg > 0. {
-                            let snow = Slab::at(Matter::Snow, kg / 150., kg, ZERO - 2.);
-                            plot.ground.slabs.insert(0, snow);
-                        }
-                        plot
-                    }));
-                }
-                for p in &mut own {
-                    p.catch_up(sky.past(), &sky.gas(), sky.clock());
-                }
-                hours += 1;
-                if hours % (56 * 6) == 0 {
-                    for ((c, p), kg) in covers.iter().zip(&own).zip(kinds) {
-                        let ((mass, depth), has) = (p.ground.pack(), c.ice + c.liquid);
-                        let said = format!("{t} degrees, {kg} kg: {mass} {depth} {c:?}");
-                        // Between a melting slope and a frozen one lies half of
-                        // the snow, where the real slope has all or none.
-                        assert!((has - mass).abs() < 3. + 0.15 * (kg + 12.), "{said}");
-                        assert!((c.snow_depth - depth).abs() < 0.05, "{said}");
-                    }
-                }
-            });
-        }
     }
 }

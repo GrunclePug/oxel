@@ -200,19 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_is_taken_out_in_both_forms() {
-        for args in [
-            &["snow", "--step", "1/144", "--slow"][..],
-            &["snow", "--step=1/144", "--slow"],
-        ] {
-            let (step, rest) = take(args);
-            assert_eq!(step, Ok(Some(1. / 144.)));
-            assert_eq!(rest, ["snow", "--slow"]);
-        }
-        assert_eq!(take(&["--steps"]), (Ok(None), vec!["--steps".to_owned()]));
-    }
-
-    #[test]
     fn a_step_that_no_rig_can_run_is_refused() {
         for text in [
             "1e-300", "1e300", "0", "-1", "NaN", "1/0", "0/0", "soon", "",

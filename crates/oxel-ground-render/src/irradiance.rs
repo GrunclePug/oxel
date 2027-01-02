@@ -1,14 +1,14 @@
 //! Directional moments of the incident diffuse field. The sky and ground
 //! illuminate tilted faces as well as an upward-facing patch. The irradiance
 //! and directional weights are linear in the two weather end points.
-use super::{daylight::Survey, deck::land, gpu::Gpu};
+use super::{daylight::Survey, deck::land, gpu::Gpu, make, skylight::overcast};
 use glam::{DVec3, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 use half::f16;
 use std::{
     f64::consts::{PI, TAU},
     sync::LazyLock,
 };
-use wgpu::*;
+use wgpu::{Texture, TextureView};
 
 pub(super) const SIZE: usize = 33;
 pub(super) const AREA: usize = SIZE * SIZE;
@@ -52,10 +52,7 @@ fn directions(ground: DVec3, radiance: impl Fn(DVec3) -> DVec3, rings: usize) ->
 }
 
 fn integrate(rays: &[Source], normal: Vec3) -> Moments {
-    let mut irradiance = Vec3::ZERO;
-    let mut first = Vec3::ZERO;
-    let mut diag = Vec3::ZERO;
-    let mut cross = Vec3::ZERO;
+    let [mut irradiance, mut first, mut diag, mut cross] = [Vec3::ZERO; 4];
     for ray in rays {
         let d = ray.direction;
         let cos = normal.dot(d);
@@ -132,13 +129,8 @@ pub struct SkyDipole {
 /// Level irradiance and the vertical irradiances towards and away from `sun_h`.
 pub(super) fn sides(sun_h: [f64; 2], radiance: impl Fn(DVec3) -> DVec3) -> [DVec3; 3] {
     let rays = directions(DVec3::ZERO, radiance, RINGS);
-    let mut level = DVec3::ZERO;
-    let mut plus = DVec3::ZERO;
-    let mut minus = DVec3::ZERO;
-    for ray in &rays {
-        if ray.direction.y <= 0. {
-            continue;
-        }
+    let [mut level, mut plus, mut minus] = [DVec3::ZERO; 3];
+    for ray in rays.iter().filter(|ray| ray.direction.y > 0.) {
         let flux = ray.flux.as_dvec3();
         level += flux * f64::from(ray.direction.y);
         let h = f64::from(ray.direction.x) * sun_h[0] + f64::from(ray.direction.z) * sun_h[1];
@@ -220,21 +212,14 @@ impl Standing {
         let clear = site.sky + site.column.beam() * f64::from(site.sun.y);
         let sun = site.sun.as_dvec3();
         let made = Self {
-            texture: gpu.device.create_texture(&TextureDescriptor {
-                label: Some("Incident irradiance and angular moments"),
-                size: Self::SIZE,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            }),
+            texture: make::table(
+                &gpu.device,
+                "Incident irradiance and angular moments",
+                [SIZE, SIZE, LAYERS],
+            ),
             bare: [
                 moments(clear, |w| site.column.sky(w.y, w.dot(sun).clamp(-1., 1.))),
-                moments(site.cloud, |w| {
-                    site.cloud * (3. * (1. + 2. * w.y) / (7. * PI))
-                }),
+                moments(site.cloud, |w| site.cloud * overcast(w.y)),
             ],
             falls: [clear, site.cloud],
             snow: 0.,
@@ -242,11 +227,6 @@ impl Standing {
         made.write(gpu);
         made
     }
-    const SIZE: Extent3d = Extent3d {
-        width: SIZE as u32,
-        height: SIZE as u32,
-        depth_or_array_layers: LAYERS as u32,
-    };
     pub fn view(&self) -> TextureView {
         self.texture.create_view(&Default::default())
     }
@@ -258,28 +238,20 @@ impl Standing {
         }
     }
     fn write(&self, gpu: &Gpu) {
-        let mut out = vec![[0; 4]; AREA * LAYERS];
+        let mut out = vec![[f16::ZERO; 4]; AREA * LAYERS];
         for (sky, (bare, falls)) in self.bare.iter().zip(self.falls).enumerate() {
             for (i, bare) in bare.iter().enumerate() {
                 let more = snowed(i, falls, self.snow);
                 for (slot, (bare, more)) in bare.iter().zip(more).enumerate() {
-                    out[(3 * sky + slot) * AREA + i] = (*bare + more)
-                        .to_array()
-                        .map(|x| f16::from_f32(x).to_bits());
+                    out[(3 * sky + slot) * AREA + i] = halves(*bare + more);
                 }
             }
         }
-        gpu.queue.write_texture(
-            self.texture.as_image_copy(),
-            bytemuck::cast_slice(&out),
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(SIZE as u32 * 8),
-                rows_per_image: Some(SIZE as u32),
-            },
-            Self::SIZE,
-        );
+        make::fill_table(gpu, &self.texture, &out);
     }
+}
+pub(super) fn halves(v: Vec4) -> [f16; 4] {
+    v.to_array().map(f16::from_f32)
 }
 
 #[cfg(test)]

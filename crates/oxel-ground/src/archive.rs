@@ -684,6 +684,10 @@ pub(crate) struct Archive {
 
 #[cfg(feature = "store")]
 impl Archive {
+    /// The columns that a store keeps of every sheet.
+    pub(crate) fn sheet(&self) -> &Exact {
+        self.exact.as_ref().expect("exact ground")
+    }
     pub(crate) fn memory_bytes(&self) -> usize {
         let exact = self.exact.as_ref().map_or(0, |e| {
             std::mem::size_of::<Exact>()
@@ -711,20 +715,26 @@ pub(crate) struct Exact {
 impl Archive {
     pub(crate) fn exact(t: &mut Patch) -> Arc<Self> {
         t.adapt(0);
-        let mut difference = Inventory::from_cells(&t.data, CELL * CELL);
+        Self::of(t.data.clone(), t.rubble.clone(), t)
+    }
+
+    /// The columns of a patch at full resolution, with their balance.
+    pub(crate) fn of(
+        data: crate::shared::Shared<Vec<GroundCell>>,
+        rubble: crate::atlas::rubble::Rubble,
+        t: &Patch,
+    ) -> Arc<Self> {
+        let mut difference = Inventory::from_cells(&data, CELL * CELL);
         difference.offset_bed(&t.baseline, -1.);
-        Self::from_columns(
-            Exact {
-                data: t.data.clone(),
-                rubble: t.rubble.clone(),
-                difference,
-            },
-            t.data
-                .iter()
-                .any(|c| c.env.snow_swe > 0. || c.env.snow_liquid > 0.),
-            t.stamp,
-            t.sky.as_ref().and_then(|s| s.keep()).map(Box::new),
-        )
+        let snowy = |c: &GroundCell| c.env.snow_swe > 0. || c.env.snow_liquid > 0.;
+        let has_snow = data.iter().any(snowy);
+        let sky = t.sky.as_ref().and_then(|s| s.keep()).map(Box::new);
+        let exact = Exact {
+            data,
+            rubble,
+            difference,
+        };
+        Self::from_columns(exact, has_snow, t.stamp, sky)
     }
 
     pub(crate) fn from_columns(
@@ -1823,78 +1833,6 @@ mod tests {
                 "{air} °C: only {visits} of them stayed at rest"
             );
         }
-    }
-
-    /// Nanoseconds that this thread has computed for each of `n` calls.
-    fn cost(n: usize, mut f: impl FnMut(usize)) -> f64 {
-        let begin = crate::census::cpu_ms();
-        for i in 0..n {
-            f(i);
-        }
-        (crate::census::cpu_ms() - begin) * 1e6 / n as f64
-    }
-    #[test]
-    #[ignore = "What it costs to put a tile away and to look at it"]
-    fn costs() {
-        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        for tick in 0..1200 {
-            w.step(
-                1. / 60.,
-                crate::Controls {
-                    throttle: 1.,
-                    steer: [0., -0.12, 0.05, -0.05, 0.12][(tick / 240) % 5],
-                    ..Default::default()
-                },
-            );
-        }
-        let m = &w.bed.map;
-        let all: Vec<_> = m.dormant.iter().map(|(k, a)| (k, a.clone())).collect();
-        // The tracks, which hold most of the bytes, are the dear ones.
-        let mean = all.iter().map(|a| a.1.bytes()).sum::<usize>() / all.len();
-        let all: Vec<_> = all.into_iter().filter(|a| a.1.bytes() > mean).collect();
-        let virgin: Vec<_> = all.iter().map(|(k, _)| m.site.tile(*k)).collect();
-        let n = all.len();
-        let mut sum = 0.;
-        let point = cost(n * 256 * 20, |i| {
-            let (j, i) = (i / 256 % n, i * 37 % 256);
-            sum += all[j].1.point(virgin[j][i], i).env.water.bed;
-        });
-        let copy = cost(n * 256 * 20, |i| {
-            let (j, i) = (i / 256 % n, i * 37 % 256);
-            sum += std::hint::black_box(virgin[j][i]).env.water.bed;
-        });
-        let initial = cost(n * 256, |i| {
-            sum += m
-                .site
-                .initial(cell_key(all[i / 256].0, i % 256))
-                .env
-                .water
-                .bed
-        });
-        let tile = cost(n * 4, |i| sum += m.site.tile(all[i % n].0)[0].env.water.bed);
-        let fresh = cost(n * 4, |i| {
-            sum += Patch::new(all[i % n].0, &m.site, 0).data[0].env.water.bed
-        });
-        let mut patches: Vec<_> = all
-            .iter()
-            .map(|(k, _)| Patch::new(*k, &m.site, 0))
-            .collect();
-        let restore = cost(n, |i| all[i].1.clone().restore(&mut patches[i]));
-        let encode = cost(n, |i| {
-            sum += Archive::encode(&mut patches[i], &m.site, 9, m.now)
-                .unwrap()
-                .bytes() as f64
-        });
-        eprintln!(
-            "{n} tiles of tracks, {} bytes each: point {:.0} ns, generated cell {initial:.0} ns, \
-            restore {:.1} us, encode {:.1} us, generated tile {:.1} us, a patch {:.1} us ({sum:.0})",
-            all.iter().map(|a| a.1.bytes()).sum::<usize>() / n,
-            point - copy,
-            restore / 1e3,
-            encode / 1e3,
-            tile / 1e3,
-            fresh / 1e3
-        );
     }
 
     #[test]

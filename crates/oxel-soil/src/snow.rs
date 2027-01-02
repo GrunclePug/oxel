@@ -207,13 +207,6 @@ impl Snow {
         self.velocity.map(|v| v / (1. + b))
     }
 
-    /// Yamanoi & Endo (2002), equations 3, 8 and 9. theta is in volume
-    /// percent. Strength is a shear-frame measurement on *intact* snow.
-    /// Use the measured range, never extrapolate it to solid ice.
-    pub fn intact_shear_pa(&self) -> f64 {
-        self.intact_shear_pa_with(&SnowBondParams::default())
-    }
-
     /// Intact snow shear strength using caller-supplied bond parameters, Pa.
     pub fn intact_shear_pa_with(&self, p: &SnowBondParams) -> f64 {
         if self.depth <= 0. || self.swe <= 0. {

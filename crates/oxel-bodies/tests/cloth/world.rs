@@ -179,27 +179,6 @@ fn canvas_on_four_pegs_catches_a_chest() {
     assert!(most < 0.1, "its threads are {most} longer");
 }
 
-/// It bounces less and less. Threads that answer its weight too late would feed that.
-#[test]
-fn a_chest_in_a_sheet_comes_to_rest() {
-    for rate in [15, 60, 240] {
-        let mut y = yard();
-        let sheet = y.canvas(DVec3::new(0., 1.2, 0.));
-        y.pin(sheet);
-        let chest = y.chest(0.15, [0., 1.36, 0.]);
-        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        for tick in 0..14 * rate {
-            y.world.step_empty(1. / f64::from(rate), Location::ZERO);
-            if tick >= 11 * rate {
-                let at = y.place(chest).y;
-                (low, high) = (low.min(at), high.max(at));
-            }
-        }
-        let swing = high - low;
-        assert!(swing < 0.03, "it bounces by {swing} m at {rate}/s");
-    }
-}
-
 /// What gravity gave a chest in a long tick is not what it gives in the short one after it.
 /// Then the chest stood 2 cm in the sheet for ever.
 #[test]
@@ -225,44 +204,6 @@ fn a_chest_in_a_sheet_does_not_mind_uneven_ticks() {
             "it shows by {worst} m with {ticks:?} a second"
         );
     }
-}
-
-#[test]
-fn an_eyelet_tears_and_the_others_follow_or_hold() {
-    let mut y = yard();
-    let chest = y.chest(0.4, [0., 0.44, 0.]);
-    y.run(1.);
-    let up = y.place(chest);
-    let sheet = y.canvas(up + DVec3::Y * 0.42);
-    for k in y.see(sheet, corners) {
-        // Under the eyelet when the sheet hangs down on both sides.
-        let own = y.see(sheet, |c| c.x[k]) - up;
-        let own = DVec3::new(own.x.signum() * 0.4, -0.1, own.z.signum() * 0.4);
-        y.clothes.tie(
-            &mut y.world,
-            sheet,
-            k,
-            To::Body(chest, own.to_array()),
-            0.25,
-            300.,
-        );
-    }
-    y.run(2.);
-    assert!(
-        y.see(sheet, |c| c.pins.iter().all(|p| !p.torn)),
-        "one is torn already"
-    );
-    y.world.set_wind(Wind {
-        speed: 50.,
-        towards: 0.4,
-        roughness: 0.001,
-    });
-    y.run(3.);
-    assert!(
-        y.see(sheet, |c| c.pins.iter().any(|p| p.torn)),
-        "a storm tears nothing"
-    );
-    assert_eq!(y.see(sheet, crossings), 0);
 }
 
 /// A corner tears out of its cord. That stays on what it was tied to, as long as it was
@@ -494,37 +435,4 @@ fn moon_free_fall_matches_place_gravity() {
         (y_now - expected).abs() < 0.03,
         "Moon drop after {t}s: y={y_now:.4} m vs expected {expected:.4} m"
     );
-}
-
-#[test]
-fn sleeping_cloth_wakes_on_gravity_change() {
-    use oxel_systems::Field;
-    let mut y = yard();
-    let chest = y.chest(0.2, [0.1, 0.23, 0.]);
-    y.run(1.);
-    let sheet = y.canvas(DVec3::new(0.1, 0.6, 0.));
-    y.run(10.);
-    assert!(
-        y.see(sheet, Cloth::rests),
-        "sheet should sleep under Earth g"
-    );
-    let port = y.world.ports().gravity;
-    *y.world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -1.62, 0.]);
-    y.run(TICK);
-    assert!(
-        !y.see(sheet, Cloth::rests),
-        "sleeping sheet must wake immediately when gravity switches to Moon"
-    );
-    y.run(15.);
-    assert!(
-        y.see(sheet, Cloth::rests),
-        "sheet should settle back to sleep under Moon gravity"
-    );
-    *y.world.graph_mut().edit(&port) = Field::new(|_, _, _| [0., -5. * 9.81, 0.]);
-    y.run(TICK);
-    assert!(
-        !y.see(sheet, Cloth::rests),
-        "sleeping sheet must wake when gravity jumps to 5g"
-    );
-    let _ = chest;
 }

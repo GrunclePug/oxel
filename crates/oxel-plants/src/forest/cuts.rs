@@ -1,12 +1,8 @@
-//! What a saw has taken out of a stem. The forest owns it and lets it grow as the bar goes in.
-//! Whoever draws the stem cuts its wood along the same planes, so that what one sees is what
-//! holds the tree.
+//! What a saw has taken out of a stem, for the forest that owns it and for whoever draws it.
 
-/// One straight cut, in the mesh before yaw and lean. For a point's XZ offset from
-/// the centre of the stem (`Bow::at(false, height)`), call its projection on `way`
-/// plus half the diameter at `height` s, and that on `[-way[1], way[0]]` t. Then the
-/// centre plane of the bar is y = height + s * climbs + t * bank. A buttress can
-/// stand out beyond the nominal bark at s = 0.
+/// One straight cut, in the mesh before yaw and lean. For a point's XZ offset from the centre of
+/// the stem (`Bow::at(false, height)`), call its projection on `way` plus half the diameter at
+/// `height` s, and that on `[-way[1], way[0]]` t: the bar is at y = height + s * climbs + t * bank.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cut {
     /// Where the bar meets the bark, m above the ground line.
@@ -21,12 +17,10 @@ pub struct Cut {
     pub depth: f64,
     /// Holding wood behind a bore, m. Zero opens the cut all the way to the outside.
     pub strap: f64,
-    /// On a stem wider than the bar, `[strap, depth]` for t < 0. Otherwise the main
-    /// values apply across the whole stem. Two equal limits leave that half uncut.
+    /// On a stem wider than the bar, `[strap, depth]` for t < 0. Two equal limits leave that uncut.
     pub other: Option<[f64; 2]>,
-    /// A plunge in progress, `[side, t_at_tip]`. The nose cuts from the entry
-    /// bark (side = ±1, the sign of t there) through t_at_tip. With `other`
-    /// only the entering half is clipped. Otherwise the nose can cross t = 0.
+    /// A plunge in progress, `[side, t_at_tip]`: the nose cuts from the entry bark, on the side of
+    /// the sign of t, to there, and with `other` only in the entering half.
     pub tip: Option<[f64; 2]>,
     /// Width of the slot measured normal to the plane, m.
     pub kerf: f64,
@@ -53,8 +47,7 @@ impl Cut {
 /// All cuts in one stem that is still in one piece there.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cuts {
-    /// The lower and upper faces of a notch. On a log the first is the relief
-    /// cut on the side in compression and the second is absent.
+    /// The lower and upper faces of a notch, or the relief cut of a log alone.
     pub notch: [Option<Cut>; 2],
     /// Whether the wedge between them has dropped out.
     pub open: bool,

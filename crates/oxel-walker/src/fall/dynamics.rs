@@ -1,11 +1,5 @@
-//! A free tree of rigid segments joined at their anatomical pivots.
-//!
-//! Each pivot has a linear and an angular velocity. The linear one has
-//! to agree with its parent at that point. Eliminate the spin first,
-//! then pass the remaining 3 by 3 mass up to the parent. The same
-//! factorization gives the response to every motor and every contact.
-//! Keeping these constraints exact prevents a hand from stretching out
-//! of its socket under a rider's weight.
+//! A free tree of rigid segments. Eliminate the spin of each pivot, then pass the remaining 3 by 3
+//! mass up to the parent. One factorization answers every motor and every contact.
 use super::{N, parent};
 use glam::{DMat3 as Mat, DQuat as Rot, DVec3 as V};
 use std::ops::{AddAssign, Mul, Sub};
@@ -15,6 +9,10 @@ fn lever(r: V) -> Mat {
     Mat::from_cols(V::X.cross(r), V::Y.cross(r), V::Z.cross(r))
 }
 
+fn inertia(mass: f64, spread: V, turn: Rot) -> Mat {
+    let axes = Mat::from_quat(turn);
+    axes * Mat::from_diagonal(mass * spread * spread) * axes.transpose()
+}
 #[derive(Clone, Copy)]
 pub(super) struct Segment {
     pub joint: V,
@@ -25,21 +23,18 @@ pub(super) struct Segment {
 
 impl Segment {
     pub fn new(joint: V, turn: Rot, mass: f64, center: V, gyration: V) -> Self {
-        let axes = Mat::from_quat(turn);
-        let inertia = axes * Mat::from_diagonal(mass * gyration * gyration) * axes.transpose();
         Self {
             joint,
             center: joint + turn * center,
             mass,
-            inertia,
+            inertia: inertia(mass, gyration, turn),
         }
     }
     pub fn carry(&mut self, mass: f64, center: V, spread: V, turn: Rot) {
-        let axes = Mat::from_quat(turn);
         let r = lever(center - self.center);
         let total = mass + self.mass;
-        self.inertia += axes * Mat::from_diagonal(mass * spread * spread) * axes.transpose()
-            + (mass * self.mass / total) * r.transpose() * r;
+        self.inertia +=
+            inertia(mass, spread, turn) + (mass * self.mass / total) * r.transpose() * r;
         self.center += (center - self.center) * (mass / total);
         self.mass = total;
     }
@@ -94,8 +89,7 @@ impl Tree {
         total
     }
 
-    /// Transport the momenta to the new pivots before imposing the new
-    /// joint constraints. Both net momentum and net moment are unchanged.
+    /// Carry the momenta to the new pivots before the new joints act: both nets are unchanged.
     pub fn transport(&self, speed: &[Motion; N], next: &Self, solve: &Factor) -> ([Motion; N], V) {
         let v = self.momentum(speed).v / self.mass;
         let mut impulse = std::array::from_fn(|i| {
@@ -170,8 +164,7 @@ impl Factor {
         }
         Self(blocks)
     }
-    /// Solve either once for the current motion or for all three axes
-    /// of a constraint together. Only the root translates independently.
+    /// Solve for the motion, or for all three axes of a constraint. Only the root translates.
     pub fn apply<T>(&self, rhs: &mut [Pair<T>; N])
     where
         T: Copy + AddAssign + Sub<Output = T>,
@@ -196,6 +189,14 @@ impl Factor {
             rhs[i].w = b.angular * rhs[i].w - b.coupled.transpose() * rhs[i].v;
         }
     }
+    /// What these impulses change about a motion.
+    pub fn push(&self, motion: &mut [Motion; N], mut impulses: [Motion; N]) {
+        self.apply(&mut impulses);
+        for (m, change) in motion.iter_mut().zip(&impulses) {
+            m.v += change.v;
+            m.w += change.w;
+        }
+    }
     pub fn response(&self, axis: Axis) -> [Response; N] {
         let mut rhs = [Response {
             v: Mat::ZERO,
@@ -216,8 +217,7 @@ impl Factor {
     }
 }
 
-/// A joint acts on two spins. A contact acts on the velocity at one
-/// point, relative to another segment there or to the surface it meets.
+/// A joint acts on two spins, a contact on a point's velocity relative to what it meets.
 #[derive(Clone, Copy)]
 pub(super) struct Axis {
     i: usize,

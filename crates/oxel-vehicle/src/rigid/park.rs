@@ -55,6 +55,12 @@ impl Parking {
         self.asleep = false;
         self.soaked = None;
     }
+    // A moving support can reach a parked vehicle without changing the ground.
+    fn approached(&self, v: &Vehicle, road: &dyn Road) -> bool {
+        road.obstacles().is_some_and(|(origin, pieces)| {
+            pieces.moving_near(origin.translated(v.position), self.reach)
+        })
+    }
     /// Try before stepping. One that rests in water has to call [`Self::wades`] instead.
     /// Even a slow change is measured from the bed at the start of rest, so repeated small
     /// changes eventually wake it.
@@ -87,7 +93,11 @@ impl Parking {
                 && here.material == was.material
                 && (here.moisture - was.moisture).abs() < limits.wake_moisture
         });
-        if !same || road.gravity() != v.gravity || limits.sleep_after <= 0. {
+        if !same
+            || self.approached(v, road)
+            || road.gravity() != v.gravity
+            || limits.sleep_after <= 0.
+        {
             self.wake();
             return false;
         }
@@ -103,7 +113,8 @@ impl Parking {
             return false;
         };
         let limits = v.build.aids;
-        let same = road.gravity() == v.gravity
+        let same = !self.approached(v, road)
+            && road.gravity() == v.gravity
             && limits.sleep_after > 0.
             && !v.chassis_grounded
             && soaked.shoe.is_some() == (v.stand_load() > 0.)

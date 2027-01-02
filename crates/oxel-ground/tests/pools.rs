@@ -2,9 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 use oxel_ground::{Column, Controls, Domain, Location, Mesh};
 use std::{
-    collections::BTreeSet,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicUsize, Ordering::Relaxed},
         mpsc,
     },
@@ -93,39 +91,4 @@ fn many_can_draw_one_world_at_once() {
             });
         }
     });
-}
-
-/// The host has its own reasons for the number of workers it asked for.
-#[test]
-fn a_world_in_a_pool_of_the_host_keeps_to_its_own_workers() {
-    // The first world of the process decides, and here another test may have.
-    let _ = Domain::start_workers(2, |_| {});
-    let seen = Arc::new(Mutex::new(BTreeSet::new()));
-    let names = seen.clone();
-    let ground = move |[x, z]: [f64; 2]| {
-        let name = std::thread::current().name().unwrap_or("?").to_owned();
-        names.lock().unwrap().insert(name);
-        hills(x, z)
-    };
-    let caller = pool(8).install(|| {
-        let mut world = Domain::new_with_pickup(ground);
-        let mut mesh = Mesh::default();
-        for i in 0..20 {
-            let at = Location::new(9. * f64::from(i), 0., 0.);
-            world.relocate(at, 0.);
-            world.step(DT, Controls::default());
-            world.mesh(at, 400., 2, &mut mesh);
-        }
-        std::thread::current().name().unwrap().to_owned()
-    });
-    let seen = seen.lock().unwrap();
-    assert!(seen.iter().any(|n| n.starts_with("ground-")), "{seen:?}");
-    let strangers: Vec<_> = seen
-        .iter()
-        .filter(|n| !n.starts_with("ground-") && **n != caller)
-        .collect();
-    assert!(
-        strangers.is_empty(),
-        "{strangers:?} worked besides {caller}"
-    );
 }

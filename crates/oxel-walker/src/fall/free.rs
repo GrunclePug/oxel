@@ -1,14 +1,10 @@
-//! Getting out from under something. Hands and a free boot push it up and away from where it
-//! bears on them, and what they give it they get back at the shoulder and the hip. On elbows
-//! and heels the hips go out along the ground, by the way on which the least of them is still
-//! under it.
+//! Getting out from under something: hands and a free boot push it away and get the same back.
+//! On elbows and heels the hips go out the way on which the least of them is still under it.
 use super::{
     N, contact,
-    control::{Field, Guide},
-    dynamics::Tree,
-    segment::Skeleton,
+    control::{Field, Guide, nod, pitch},
 };
-use crate::{Person, skeleton::Joint::*};
+use crate::{Person, person::SIGN, skeleton::Joint::*};
 use glam::{DQuat as Rot, DVec3 as V};
 use oxel_systems::{params, params::unit};
 use std::f64::consts::TAU;
@@ -102,46 +98,36 @@ pub(super) struct Pin {
     pub upon: bool,
 }
 
-/// Boxes that somebody knows of, in the frame of each.
-struct Boxes<'a> {
-    p: &'a Person,
-    ahead: f64,
-    /// What is below them counts too, unless it is as wide as a floor.
-    upon: bool,
-}
-impl Boxes<'_> {
-    /// Whether a ball there is under one of them, closer than `gap`. A place is from the hips.
-    fn over(&self, at: V, radius: f64, gap: f64) -> Option<(usize, usize)> {
-        let p = self.p;
-        let at = V::from(p.hip) + at;
-        for (k, d) in p.decks.iter().enumerate() {
-            if d.boxes.is_empty() {
-                continue;
-            }
-            let from = V::from(d.local(at.to_array(), p.origin, self.ahead));
-            let up = V::from(d.local((at + V::Y).to_array(), p.origin, self.ahead)) - from;
-            for (i, [low, high]) in d.boxes.iter().enumerate() {
-                let (low, high) = (V::from(*low) - 0.7 * radius, V::from(*high) + 0.7 * radius);
-                let (mut t0, mut t1) = (f64::MIN, f64::MAX);
-                for a in 0..3 {
-                    if up[a].abs() < 1e-9 {
-                        if from[a] <= low[a] || from[a] >= high[a] {
-                            (t0, t1) = (1., 0.);
-                        }
-                        continue;
+/// The box that a ball is under, closer than `gap`, from the hips. Whoever hangs `upon` something
+/// also counts what is below, unless it is as wide as a floor.
+fn over(field: &Field, upon: bool, at: V, radius: f64, gap: f64) -> Option<(usize, usize)> {
+    let (p, ahead) = (field.p, field.ahead);
+    let at = V::from(p.hip) + at;
+    let there = p.decks.iter().enumerate();
+    for (k, d) in there.filter(|(_, d)| !d.boxes.is_empty()) {
+        let from = V::from(d.local(at.to_array(), p.origin, ahead));
+        let up = V::from(d.local((at + V::Y).to_array(), p.origin, ahead)) - from;
+        for (i, [low, high]) in d.boxes.iter().enumerate() {
+            let (low, high) = (V::from(*low) - 0.7 * radius, V::from(*high) + 0.7 * radius);
+            let (mut t0, mut t1) = (f64::MIN, f64::MAX);
+            for a in 0..3 {
+                if up[a].abs() < 1e-9 {
+                    if from[a] <= low[a] || from[a] >= high[a] {
+                        (t0, t1) = (1., 0.);
                     }
-                    let (u, v) = ((low[a] - from[a]) / up[a], (high[a] - from[a]) / up[a]);
-                    (t0, t1) = (t0.max(u.min(v)), t1.min(u.max(v)));
+                    continue;
                 }
-                // What is mostly below them bears them, and is no lid.
-                let lid = t0 < gap && t1 > 0. && t0 + t1 > 0.;
-                if t0 < t1 && (lid || self.upon && t0 < 0. && t1 > -gap && narrow(high - low)) {
-                    return Some((k, i));
-                }
+                let (u, v) = ((low[a] - from[a]) / up[a], (high[a] - from[a]) / up[a]);
+                (t0, t1) = (t0.max(u.min(v)), t1.min(u.max(v)));
+            }
+            // What is mostly below them bears them, and is no lid.
+            let lid = t0 < gap && t1 > 0. && t0 + t1 > 0.;
+            if t0 < t1 && (lid || upon && t0 < 0. && t1 > -gap && narrow(high - low)) {
+                return Some((k, i));
             }
         }
-        None
     }
+    None
 }
 
 /// Nobody can stand up on it as on a floor.
@@ -150,9 +136,7 @@ fn narrow(size: V) -> bool {
     x.min(y).max(x.min(z)).max(y.min(z)) < 1.
 }
 
-/// Where of the box a limb presses, for a socket there, and how far that is. Both from the
-/// hips. It is a place on the skin of the box that they can see from below or from the side, and
-/// a bit away from its edges.
+/// Where on the skin of the box a limb presses, away from its edges, and how far that is.
 fn hold(p: &Person, k: usize, [low, high]: [V; 2], socket: V, ahead: f64) -> (V, f64) {
     let d = &p.decks[k];
     let base = V::from(p.hip);
@@ -169,9 +153,7 @@ fn hold(p: &Person, k: usize, [low, high]: [V; 2], socket: V, ahead: f64) -> (V,
     (at, at.distance(socket))
 }
 
-/// Where the nearest part of a forearm and hand, or of a shin and boot, meets the box, and how far
-/// that part is from it, as they are turned now. What lies close over a shoulder leaves no room
-/// for a hand, and an elbow or a knee pushes it.
+/// Where the nearest of these parts of a limb meets the box, and how far it is from it.
 fn meets(
     p: &Person,
     k: usize,
@@ -191,46 +173,32 @@ fn meets(
 }
 
 /// Joints whose parts the thing can hold down. Arms get out by themselves.
-fn body_parts(p: &Person, body: &Skeleton, tree: &Tree) -> Vec<(V, f64)> {
-    let all = contact::parts(tree, body, p.stature.scale());
+fn body_parts(field: &Field) -> Vec<(V, f64)> {
+    let all = contact::parts(field.tree, field.body, field.scale);
     all.filter(|(_, _, joint)| !(ClavicleL as usize..=HandR as usize).contains(joint))
         .map(|(at, r, _)| (at, r))
         .collect()
 }
 
 /// Whether something is right over them.
-pub(super) fn under(p: &Person, body: &Skeleton, tree: &Tree, ahead: f64) -> bool {
-    let boxes = Boxes {
-        p,
-        ahead,
-        upon: false,
-    };
-    let over = p.gets_free.over;
-    body_parts(p, body, tree)
-        .iter()
-        .any(|&(at, r)| boxes.over(at, r, over).is_some())
+pub(super) fn under(field: &Field) -> bool {
+    let gap = field.p.gets_free.over;
+    let mut parts = body_parts(field).into_iter();
+    parts.any(|(at, r)| over(field, false, at, r, gap).is_some())
 }
 
 /// What lies on somebody, and how they get out from under it.
-pub(super) fn look(
-    p: &Person,
-    body: &Skeleton,
-    tree: &Tree,
-    ahead: f64,
-    was: Option<Pin>,
-    (velocity, bent, h): (V, bool, f64),
-) -> Option<Pin> {
+pub(super) fn look(field: &Field, was: Option<Pin>, bent: bool, h: f64) -> Option<Pin> {
+    let p = field.p;
     if p.decks.iter().all(|d| d.boxes.is_empty()) {
         return None;
     }
     let how = &p.gets_free;
     let upon = bent || was.is_some_and(|was| was.upon);
-    let boxes = Boxes { p, ahead, upon };
-    let parts = body_parts(p, body, tree);
+    let parts = body_parts(field);
     let under = |way: V| {
-        parts
-            .iter()
-            .any(|&(at, r)| boxes.over(at + way, r, how.over).is_some())
+        let covered = |&(at, r): &_| over(field, upon, at + way, r, how.over).is_some();
+        parts.iter().any(covered)
     };
     if !under(V::ZERO) {
         return None;
@@ -239,7 +207,7 @@ pub(super) fn look(
         since: was.since + h,
         looked: was.looked + h,
         tries: was.tries + h,
-        went: was.went + h * velocity.dot(was.out),
+        went: was.went + h * field.velocity.dot(was.out),
         ..was
     });
     if let Some(was) = &mut was {
@@ -253,7 +221,7 @@ pub(super) fn look(
             (was.tries, was.went) = (0., 0.);
         }
     }
-    let long = body.rotation(Pelvis as usize) * V::Y;
+    let long = field.body.rotation(0) * V::Y;
     let mut best = (f64::MAX, V::ZERO, 0.);
     for k in 0..16 {
         let (x, z) = (TAU * f64::from(k) / 16.).sin_cos();
@@ -262,8 +230,7 @@ pub(super) fn look(
             .map(|i| 0.1 * f64::from(i))
             .find(|far| !under(*far * out));
         let far = far.unwrap_or(1.6);
-        // Head first is easier than sideways, and that easier than feet first. Who has
-        // started one way keeps to it.
+        // Head first is easiest, feet first hardest. Who has started one way keeps to it.
         let kept = was.map_or(0., |was| {
             let vain = was.vain.map(|v| v.dot(out).max(0.).powi(2));
             let keeps = if was.vain[0] == was.out { 0. } else { 0.15 };
@@ -293,24 +260,14 @@ pub(super) fn look(
 }
 
 /// Which limbs reach the thing, and what they give it.
-pub(super) fn presses(
-    p: &Person,
-    body: &Skeleton,
-    tree: &Tree,
-    pin: &Pin,
-    strength: f64,
-    ahead: f64,
-) -> Vec<Press> {
+pub(super) fn presses(field: &Field, pin: &Pin, strength: f64) -> Vec<Press> {
+    let (p, ahead, scale) = (field.p, field.ahead, field.scale);
+    let (tree, body) = (field.tree, field.body);
     let how = &p.gets_free;
-    let scale = p.stature.scale();
-    let boxes = Boxes {
-        p,
-        ahead,
-        upon: false,
-    };
+    let under = |at: V, r: f64| over(field, false, at, r, how.over);
     let mut on: Vec<(usize, [V; 2])> = vec![];
-    for (at, r) in body_parts(p, body, tree) {
-        if let Some((k, i)) = boxes.over(at, r, how.over) {
+    for (at, r) in body_parts(field) {
+        if let Some((k, i)) = under(at, r) {
             let one = (k, p.decks[k].boxes[i].map(V::from));
             if !on.contains(&one) {
                 on.push(one);
@@ -329,18 +286,13 @@ pub(super) fn presses(
         };
         // A leg that is under it can not push it.
         let low = [end - 2, end].map(|j| tree.link[j].joint);
-        if leg
-            && low
-                .iter()
-                .any(|&at| boxes.over(at, 0.08, how.over).is_some())
-        {
+        if leg && low.iter().any(|&at| under(at, 0.08).is_some()) {
             continue;
         }
         let from = tree.link[socket].joint;
         let reach = if leg { 0.88 } else { 0.62 } * scale;
-        let holds = on
-            .iter()
-            .map(|&(k, sides)| (k, sides, hold(p, k, sides, from, ahead)));
+        let holds = on.iter();
+        let holds = holds.map(|&(k, sides)| (k, sides, hold(p, k, sides, from, ahead)));
         let Some((deck, sides, (goal, far))) = holds.min_by(|a, b| a.2.1.total_cmp(&b.2.1)) else {
             continue;
         };
@@ -352,7 +304,7 @@ pub(super) fn presses(
             continue;
         }
         // Only what is on it pushes it. The rest is on its way there.
-        let [bend, tip] = [end - 2, end].map(|j| tree.link[j].joint);
+        let [bend, tip] = low;
         let bone = [0.5, 0.75, 1.].map(|share| (bend.lerp(tip, share), THICK[usize::from(leg)]));
         let parts = contact::parts(tree, body, scale)
             .filter(|(.., joint)| [end - 2, end].contains(joint))
@@ -362,8 +314,7 @@ pub(super) fn presses(
             continue;
         };
         let on = (2. * (1. - off / how.touches)).clamp(0., 1.);
-        // Along the limb, so that no joint has to hold it. Never down onto themselves, and
-        // not the way that they go.
+        // Along the limb, so that no joint has to hold it. Never down onto themselves.
         let mut way = (at - from).normalize_or_zero();
         way.y = way.y.max(0.);
         way -= pin.out * way.dot(pin.out).max(0.);
@@ -379,24 +330,17 @@ pub(super) fn presses(
     all
 }
 
-/// Elbows, heels and the back take the hips out along the ground, as hard as what bears them
-/// holds.
-pub(super) fn drag(
-    p: &Person,
-    tree: &Tree,
-    support: &[f64; N],
-    pin: &Pin,
-    velocity: V,
-    strength: f64,
-) -> Guide {
+/// Elbows, heels and the back drag the hips out as hard as what bears them holds.
+pub(super) fn drag(field: &Field, support: &[f64; N], pin: &Pin, strength: f64) -> Guide {
+    let (p, tree, velocity) = (field.p, field.tree, field.velocity);
     let how = &p.gets_free;
     let bears = support.iter().sum::<f64>();
     let weight = tree.mass * p.gravity.max(0.1);
-    let up = (how.raises * bears).min(strength * how.carries * weight);
-    let up = up * (pin.since / how.strains).clamp(0., 1.);
+    let strains = (pin.since / how.strains).clamp(0., 1.);
+    let up = (how.raises * bears).min(strength * how.carries * weight) * strains;
     // What they raise themselves on is what they pull with.
     let most = (strength * how.pulls).min(how.grips * up);
-    let fast = how.crawls * (pin.since / how.strains).clamp(0., 1.);
+    let fast = how.crawls * strains;
     let mut ask = (pin.out * fast - V::new(velocity.x, 0., velocity.z)) * 12. * tree.mass;
     ask.y = 0.;
     let over = (0..N).map(|i| tree.link[i].joint * support[i]).sum::<V>() / bears.max(1.);
@@ -414,26 +358,15 @@ pub(super) fn draws(p: &Person, pin: &Pin) -> usize {
 }
 
 /// Hands and a boot on the thing, elbows beside the chest, the head up to see.
-pub(super) fn pose(
-    field: &Field,
-    q: &mut [Rot; N],
-    tree: &Tree,
-    body: &Skeleton,
-    presses: &[Press],
-    draws: usize,
-) {
-    let scale = field.scale;
+pub(super) fn pose(field: &Field, q: &mut [Rot; N], presses: &[Press], draws: usize) {
+    let (scale, tree, body) = (field.scale, field.tree, field.body);
     let pelvis = q[0];
-    let bow = |angle: f64| Rot::from_rotation_x(angle);
     // On their belly a knee only goes out to the side.
     let prone = (pelvis * V::Z).y < -0.3;
-    q[1] = pelvis * bow(0.12);
-    q[2] = q[1] * bow(0.12);
-    q[3] = q[2] * bow(0.2);
-    q[4] = q[3] * bow(0.15);
+    nod(q, 1, [0.12, 0.12, 0.2, 0.15]);
     let chest = body.rotation(Chest as usize);
     let (across, front, up) = (chest * V::X, chest * V::Z, chest * V::Y);
-    for (i, s) in [1., -1.].into_iter().enumerate() {
+    for (i, s) in SIGN.into_iter().enumerate() {
         let limb = |k: usize| presses.iter().find(|p| p.limb == k);
         q[ClavicleL as usize + i] = q[2];
         let shoulder = tree.link[UpperArmL as usize + i].joint;
@@ -459,15 +392,15 @@ pub(super) fn pose(
                 * if prone {
                     Rot::from_rotation_z(1.2 * s) * Rot::from_rotation_y(1.4 * s)
                 } else {
-                    bow(-1.3)
+                    pitch(-1.3)
                 };
-            q[thigh + 2] = q[thigh] * bow(1.8);
-            q[thigh + 4] = q[thigh + 2] * bow(0.3);
+            q[thigh + 2] = q[thigh] * pitch(1.8);
+            q[thigh + 4] = q[thigh + 2] * pitch(0.3);
         } else {
             // Straight behind them, to slip out.
-            q[thigh] = pelvis * bow(-0.15);
-            q[thigh + 2] = q[thigh] * bow(0.2);
-            q[thigh + 4] = q[thigh + 2] * bow(0.5);
+            q[thigh] = pelvis * pitch(-0.15);
+            q[thigh + 2] = q[thigh] * pitch(0.2);
+            q[thigh + 4] = q[thigh + 2] * pitch(0.5);
         }
     }
 }

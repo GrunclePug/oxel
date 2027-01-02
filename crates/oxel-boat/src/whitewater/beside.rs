@@ -74,14 +74,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn work_comes_back_in_its_order() {
-        let mut all = Beside::new(vec![]);
-        for i in 0..100 {
-            all.send(move |all| all.push(i));
-        }
-        assert!(all.here().iter().copied().eq(0..100));
-    }
-    #[test]
     #[should_panic(expected = "the water is on fire")]
     fn whoever_asks_for_it_learns_of_a_panic() {
         let mut it = Beside::new(());

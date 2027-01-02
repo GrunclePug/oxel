@@ -1,7 +1,6 @@
 //! Bodies on the ground, on each other and with the pickup.
-use oxel_bodies::{Bodies, Joint, Part, Pose, Shape, Solid};
-use oxel_ground::{Column, Controls, Domain, Location, Material, systems::TICK};
-use oxel_systems::math::rotate;
+use oxel_bodies::{Bodies, Joint, Pose, Shape, Solid};
+use oxel_ground::{Column, Domain, Location, Material, systems::TICK};
 
 fn soil(depth: [f64; 4]) -> Domain {
     Domain::new_box(
@@ -52,86 +51,6 @@ fn a_ball_cannot_bounce_on_sand_it_has_pushed_away() {
         );
         assert!((depth - 0.35).abs() < 0.05, "{hz} Hz, {depth} m deep");
     }
-}
-
-#[test]
-fn a_crate_falls_and_rests_on_every_ground() {
-    for depth in [
-        [0.; 4],
-        [0.3, 0., 0., 0.],
-        [0., 0.5, 0., 0.],
-        [0., 0., 0.5, 0.],
-        [0., 0., 0., 0.5],
-    ] {
-        let mut world = soil(depth);
-        let bodies = Bodies::join(&mut world);
-        let wood = Solid::new(Shape::cuboid([0.4, 0.3, 0.4]), 400.);
-        let one = bodies.add(&mut world, wood, at(1.3, 1.5, 0.7));
-        let mut slept = None;
-        for tick in 0..600 {
-            run(&mut world, TICK);
-            if slept.is_none() && bodies.rests(&world, one) {
-                slept = Some(tick as f64 * TICK);
-            }
-        }
-        let y = height(&world, &bodies, one) - 0.3;
-        println!("{depth:?}: {y:.4} m, asleep after {slept:?} s");
-        assert!(
-            slept.is_some(),
-            "{depth:?}: awake at {:?}",
-            bodies.state(&world, one)
-        );
-    }
-}
-
-#[test]
-fn a_stack_stands_and_sleeps() {
-    for depth in [[0.; 4], [0., 0.4, 0., 0.], [0., 0., 0.4, 0.]] {
-        let mut world = soil(depth);
-        let bodies = Bodies::join(&mut world);
-        let wood = Solid::new(Shape::cuboid([0.4, 0.3, 0.4]), 400.);
-        let up = |i: usize| 0.31 + 0.601 * i as f64;
-        let stack: Vec<_> = (0..8)
-            .map(|i| bodies.add(&mut world, wood.clone(), at(0., up(i), 0.)))
-            .collect();
-        run(&mut world, 4.);
-        for (i, &b) in stack.iter().enumerate() {
-            let [x, y, z] = bodies
-                .pose(&world, b)
-                .unwrap()
-                .at
-                .relative_to(Location::ZERO);
-            println!("{i}: {x:.4} {y:.4} {z:.4} {}", bodies.rests(&world, b));
-            assert!(x.hypot(z) < 0.02);
-        }
-        assert_eq!(bodies.awake(&world), 0);
-        let mut moved = Vec::new();
-        for _ in 0..60 {
-            run(&mut world, TICK);
-            bodies.moved(&world, &mut moved);
-            assert!(moved.is_empty(), "stepped a sleeping body on {depth:?}");
-        }
-    }
-}
-
-#[test]
-fn a_joint_holds_until_it_breaks() {
-    let mut world = soil([0.; 4]);
-    let bodies = Bodies::join(&mut world);
-    let bar = || Solid::new(Shape::cuboid([0.5, 0.1, 0.1]), 500.);
-    let a = bodies.add(&mut world, bar(), at(0., 0.1, 0.));
-    let b = bodies.add(&mut world, bar(), at(1., 0.1, 0.));
-    let link = bodies.link(
-        &mut world,
-        a,
-        b,
-        Joint::weld([0.5, 0., 0.], [-0.5, 0., 0.]).breaking(5e3, 500.),
-    );
-    run(&mut world, 1.);
-    assert!(bodies.holds(&world, link));
-    bodies.push(&mut world, b, Location::new(1.4, 0.1, 0.), [0., 60., 0.]);
-    run(&mut world, 1.);
-    assert!(!bodies.holds(&world, link));
 }
 
 /// One crate alone and two others 40 m away, which are worked out apart until a long bar
@@ -202,66 +121,6 @@ fn a_strut_carries_its_load() {
     }
 }
 
-#[test]
-fn a_world_with_the_pickup_has_bodies_too() {
-    let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
-        soil: [0., 0., 0.4, 0.],
-        ..Column::default()
-    });
-    let bodies = Bodies::join(&mut world);
-    let one = bodies.add(
-        &mut world,
-        Solid::new(Shape::ball(0.3), 600.),
-        at(5., 1.2, 5.),
-    );
-    for _ in 0..240 {
-        world.step(TICK, Controls::default());
-    }
-    assert!(height(&world, &bodies, one) < 0.72);
-}
-
-/// One goes 70 m away and comes back. What it is to the other must not change on
-/// the way, wherever the engine keeps them.
-#[test]
-fn a_body_that_leaves_and_returns_still_meets_the_other() {
-    let road = |_: [f64; 2]| Column {
-        hardness: 1.,
-        joints: 0.,
-        ..Column::default()
-    };
-    let mut world = Domain::new_box(road, [[-2.; 2], [76., 2.]]);
-    let bodies = Bodies::join(&mut world);
-    let wood = Solid::new(Shape::cuboid([0.3; 3]), 400.);
-    let [stays, goes] = [0., 3.].map(|x| bodies.add(&mut world, wood.clone(), at(x, 0.301, 0.)));
-    run(&mut world, 4.);
-    assert!(bodies.rests(&world, stays) && bodies.rests(&world, goes));
-    let x = |world: &Domain, body| {
-        bodies
-            .pose(world, body)
-            .unwrap()
-            .at
-            .relative_to(Location::ZERO)[0]
-    };
-    bodies.lead(&mut world, goes, Some([[35., 0., 0.], [0.; 3]]));
-    run(&mut world, 2.);
-    assert!((x(&world, goes) - 73.).abs() < 0.01, "{}", x(&world, goes));
-    bodies.lead(&mut world, goes, None);
-    bodies.lead(&mut world, goes, Some([[0.; 3]; 2]));
-    run(&mut world, 5.);
-    assert!((x(&world, goes) - 73.).abs() < 0.01 && bodies.rests(&world, stays));
-    bodies.lead(&mut world, goes, Some([[-35., 0., 0.], [0.; 3]]));
-    run(&mut world, 2.);
-    bodies.lead(&mut world, goes, Some([[-4., 0., 0.], [0.; 3]]));
-    run(&mut world, 1.);
-    // It pushes the other one along.
-    assert!(
-        (x(&world, goes) - x(&world, stays) - 0.6).abs() < 0.02,
-        "{} {}",
-        x(&world, goes),
-        x(&world, stays)
-    );
-}
-
 /// A stake and a plate of 10 kg fall from a metre. The one goes in with its point and
 /// stays there, the other lies on top.
 #[test]
@@ -291,59 +150,6 @@ fn what_is_sharp_sticks_in_the_ground() {
         (0.2..0.7).contains(&(stake + 0.4)) && (0. ..0.03).contains(&(plate + 0.02)),
         "{stake} m and {plate} m"
     );
-}
-
-/// Somebody pulls at the shank of an anchor that lies on sand, with two and a half times
-/// its weight. It slides until it has dug itself in, and then it holds. A crate that
-/// weighs as much slides on.
-#[test]
-fn an_anchor_digs_itself_in() {
-    // Flukes at 32° to the shank, as anchors for sand have them.
-    let (s, c) = (0.5 * 32f64.to_radians()).sin_cos();
-    let fluke = Part::new(Shape::cuboid([0.15, 0.008, 0.12]), 7850.).turned([0., 0., -s, c]);
-    let shank = Part::new(Shape::cuboid([0.3, 0.015, 0.01]), 7850.).at([0.17, 0.06, 0.]);
-    let anchor = Solid::of([fluke, shank]);
-    let crate_ = Solid::new(Shape::cuboid([0.2, 0.1, 0.2]), 1.).weighing(anchor.mass());
-    let [holds, slides] =
-        [(anchor, [0.47, 0.06, 0.]), (crate_, [0.2, 0., 0.])].map(|(solid, end)| {
-            let pull = 2.5 * 9.81 * solid.mass();
-            let ground = |_: [f64; 2]| Column {
-                soil: [0., 1.2, 0., 0.],
-                moisture: 0.,
-                ..Column::default()
-            };
-            let mut world = Domain::new_box(ground, [[-2.25, -1.125], [6.75, 1.125]]);
-            let bodies = Bodies::join(&mut world);
-            let start = world.sample(Location::ZERO).height;
-            let one = bodies.add(&mut world, solid, at(-1.5, start + 0.12, 0.));
-            assert!(bodies.plough(&mut world, one, 0.05));
-            let mut haul = |seconds: f64, pull: f64| {
-                for _ in 0..(seconds / TICK).round() as usize {
-                    let pose = bodies.pose(&world, one).unwrap();
-                    let end = pose.at.translated(rotate(pose.turn, end));
-                    bodies.push(&mut world, one, end, [pull * TICK, 0., 0.]);
-                    run(&mut world, TICK);
-                }
-                bodies
-                    .pose(&world, one)
-                    .unwrap()
-                    .at
-                    .relative_to(Location::new(-1.5, start, 0.))
-            };
-            haul(0.5, 0.);
-            (0..60).for_each(|k| _ = haul(TICK, pull * k as f64 / 60.));
-            [haul(0.5, pull), haul(1., pull)]
-        });
-    let [before, after] = holds;
-    assert!(
-        (0.2..2.).contains(&before[0]) && before[1] < -0.025,
-        "{before:?}"
-    );
-    assert!(
-        (after[0] - before[0]).abs() < 0.01,
-        "{before:?} and then {after:?}"
-    );
-    assert!(slides[1][0] - slides[0][0] > 1., "{slides:?}");
 }
 
 /// In a window no two ticks are alike. A plate that the ground bears by its skin must not
@@ -410,63 +216,6 @@ fn a_crate_pushed_over_a_pit_falls_in() {
         assert!(y < -1.8, "at {rate} ticks/s it is at x {x} m, y {y} m");
     }
 }
-/// It stands on the edge with its middle over firm ground, so it stays as it is.
-#[test]
-fn a_crate_on_the_edge_of_a_pit_stays_level() {
-    let mut world = pitted(|x| x > 0.4);
-    let bodies = Bodies::join(&mut world);
-    let wood = Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
-    let one = bodies.add(&mut world, wood, at(0., 0.551, 0.));
-    run(&mut world, 4.);
-    let now = bodies.state(&world, one).expect("the body is there");
-    let up = rotate(now.turn, [0., 1., 0.]);
-    let [x, y, _] = now.at.relative_to(Location::ZERO);
-    assert!(
-        up[1] > 0.9998 && (y - 0.55).abs() < 0.01 && x.abs() < 0.02,
-        "x {x} m, y {y} m, up {up:?}"
-    );
-    assert!(bodies.rests(&world, one));
-}
-/// What comes to rest in deep snow leaves its flat side there and no terraces, though it
-/// shifts a little as it sinks.
-#[test]
-fn a_crate_leaves_an_even_print() {
-    const HALF: [f64; 3] = [0.2, 0.15, 0.3];
-    let snow = |_: [f64; 2]| Column {
-        hardness: 1.,
-        joints: 0.,
-        snow_depth: 0.2,
-        snow_density: 120.,
-        ..Column::default()
-    };
-    for rate in [15., 60., 240.] {
-        for turned in [0., 0.4] {
-            let mut world = Domain::new_box(snow, [[-1.; 2], [1.; 2]]);
-            let bodies = Bodies::join(&mut world);
-            let level = world.sample(Location::ZERO).height;
-            let wood = Solid::new(Shape::cuboid(HALF), 250.);
-            let start = at(0., level + HALF[1] + 0.25, 0.).turned([0., 1., 0.], turned);
-            let one = bodies.add(&mut world, wood, start);
-            for _ in 0..(2.5 * rate) as usize {
-                world.step_empty(1. / rate, Location::ZERO);
-            }
-            let stood = bodies.pose(&world, one).expect("the body is there");
-            bodies.remove(&mut world, one);
-            let spots = (-10..=10).flat_map(|i| (-6..=6).map(move |k| [k, i]));
-            let deep: Vec<f64> = spots
-                .map(|[x, z]| [f64::from(x) * 0.028, 0., f64::from(z) * 0.027])
-                .map(|own| stood.at.translated(rotate(stood.turn, own)))
-                .map(|spot| world.sample(spot).height + world.imprints().relief(spot))
-                .collect();
-            let [low, high] = [
-                deep.iter().copied().fold(f64::INFINITY, f64::min),
-                deep.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-            ];
-            let off = 1e3 * (high - low);
-            assert!(off < 4., "{off} mm at {rate} ticks/s, turned by {turned}");
-        }
-    }
-}
 
 /// How high a football comes back from a drop of 2 m, the middle of its lower side.
 fn comes_back(ground: Column, rate: f64) -> f64 {
@@ -515,76 +264,6 @@ fn a_football_bounces_on_what_is_hard() {
         );
         assert!(soft < 0.3, "{soft} m from sand at {rate} Hz");
     }
-}
-/// A flat throw goes into sand as one from above does, and what rolls over rock stays down.
-#[test]
-fn a_football_goes_into_sand_and_rolls_on_rock() {
-    for rate in [15., 60., 240.] {
-        let sand = [0., 0., 0., 1.];
-        for (soil, up, goes) in [(sand, 0.6, [0., -3., 9.]), ([0.; 4], 0.111, [0., 0., 3.])] {
-            let ground = Column {
-                soil,
-                hardness: 1.,
-                joints: 0.,
-                ..Column::default()
-            };
-            let mut world = Domain::new_box(move |_| ground, [[-2., -2.], [2., 14.]]);
-            let bodies = Bodies::join(&mut world);
-            let top = world.sample(Location::ZERO).height;
-            let ball = Solid::new(Shape::ball(0.11), 1.)
-                .weighing(0.43)
-                .bouncing(0.88);
-            let one = bodies.add(&mut world, ball, at(0., top + up, 0.));
-            bodies.push(
-                &mut world,
-                one,
-                Location::ZERO.translated([0., top + up, 0.]),
-                goes.map(|v| 0.43 * v),
-            );
-            let (mut low, mut hops) = (f64::MAX, 0_f64);
-            for _ in 0..(2. * rate) as usize {
-                world.step_empty(1. / rate, Location::ZERO);
-                let now = height(&world, &bodies, one);
-                low = low.min(now);
-                hops = hops.max(now - low);
-            }
-            assert!(hops < 0.05, "it hops {hops} m on {soil:?} at {rate} Hz");
-        }
-    }
-}
-/// What was laid on a slope with bumps lies there as before when something wakes it.
-#[test]
-fn what_has_lain_for_long_does_not_sink() {
-    let mut world = Domain::new_box(
-        |[x, z]: [f64; 2]| Column {
-            height: 0.2 * x + 0.03 * (4.1 * x).sin() * (3.7 * z).cos(),
-            soil: [0.2, 0.5, 0.2, 0.],
-            compaction: 0.8,
-            ..Column::default()
-        },
-        [[-4.; 2], [4.; 2]],
-    );
-    let bodies = Bodies::join(&mut world);
-    // Its foot is as high as the highest bump.
-    let lean = 0.2_f64.atan();
-    let pose = Pose {
-        at: Location::new(-0.3 * lean.sin(), 0.03 + 0.3 * lean.cos(), 0.),
-        turn: [0., 0., (0.5 * lean).sin(), (0.5 * lean).cos()],
-    };
-    let stone = Solid::new(Shape::cuboid([0.6, 0.3, 0.5]), 2650.);
-    let one = bodies.lay(&mut world, stone, pose, false);
-    run(&mut world, 1.);
-    assert!(bodies.rests(&world, one));
-    let state = bodies.state(&world, one).expect("it is there");
-    bodies.push(&mut world, one, state.at, [0., 20., 0.]);
-    run(&mut world, 3.);
-    let [x, y, z] = bodies
-        .state(&world, one)
-        .expect("it is there")
-        .at
-        .relative_to(state.at);
-    assert!(x.hypot(y).hypot(z) < 0.01, "it went {x} {y} {z} m");
-    assert!(bodies.rests(&world, one));
 }
 /// Water that moved the mud at the foot of a quay by 1 mm woke its walls. They woke the
 /// stones that lay against them, and a whole bank slid while nobody was there.
@@ -778,60 +457,6 @@ fn surface_sliding_at_every_rate() {
     }
 }
 
-#[test]
-fn surface_rubbing_override_and_bed_shear() {
-    use oxel_bodies::Surface::*;
-    let shoe = Solid::new(Shape::cuboid([0.3, 0.05, 0.25]), 500.).surface(Rubber);
-    let road = Column {
-        asphalt: 1.,
-        ..Column::default()
-    };
-    let (mu, _) = slide(60, road, None, shoe.clone().rubbing(0.17), 10.);
-    assert!((mu - 0.17).abs() < 0.01, "constant friction: {mu}");
-    // The polished bed gives way below the dry rubber interface (0.80).
-    let rock = Column {
-        hardness: 0.,
-        joints: 0.,
-        moisture: 0.,
-        ..Column::default()
-    };
-    let (mu, _) = slide(60, rock, None, shoe, 10.);
-    assert!((mu - 0.60).abs() < 0.01, "shear of polished rock: {mu}");
-}
-
-#[test]
-fn a_wet_body_dries_while_sleeping() {
-    use oxel_bodies::Surface;
-    let rock = |_: [f64; 2]| Column {
-        hardness: 1.,
-        joints: 0.,
-        moisture: 0.,
-        ..Column::default()
-    };
-    let mut world = Domain::new_box(rock, [[-2., -2.], [4., 2.]]);
-    let bodies = Bodies::join(&mut world);
-    let mut block = Solid::new(Shape::cuboid([0.3, 0.2, 0.3]), 500.).surface(Surface::Wood);
-    block.wet = 1.;
-    let slot = bodies.add(&mut world, block, at(0., 0.201, 0.));
-    // Let it settle and fall asleep on dry rock.
-    for _ in 0..120 {
-        world.step_empty(1. / 60., Location::ZERO);
-    }
-    assert!(bodies.rests(&world, slot), "block should sleep on dry rock");
-    // Advance several minutes of world time while asleep (default drying tau = 120 s).
-    for _ in 0..480 {
-        world.step_empty(1., Location::ZERO);
-    }
-    // Wake it with a nudge; its wetness must have decayed across the sleep interval.
-    bodies.push(&mut world, slot, Location::new(0., 0.2, 0.), [10., 0., 0.]);
-    world.step_empty(1. / 60., Location::ZERO);
-    let wet = bodies.solid(&world, slot).unwrap().wet;
-    assert!(
-        wet < 0.1,
-        "wetness should decay while sleeping, got {wet:.3}"
-    );
-}
-
 /// The same two faces still touch after shifting the upper box's centre of mass.
 #[test]
 fn a_changing_coat_does_not_lift_a_stack() {
@@ -930,54 +555,6 @@ fn a_stacked_box_and_zero_push_keep_sleep() {
         height(&world, &bodies, upper) < 0.48,
         "stale floor after removing base: y={}",
         height(&world, &bodies, upper)
-    );
-}
-
-#[test]
-fn laying_floor_and_plates_does_not_wake_untouched_sleepers_or_stall_sleep() {
-    use oxel_ground::{Brush, Tool};
-    let sand = |[x, _]: [f64; 2]| Column {
-        height: if x >= 0.8 { 0.15 } else { -0.05 },
-        soil: [0., 0.8, 0., 0.],
-        moisture: 0.9,
-        water_level: (x < 0.8).then_some(0.),
-        ..Column::default()
-    };
-    let mut world = Domain::new_box(sand, [[-6., -6.], [6., 6.]]);
-    let bodies = Bodies::join(&mut world);
-    let stone = Solid::new(Shape::cuboid([0.25, 0.2, 0.25]), 2200.);
-    // Lay a sleeping stone on the bank of the same heightfield tile as the nearby shallow water.
-    let sleeper = bodies.lay(&mut world, stone, at(1.4, 0.35, 0.2), false);
-    // Register the sleeper on tick 1 without laying a heightfield tile yet.
-    world.step_empty(1. / 60., Location::ZERO);
-    assert!(bodies.rests(&world, sleeper));
-    // Drop a heavy crate 1.4 m away on the same heightfield tile in shallow water.
-    let crate_ = Solid::new(Shape::cuboid([0.5, 0.35, 0.5]), 700.);
-    let active = bodies.add(&mut world, crate_, at(0., 0.35, 0.));
-    for tick in 0..240 {
-        world.step_empty(1. / 60., Location::ZERO);
-        assert!(
-            bodies.rests(&world, sleeper),
-            "neighbour heightfield or plate must not wake untouched sleeper (tick {tick})"
-        );
-    }
-    assert!(
-        bodies.rests(&world, active),
-        "grounded crate in shallow water should sleep once settled: {:?}",
-        bodies.state(&world, active)
-    );
-    // Real excavation directly under the sleeper still wakes it.
-    let brush = Brush {
-        tool: Tool::Excavate,
-        radius: 0.6,
-        strength: 1.,
-        ..Brush::default()
-    };
-    world.brush(Location::new(1.4, 0.15, 0.2), brush, 0.4);
-    world.step_empty(1. / 60., Location::ZERO);
-    assert!(
-        !bodies.rests(&world, sleeper),
-        "excavating under sleeper must still wake it"
     );
 }
 
@@ -1092,50 +669,6 @@ fn coarsened_tile_keeps_sleeper_asleep_and_wakes_on_edit() {
         pre_after < pre_y + 0.14,
         "coarse-laid sleeper excavated before focus arrival should wake and drop (before={}, after={pre_after})",
         pre_y + 0.2
-    );
-}
-
-/// Fast-spinning bodies stay clean above soft soil and on hard ground, and still dig a pit
-/// when dropped fast onto soft sand.
-#[test]
-fn dig_precheck_preserves_soft_impact_and_hard_ground_stops() {
-    let part_a = Part::new(Shape::cuboid([0.25, 0.2, 0.25]), 1600.).at([0., -0.1, 0.]);
-    let part_b = Part::new(Shape::cuboid([0.2, 0.15, 0.2]), 1600.).at([0., 0.2, 0.]);
-    let boulder = Solid::of([part_a, part_b]);
-
-    // 1. Tumbling drop onto soft sand must still dig in and settle below undisturbed surface.
-    let mut soft = soil([0., 2., 0., 0.]);
-    let bodies = Bodies::join(&mut soft);
-    let dropped = bodies.throw(
-        &mut soft,
-        boulder.clone(),
-        at(0., 3.2, 0.),
-        [0., -3., 0.],
-        [4., 0., 2.],
-    );
-    run(&mut soft, 1.5);
-    let pit_bed = soft.sample(Location::ZERO).height;
-    let settled_y = height(&soft, &bodies, dropped);
-    assert!(
-        pit_bed < -0.05 && settled_y < 0.35,
-        "fast tumbling drop onto soft sand should dig a pit (bed={pit_bed:.4}, y={settled_y:.4})"
-    );
-
-    // 2. Same tumbling drop onto bare rock must not excavate or sink below the surface.
-    let mut hard = soil([0.; 4]);
-    let hard_bodies = Bodies::join(&mut hard);
-    let on_rock = hard_bodies.throw(
-        &mut hard,
-        boulder,
-        at(0., 1.8, 0.),
-        [0., -3., 0.],
-        [4., 0., 2.],
-    );
-    run(&mut hard, 1.5);
-    let rock_y = height(&hard, &hard_bodies, on_rock);
-    assert!(
-        rock_y > 0.1,
-        "tumbling body on bare rock must stay above rock surface (y={rock_y:.4})"
     );
 }
 

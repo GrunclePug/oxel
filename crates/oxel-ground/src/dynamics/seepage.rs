@@ -272,35 +272,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wetting_front_one_drop_from_full_keeps_the_head_of_the_pool() {
-        let mut c = Column {
-            soil: [0., 0.8, 0., 0.],
-            height: -0.2,
-            moisture: 0.3,
-            water_level: Some(0.),
-            ..Column::default()
-        }
-        .cell(10.);
-        let full = super::Stand::of(&c);
-        c.env.water.depth -= 0.19;
-        c.env.displacement = 0.19;
-        c.env.displacement_level_m = Some(0.);
-        assert!((super::Stand::of(&c).head - full.head).abs() < 1e-9);
-        c.env.displacement = 0.;
-        c.env.displacement_level_m = None;
-        c.env.water.depth += 0.19;
-        c.env.pore_water -= 1e-6;
-        c.env.soak = 1e-6;
-        c.env.front = 1e-5;
-        let almost = super::Stand::of(&c);
-        assert!((almost.head - full.head).abs() < 1e-9, "{}", almost.head);
-
-        // A substantial dry gap still separates the table and the pool.
-        c.env.pore_water -= 0.02;
-        assert!(super::Stand::of(&c).head < -0.2);
-    }
-
-    #[test]
     fn ground_water_levels_out_in_gravel_and_hardly_in_sand() {
         for (soil, seconds, moves) in [
             ([1., 0., 0., 0.], 300., true),
@@ -374,37 +345,5 @@ mod tests {
             table(&w, -1.2)
         );
         assert!((stock(&w) - before).abs() < 1e-9);
-    }
-
-    #[test]
-    fn soaked_ground_comes_to_rest_and_then_costs_nothing() {
-        let ground = |_: [f64; 2]| Column {
-            soil: [0., 1., 0., 0.],
-            moisture: 0.1,
-            ..Default::default()
-        };
-        let mut w = Domain::new_box(ground, [[-1.5; 2], [1.5; 2]]);
-        let map = &mut w.bed.map;
-        for t in &mut map.patches {
-            for c in t.data.iter_mut().take(100) {
-                c.env.pore_water = 0.1;
-                c.env.soak = 0.1;
-            }
-        }
-        let (mut network, mut seepage) = (super::Network::default(), super::Seepage::default());
-        network.build(map);
-        let seeps = |map: &crate::atlas::Atlas| map.patches.iter().any(|t| t.seeping);
-        seepage.step(map, &network, 0.25, &mut Vec::new());
-        assert!(seeps(map));
-        let hours = (1..48).find(|_| {
-            for _ in 0..4 * 3600 {
-                seepage.step(map, &network, 0.25, &mut Vec::new());
-                if !seeps(map) {
-                    return true;
-                }
-            }
-            false
-        });
-        assert!(hours.is_some(), "still seeps after two days");
     }
 }

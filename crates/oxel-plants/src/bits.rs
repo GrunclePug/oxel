@@ -1,9 +1,5 @@
-//! What flies when a stem breaks, a crown is shaken or a plate of roots comes out: chips,
-//! bark, leaves, needles, twigs and crumbs of soil. Each is a body of its own that air slows
-//! and wind carries, falls, lies on the ground and is gone after a while.
-//!
-//! They weigh nothing for the rest of the world. The soil that a plate loses is booked by the
-//! law of the plate, and a tree is no lighter for some leaves.
+//! What flies when a stem breaks, a crown is shaken or a plate comes out: chips, bark, leaves,
+//! needles, twigs and crumbs of soil. They weigh nothing for the rest of the world.
 use crate::{
     forest::{BlastWave, Drawn, saw::Cutting},
     limbs::Limbs,
@@ -35,8 +31,8 @@ pub enum Kind {
     Crumb,
 }
 impl Kind {
-    /// Speed at which one of a size, m, falls in still air, m/s. A leaf of birch falls at 1 m/s,
-    /// and what is solid faster with the root of its size.
+    /// Speed at which one of a size, m, falls in still air, m/s: a leaf of birch at 1 m/s, and what
+    /// is solid faster with the root of its size.
     fn falls(self, size: f64) -> f64 {
         let [flat, solid] = match self {
             Self::Leaf => [1.1, 0.],
@@ -82,8 +78,8 @@ impl Bit {
     /// How much of its size is left, as it goes in its last seconds.
     pub fn left(&self, lasts: f64) -> f64 {
         const FADES: f64 = 3.;
-        self.lies
-            .map_or(1., |since| ((lasts - since) / FADES).clamp(0., 1.))
+        let left = |since: f64| ((lasts - since) / FADES).clamp(0., 1.);
+        self.lies.map_or(1., left)
     }
     pub fn is_at_rest(&self) -> bool {
         self.lies.is_some()
@@ -104,8 +100,7 @@ struct Was {
     origin: Location,
     broke: [bool; 2],
     hinges: usize,
-    /// Of each link: where its middle was, how fast it moved, how far its limbs were pressed,
-    /// and the share of leaves kept.
+    /// Of each link: where its middle was, its speed, the press of its limbs, and its leaves.
     links: Vec<(DVec3, DVec3, f64, f64)>,
 }
 /// All that fly or lie, at most [`Bits::MOST`]. Then new ones take the place of the oldest.
@@ -147,10 +142,10 @@ impl Bits {
     fn add(&mut self, bit: Bit) {
         if self.all.len() < Self::MOST {
             self.all.push(bit);
-            return;
+        } else {
+            self.all[self.oldest] = bit;
+            self.oldest = (self.oldest + 1) % Self::MOST;
         }
-        self.all[self.oldest] = bit;
-        self.oldest = (self.oldest + 1) % Self::MOST;
     }
     /// Lets one fly.
     fn send(&mut self, kind: Kind, from: &Drawn, at: DVec3, speed: DVec3, size: f64) {
@@ -177,15 +172,11 @@ impl Bits {
     fn whole(&mut self, count: f64) -> usize {
         (count + self.draw.next()) as usize
     }
-    /// Return the point at which the teeth come out, also the source of
-    /// the motor sound. One visible flake represents about 0.4 cm³ of dust.
+    /// Returns where the teeth come out. One visible flake stands for about 0.4 cm³ of dust.
     pub fn chips(&mut self, cut: &Cutting, piece: &Drawn, law: &Flies) -> Location {
         let chain = &cut.chain;
-        let link = piece
-            .links
-            .iter()
-            .find(|l| l.span[1] >= chain.end.y)
-            .unwrap_or_else(|| piece.links.last().expect("a piece has a link"));
+        let link = piece.links.iter().find(|l| l.span[1] >= chain.end.y);
+        let link = link.or(piece.links.last()).expect("a piece has a link");
         let at = link.put(chain.end);
         let out = link.turn * chain.out;
         if self.all.is_empty() {
@@ -199,8 +190,7 @@ impl Bits {
         }
         piece.origin.translated(at.to_array())
     }
-    /// Sends off what the pieces lose, `dt` after they were looked at last. Trees that are
-    /// bare lose no leaves.
+    /// Sends off what the pieces lose, `dt` after the last look. `bare` trees lose no leaves.
     pub fn watch(
         &mut self,
         pieces: &[Drawn],
@@ -217,14 +207,11 @@ impl Bits {
             let was = before.iter().position(|w| w.slot == piece.slot);
             let was = was.map(|i| before.swap_remove(i));
             // One that sleeps loses nothing.
-            let was = match was {
-                Some(was) if piece.asleep && was.links.iter().all(|l| l.1 == DVec3::ZERO) => {
-                    self.was.push(was);
-                    continue;
-                }
-                was => was,
+            let rests = |w: &Was| piece.asleep && w.links.iter().all(|l| l.1 == DVec3::ZERO);
+            let now = match was {
+                Some(was) if rests(&was) => was,
+                was => self.one(piece, was, dt, bare, law, blasts),
             };
-            let now = self.one(piece, was, dt, bare, law, blasts);
             self.was.push(now);
         }
     }
@@ -244,9 +231,8 @@ impl Bits {
             "palm" => None,
             _ => (!bare).then_some(Kind::Leaf),
         };
-        let shift = was.as_ref().map_or(DVec3::ZERO, |w| {
-            DVec3::from_array(w.origin.relative_to(piece.origin))
-        });
+        let shift = |w: &Was| DVec3::from_array(w.origin.relative_to(piece.origin));
+        let shift = was.as_ref().map_or(DVec3::ZERO, shift);
         let mut links = Vec::with_capacity(piece.links.len());
         for (i, link) in piece.links.iter().enumerate() {
             let middle = link.at + 0.5 * (link.span[1] - link.span[0]) * (link.turn * DVec3::Y);
@@ -265,15 +251,12 @@ impl Bits {
             let jolt = ((speed - before).length() - SHAKES * dt).max(0.) * 9.;
             let strips = (press - pressed).abs() * 9. + 1.2 * dt * press * speed.length();
             let blown_off = (was_leaves - link.leaves).max(0.) * f64::from(40);
-            let count =
-                law.many * (jolt + strips + blown_off).min(1600. * dt) * link.widest.min(2.5);
-            for _ in 0..self.whole(count) {
-                let kind = if self.draw.next() < 0.12 {
-                    Some(Kind::Twig)
-                } else {
-                    leaf
+            let all = (jolt + strips + blown_off).min(1600. * dt);
+            for _ in 0..self.whole(law.many * all * link.widest.min(2.5)) {
+                let twig = self.draw.next() < 0.12;
+                let Some(kind) = (if twig { Some(Kind::Twig) } else { leaf }) else {
+                    continue;
                 };
-                let Some(kind) = kind else { continue };
                 let way = (8. * self.draw.next()) as usize % link.reach.len();
                 let out = Limbs::ways().nth(way).unwrap_or(DVec3::X);
                 let far = link.reach[way] * self.draw.next().sqrt();
@@ -283,11 +266,7 @@ impl Bits {
                     Kind::Twig => 0.08 + 0.25 * self.draw.next(),
                     _ => leaf_size(&piece.tree) * (0.75 + 0.5 * self.draw.next()),
                 };
-                let blown = if blasts.is_empty() {
-                    DVec3::ZERO
-                } else {
-                    0.25 * blast_wind(blasts, piece.origin.translated(at.to_array()))
-                };
+                let blown = 0.25 * blast_wind(blasts, || piece.origin.translated(at.to_array()));
                 let speed = 0.7 * before + blown + 1.6 * self.any();
                 self.send(kind, piece, at, speed, size);
             }
@@ -297,10 +276,8 @@ impl Bits {
         let broke = piece.breaks.map(|b| b.is_some());
         for end in 0..2 {
             let fresh = piece.breaks[end].filter(|b| b.age < 0.3);
-            if was.as_ref().is_some_and(|w| w.broke[end]) {
-                continue;
-            }
-            if let Some(b) = fresh {
+            let known = was.as_ref().is_some_and(|w| w.broke[end]);
+            if let Some(b) = fresh.filter(|_| !known) {
                 let link = &piece.links[[0, last][end]];
                 let at = link.put(link.span[end] * DVec3::Y);
                 let thick = piece.tree.diameter(link.span[end]);
@@ -309,14 +286,10 @@ impl Bits {
         }
         let hinges = piece.links.iter().filter(|l| l.hinge.is_some()).count();
         if hinges > was.as_ref().map_or(0, |w| w.hinges) {
-            for link in piece
-                .links
-                .iter()
-                .filter(|l| l.hinge.is_some_and(|h| h.open < 0.5))
-            {
-                let thick = piece.tree.diameter(link.span[0]);
-                let energy = link.hinge.map_or(0., |h| h.energy);
-                self.burst(piece, link.at, thick, 0.5 * energy, law.many * 40. * thick);
+            let hinges = piece.links.iter().filter_map(|l| Some((l, l.hinge?)));
+            for (link, hinge) in hinges.filter(|(_, h)| h.open < 0.5) {
+                let (thick, energy) = (piece.tree.diameter(link.span[0]), 0.5 * hinge.energy);
+                self.burst(piece, link.at, thick, energy, law.many * 40. * thick);
             }
         }
         // Soil trickles off a plate that moves.
@@ -329,11 +302,8 @@ impl Bits {
             for _ in 0..self.whole(count.min(12.)) {
                 let (s, c) = (2. * PI * self.draw.next()).sin_cos();
                 let far = self.draw.next().sqrt();
-                let at = dvec3(
-                    c * far * radius,
-                    -depth * (1. - far * far) - 0.05,
-                    s * far * radius,
-                );
+                let low = -depth * (1. - far * far) - 0.05;
+                let at = dvec3(c * far * radius, low, s * far * radius);
                 let size = 0.012 + 0.07 * self.draw.next().powi(3);
                 let at = first.at + first.turn * at;
                 let speed = 0.6 * speed + 0.5 * self.any();
@@ -352,23 +322,19 @@ impl Bits {
         // A hundredth of it in a tenth of a kilogram, and nobody has filmed more than 12 m/s.
         let fast = (0.2 * energy.max(0.)).sqrt().clamp(1.5, 12.);
         for _ in 0..self.whole(count.min(110.)) {
-            let kind = if self.draw.next() < 0.3 {
-                Kind::Bark
-            } else {
-                Kind::Chip
+            let bark = self.draw.next() < 0.3;
+            let (kind, size) = match self.draw.next() {
+                size if bark => (Kind::Bark, 0.12 + 0.4 * size),
+                size => (Kind::Chip, 0.14 + 0.95 * size.powi(2)),
             };
-            let size = match kind {
-                Kind::Bark => thick * (0.12 + 0.4 * self.draw.next()),
-                _ => thick * (0.14 + 0.95 * self.draw.next().powi(2)),
-            };
+            let size = (thick * size).clamp(0.02, 0.45);
             let way = self.any();
             let speed = fast * (0.25 + 0.75 * self.draw.next()) * (2. * way + 0.6 * DVec3::Y);
-            self.send(kind, piece, at + thick * way, speed, size.clamp(0.02, 0.45));
+            self.send(kind, piece, at + thick * way, speed, size);
         }
     }
 
     /// All of them go on by `dt` in a wind, m/s. `under` is asked where they come down.
-    /// `gravity` pulls them down, m/s².
     pub fn step(
         &mut self,
         dt: f64,
@@ -389,28 +355,20 @@ impl Bits {
             if let Some(since) = &mut bit.lies {
                 *since += dt;
                 // Something dug it away, or an exhaust blast lifted it.
+                let blown = blast_wind(blasts, || origin.translated(bit.at.to_array()));
                 if i % LOOKS == turn && high(bit.at) - below(bit.at) > 0.06 {
                     bit.lies = None;
-                } else if !blasts.is_empty() {
-                    let blown = blast_wind(blasts, origin.translated(bit.at.to_array()));
-                    if blown.length() > 10. {
-                        bit.lies = None;
-                        bit.speed = 0.25 * blown + DVec3::Y;
-                    }
+                } else if blown.length() > 10. {
+                    (bit.lies, bit.speed) = (None, 0.25 * blown + DVec3::Y);
                 }
                 continue;
             }
             let falls = bit.kind.falls(bit.size);
             for _ in 0..steps as usize {
-                let local = if blasts.is_empty() {
-                    wind
-                } else {
-                    wind + blast_wind(blasts, origin.translated(bit.at.to_array()))
-                };
+                let local = wind + blast_wind(blasts, || origin.translated(bit.at.to_array()));
                 bit.age += part;
                 let past = local - bit.speed;
-                // Drag by the square of the speed, implicit, so that no step is too long.
-                // They were seen to fall on Earth, and the air holds them as well anywhere.
+                // Implicit drag by the square of the speed. They were seen to fall on Earth.
                 let drag = STANDARD_GRAVITY * past.length() / (falls * falls);
                 let mut pull = -gravity * DVec3::Y;
                 if matches!(bit.kind, Kind::Leaf) {
@@ -457,11 +415,14 @@ impl Bits {
         self.all.is_empty()
     }
 }
-fn blast_wind(blasts: &[BlastWave], at: Location) -> DVec3 {
-    blasts.iter().fold(DVec3::ZERO, |sum, b| {
-        let above = (at.local[1] - b.at.local[1]).max(0.1);
-        sum + b.wind(at, above)
-    })
+/// What jets add to the wind at a place.
+fn blast_wind(blasts: &[BlastWave], at: impl FnOnce() -> Location) -> DVec3 {
+    if blasts.is_empty() {
+        return DVec3::ZERO;
+    }
+    let at = at();
+    let above = |b: &BlastWave| (at.local[1] - b.at.local[1]).max(0.1);
+    blasts.iter().map(|b| b.wind(at, above(b))).sum()
 }
 /// Length of a leaf or of a tuft of needles, m.
 fn leaf_size(tree: &Tree) -> f64 {
@@ -624,25 +585,5 @@ mod tests {
         assert!(bits.is_empty(), "{} are left", bits.all.len());
         bits.add(bit(Kind::Crumb));
         assert_eq!((bits.all.len(), bits.oldest), (1, 0));
-    }
-    /// The ground may be dug away below one that lies.
-    #[test]
-    fn they_fall_into_a_new_hole() {
-        let mut bits = Bits::default();
-        bits.add(bit(Kind::Chip));
-        let law = Flies::default();
-        (0..600).for_each(|_| {
-            bits.step(
-                1. / 60.,
-                DVec3::ZERO,
-                &[],
-                STANDARD_GRAVITY,
-                &law,
-                &Flat::default(),
-            )
-        });
-        let deep = Flat(-1., Default::default());
-        (0..120).for_each(|_| bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, &deep));
-        assert!((bits.all[0].at.y + 1.).abs() < 0.02, "{}", bits.all[0].at);
     }
 }

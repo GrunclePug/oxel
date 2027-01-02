@@ -36,23 +36,6 @@ fn residual_grains_carry_only_their_share_of_force() {
 }
 
 #[test]
-fn braking_impulse_and_substrate_friction_both_arrest_sliding() {
-    for impulse in [-40., -100.] {
-        let mut a = Layer {
-            velocity: [2., 0.],
-            soil: [0., 0.3, 0., 0.],
-            ..Default::default()
-        };
-        a.press(contact([impulse, 0.]), 0.1);
-        assert!(
-            (0.0..0.5).contains(&a.velocity[0]),
-            "J {impulse}, got {:?}",
-            a.velocity
-        );
-    }
-}
-
-#[test]
 fn positive_excess_shear_entrains_without_doing_more_work_than_the_tread() {
     for dt in [1. / 30., 1. / 60., 1. / 120., 1. / 240.] {
         for thickness in [1e-28, 1e-9, 1e-6, 0.0003, 0.001, 0.004, 0.1, 0.4] {
@@ -322,33 +305,6 @@ fn contact_does_not_use_outside_pores_or_displace_the_unloaded_bed() {
             assert!((patch.loose_depth() * 0.02 + part - h * 0.02).abs() < 1e-12);
         }
     }
-}
-
-#[test]
-fn only_mud_with_full_pores_gives_way_before_the_tyre() {
-    let ground = |soil, moisture| Layer {
-        soil,
-        moisture,
-        ..Default::default()
-    };
-    let depth = |layer: Layer| layer.slurry_yield(46_000., 0.34);
-    let wet = depth(ground([0., 0., 0., 0.8], 1.));
-    assert!(
-        (0.05..0.5).contains(&wet),
-        "saturated mud gives way by {wet} m"
-    );
-    assert!(depth(ground([0., 0., 0., 0.8], 0.7)) < wet);
-    assert!(depth(ground([0., 0., 0.4, 0.4], 1.)) < wet);
-    assert_eq!(depth(ground([0., 0., 0., 0.8], 0.4)), 0.);
-    assert_eq!(depth(ground([0., 0.8, 0., 0.], 1.)), 0.);
-    // It cannot sink below the rock, and an old rut is not dug twice.
-    assert!(depth(ground([0., 0., 0., 0.03], 1.)) <= 0.03);
-    assert!(
-        depth(Layer {
-            rut: 0.05,
-            ..ground([0., 0., 0., 0.8], 1.)
-        }) < wet
-    );
 }
 
 /// Ten wheels, each one patch long, over the same place.

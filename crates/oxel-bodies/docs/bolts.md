@@ -34,12 +34,11 @@ let preload_n = stand.tension();
 ## Running Tests and Examples
 
 - Unit and integration tests (`assembly`, `bench`, `hosts`, `stiffness`, `tools`): `cargo test --release -p oxel-bodies`
-- Software-rendered bench images (no GPU): `cargo run --release -p oxel-bodies --example bolts_picture -- <folder>`
 - Validation rigs against `data/bolts/expected.json`: `cargo run --release -p oxel-validation -- bolts`
 
 ## Dependencies and Data
 
-Uses `glam` for double-precision math, `oxel_soil::matter` for compressible gasket laws (`Bed`), `oxel-systems` for graph scheduling and impulses (`Carried`, `Bench`), and `oxel-ground` + `oxel-bodies` for the world-integrated workbench (`Works`). Dev-dependency `image` is only for `examples/picture.rs`.
+Uses `glam` for double-precision math, `oxel_soil::matter` for compressible gasket laws (`Bed`), `oxel-systems` for graph scheduling and impulses (`Carried`, `Bench`), and `oxel-ground` + `oxel-bodies` for the world-integrated workbench (`Works`).
 
 Validation targets live in [data/expected.json](../data/bolts/expected.json); full provenance and citations are in [data/SOURCES.md](../data/bolts/SOURCES.md).
 

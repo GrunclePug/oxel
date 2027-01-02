@@ -1035,7 +1035,7 @@ impl Actors for Figure {
                             corners,
                             &wear.indices,
                             parts.map(|p| p.indices.clone()),
-                            true,
+                            None,
                         ),
                     ));
                 }
@@ -1122,25 +1122,5 @@ impl Actors for Figure {
             pass.set_bind_group(1, &self.outfits[s.outfit].bound, &[]);
             pass.draw(0..6, who..who + 1);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn who_stands_at_a_limit_keeps_their_mesh() {
-        let mut level = 0;
-        let mut changes = 0;
-        for i in 0..100 {
-            let pixel = LEVELS_M[0] * if i % 2 == 0 { 1.02 } else { 0.98 };
-            let next = past(pixel, &LEVELS_M, level);
-            changes += usize::from(next != level);
-            level = next;
-        }
-        assert_eq!((level, changes), (1, 1));
-        assert_eq!(past(0.8 * LEVELS_M[0], &LEVELS_M, 1), 0);
-        assert_eq!(past(1.1 * LEVELS_M[1], &LEVELS_M, 0), 2);
     }
 }

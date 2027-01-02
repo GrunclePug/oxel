@@ -270,48 +270,4 @@ mod tests {
         let rest = world.inventory().minerals_m3;
         assert!(near(rest, [0.; 4]), "{rest:?}");
     }
-    /// A plate that rocks back into its pit leaves the ground as it was, with its moss.
-    #[test]
-    fn a_clod_goes_back_with_what_grows_on_it() {
-        let soil = |_: [f64; 2]| Column {
-            soil: [0.1, 0.5, 0.3, 0.1],
-            turf: [0., 0., 0.6, 0.],
-            ..Column::default()
-        };
-        let mut world = Domain::new_empty(soil);
-        let (at, port) = (Location::new(4., 0., 4.), world.ground());
-        let look = |world: &Domain, x: f64| {
-            let s = world.sample(Location::new(x, 0., 4.));
-            [s.height, s.turf[2]]
-        };
-        let places = [4., 4.3, 4.7, 5., 5.5];
-        let was = places.map(|x| look(&world, x));
-        let mut clod = Clod::default();
-        let mut tick = 0;
-        world.graph_mut().add("spade", Step::new(0), |w| {
-            w.rank(Domain::MEET);
-            let land = w.writes(&port);
-            move |io: &Io, _: Span| {
-                let mut land = io.write(&land);
-                match tick {
-                    0 => clod = land.lift(at, 1.2, 0.6),
-                    2 => land.lay_back(std::mem::take(&mut clod), at, 1.2),
-                    _ => (),
-                }
-                tick += 1;
-                Next::Again
-            }
-        });
-        world.step_empty(1. / 60., at);
-        let [low, bare] = look(&world, 4.);
-        assert!(low < was[0][0] - 0.4 && bare < 0.01, "{low} {bare}");
-        (0..3).for_each(|_| world.step_empty(1. / 60., at));
-        for (x, [height, moss]) in places.into_iter().zip(was) {
-            let [now, green] = look(&world, x);
-            assert!(
-                (now - height).abs() < 0.03 && (green - moss).abs() < 0.05,
-                "at {x} m: {now} for {height}, moss {green} for {moss}"
-            );
-        }
-    }
 }

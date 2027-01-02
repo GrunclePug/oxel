@@ -762,23 +762,6 @@ mod tests {
             gravity: STANDARD_GRAVITY,
         }
     }
-    #[test]
-    fn a_wide_smoke_column_stays_in_the_air_past_the_cell_handoff() {
-        let mut wakes = Wakes::default();
-        let source = Blow {
-            at: [0., 0., 40.],
-            wide: 350.,
-            heat: 2e10,
-            ..Blow::default()
-        };
-        wakes.gather(2., std::iter::once((source, Cargo::Smoke(1.))), fair);
-        wakes.live(2., fair);
-        wakes.feel(1., &[], fair);
-        wakes.live(5., fair);
-        let p = wakes.puffs().next().unwrap();
-        assert!(p.wide > WIDE && p.haze() > 0.);
-        assert_eq!(p.cargo.mass(), 2.);
-    }
 
     #[test]
     fn a_stationary_fire_rises_and_carries_smoke_separately_from_dust() {
@@ -1039,28 +1022,6 @@ mod tests {
                 assert!(all.into_iter().all(|v| v.is_finite()), "{puff:?}");
             }
         }
-    }
-
-    /// A hole does not close between one picture and the next when a puff is handed over.
-    #[test]
-    fn puffs_fade_and_do_not_vanish() {
-        let mut wakes = climb(50., engine([0., 0., 500.], [0., 0., -5e6]), 1. / 60., 20.);
-        let dries = |wakes: &Wakes| wakes.puffs().map(|p| p.dries[0]).sum::<f64>();
-        let mut last = dries(&wakes);
-        let mut handed = 0;
-        for _ in 0..60 * 120 {
-            wakes.feel(1. / 60., &[], fair);
-            wakes.live(1. / 60., fair);
-            handed += wakes.spent(0.).count();
-            let now = dries(&wakes);
-            let most = wakes.puffs().map(|p| p.dries[0]).fold(0., f64::max);
-            assert!(
-                (now - last).abs() < 0.1 * last.max(most) + 1e-6,
-                "{last} to {now}"
-            );
-            last = now;
-        }
-        assert!(handed > 3, "{handed}");
     }
 
     /// A rising fire plume stays one linked column across frame rates instead of

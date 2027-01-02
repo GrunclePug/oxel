@@ -3,6 +3,7 @@
 use super::{
     gpu::*,
     ground::{Changes, Last, Placed, View},
+    make::{self, READ, WRITE, buffer_entry},
     meter::Meter,
     road::Road,
 };
@@ -22,6 +23,10 @@ use wgpu::*;
 /// shows.
 pub(crate) const REACH: f32 = 125.;
 
+/// For shapes that change from picture to picture, and for those that stay.
+const QUICK: AccelerationStructureFlags = AccelerationStructureFlags::PREFER_FAST_BUILD;
+const LASTING: AccelerationStructureFlags = AccelerationStructureFlags::PREFER_FAST_TRACE;
+
 /// Corners of a shape in a buffer that has [`Gpu::traced`] among its usages.
 #[derive(Clone, Copy)]
 pub struct Corners<'a> {
@@ -32,7 +37,7 @@ pub struct Corners<'a> {
     pub count: u32,
 }
 
-/// A shape for rays, made by [`Casters::shape`]. A copy of it is the same shape.
+/// A shape for rays, made by [`Casters::indexed`] and its like. A copy of it is the same shape.
 #[derive(Clone)]
 pub struct Caster {
     blas: Blas,
@@ -50,15 +55,6 @@ pub struct Caster {
 }
 impl Caster {
     fn new(
-        device: &Device,
-        label: &str,
-        corners: Corners<'_>,
-        faces: Option<(Buffer, IndexFormat, u32)>,
-        flags: AccelerationStructureFlags,
-    ) -> Self {
-        Self::geometry(device, label, corners, faces, flags, false)
-    }
-    fn geometry(
         device: &Device,
         label: &str,
         corners: Corners<'_>,
@@ -104,13 +100,7 @@ impl Caster {
     /// Triangles of three corners in a row each, that turn their front to the outside. There
     /// is room for so many of them. Tell with [`Self::span`] which there are.
     pub(crate) fn loose(gpu: &Gpu, label: &str, corners: Corners<'_>) -> Self {
-        Self::new(
-            &gpu.device,
-            label,
-            corners,
-            None,
-            AccelerationStructureFlags::PREFER_FAST_BUILD,
-        )
+        Self::new(&gpu.device, label, corners, None, QUICK, false)
     }
     pub(crate) fn span(&mut self, corners: std::ops::Range<u32>) {
         self.first = corners.start;
@@ -133,6 +123,24 @@ pub(crate) struct Triangles<'a> {
     pub format: u32,
     /// How many times as tall as its shape a trunk is whose corners are in their place already.
     pub tall: f32,
+    /// Linear colours of its materials.
+    pub paint: &'a [[f32; 3]],
+}
+impl<'a> Triangles<'a> {
+    /// All of them, with corners from the first in the buffer on.
+    pub fn all(corners: Corners<'a>, indices: &'a Buffer, count: u32, format: u32) -> Self {
+        Self {
+            indices,
+            vertices: corners.buffer,
+            first: [0; 2],
+            count,
+            part: 0,
+            kept: count,
+            format,
+            tall: 1.,
+            paint: &[],
+        }
+    }
 }
 
 struct Expand {
@@ -149,29 +157,12 @@ impl Expand {
             label,
             &[oxel_path::RAY_WORDS, include_str!("../shaders/caster.wgsl")],
         );
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some(label),
-            entries: &std::array::from_fn::<_, 4, _>(|i| BindGroupLayoutEntry {
-                binding: i as u32,
-                visibility: ShaderStages::COMPUTE,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: i < 2 },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }),
-        });
+        let kinds = [READ, READ, WRITE, WRITE];
+        let layout = make::buffers(device, label, ShaderStages::COMPUTE, &kinds);
         let paint = oxel_path::Surfaces::new(device);
-        let pipeline = compute(
-            device,
-            &module,
-            label,
-            "expand",
-            &[Some(&layout), Some(&paint.layout)],
-        );
+        let groups = [Some(&layout), Some(&paint.layout)];
         Self {
-            pipeline,
+            pipeline: compute(device, &module, label, "expand", &groups),
             layout,
             pending: vec![],
             paint,
@@ -182,10 +173,7 @@ impl Expand {
         if self.pending.is_empty() {
             return;
         }
-        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Two sides for rays"),
-            timestamp_writes: None,
-        });
+        let mut pass = make::compute_pass(cmd, "Two sides for rays", None);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(1, &self.paint.group, &[]);
         for (group, work) in self.pending.drain(..) {
@@ -224,49 +212,19 @@ impl Casters {
         indices: &Buffer,
         count: u32,
     ) -> Caster {
-        let triangles = Triangles {
-            indices,
-            vertices: corners.buffer,
-            first: [0; 2],
-            count,
-            part: 0,
-            kept: count,
-            format: 0,
-            tall: 1.,
-        };
+        let triangles = Triangles::all(corners, indices, count, 0);
         self.mesh_caster(gpu, label, corners, triangles, Build::Still)
     }
 
-    pub(crate) fn solid(
-        &mut self,
-        gpu: &Gpu,
-        corners: Corners<'_>,
-        indices: &Buffer,
-        count: u32,
-    ) -> Caster {
-        self.mesh_caster(
-            gpu,
-            "Solid",
-            corners,
-            Triangles {
-                indices,
-                vertices: corners.buffer,
-                first: [0; 2],
-                count,
-                part: 0,
-                kept: count,
-                format: 1,
-                tall: 1.,
-            },
-            Build::Still,
-        )
-    }
     pub(crate) fn foliage(&mut self, device: &Device, coats: &Buffer, leaves: &TextureView) {
         self.expand.paint.foliage(device, coats, leaves);
     }
 
     /// Gather the pieces that cast shadows from the existing raster index
-    /// buffer (COPY_SRC). A moving shape must be submitted with again().
+    /// buffer (COPY_SRC). A shape without `paint` moves and must be submitted with again().
+    /// Else `paint` has linear colours indexed by the material ID of a textured model, or
+    /// nothing. Each colour includes its texture and tint.
+    /// Each vehicle owns its caster even when the vertex buffer is shared.
     pub fn parts(
         &mut self,
         gpu: &Gpu,
@@ -274,68 +232,37 @@ impl Casters {
         corners: Corners<'_>,
         indices: &Buffer,
         ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
-        moving: bool,
-    ) -> Caster {
-        self.opaque_parts(gpu, cmd, corners, indices, ranges, (moving, None))
-    }
-
-    /// As [Self::parts], with linear colours indexed by the material ID
-    /// of a textured model. Each colour includes its texture and tint.
-    /// Each vehicle owns its caster even when the vertex buffer is shared.
-    pub fn painted_parts(
-        &mut self,
-        gpu: &Gpu,
-        cmd: &mut CommandEncoder,
-        corners: Corners<'_>,
-        indices: &Buffer,
-        ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
-        paint: &[[f32; 3]],
-    ) -> Caster {
-        self.opaque_parts(gpu, cmd, corners, indices, ranges, (false, Some(paint)))
-    }
-
-    fn opaque_parts(
-        &mut self,
-        gpu: &Gpu,
-        cmd: &mut CommandEncoder,
-        corners: Corners<'_>,
-        indices: &Buffer,
-        ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
-        (moving, paint): (bool, Option<&[[f32; 3]]>),
+        paint: Option<&[[f32; 3]]>,
     ) -> Caster {
         let ranges: Vec<_> = ranges.into_iter().filter(|r| !r.is_empty()).collect();
         let count: u32 = ranges.iter().map(|r| r.end - r.start).sum();
-        let kept = gpu.device.create_buffer(&BufferDescriptor {
-            label: Some("Opaque triangles"),
-            size: 4 * u64::from(count.max(1)),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let kept = make::buffer(
+            &gpu.device,
+            "Opaque triangles",
+            4 * u64::from(count.max(1)),
+            BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        );
         let mut offset = 0;
         for range in ranges {
             let bytes = 4 * u64::from(range.end - range.start);
             cmd.copy_buffer_to_buffer(indices, 4 * u64::from(range.start), &kept, offset, bytes);
             offset += bytes;
         }
-        let triangles = Triangles {
-            indices: &kept,
-            vertices: corners.buffer,
-            first: [corners.first, 0],
-            count,
-            part: 0,
-            kept: count,
-            // Interleaved opaque parts: position, normal, UV, then RGBA.
-            // Compact corners pack colour into one word. Skinned positions
-            // carry no paint and use the visible material when available.
-            format: match corners.stride {
-                36 => 2,
-                72 => 3,
-                _ => 0,
-            },
-            tall: 1.,
+        // Interleaved opaque parts: position, normal, UV, then RGBA.
+        // Compact corners pack colour into one word. Skinned positions
+        // carry no paint and use the visible material when available.
+        let format = match corners.stride {
+            36 => 2,
+            72 => 3,
+            _ => 0,
         };
-        let build = if moving { Build::Moving } else { Build::Still };
-        self.coloured_caster(gpu, "Opaque parts", corners, triangles, build, paint)
+        let triangles = Triangles {
+            first: [corners.first, 0],
+            paint: paint.unwrap_or_default(),
+            ..Triangles::all(corners, &kept, count, format)
+        };
+        let build = paint.map_or(Build::Moving, |_| Build::Still);
+        self.mesh_caster(gpu, "Opaque parts", corners, triangles, build)
     }
 
     pub(crate) fn mesh_caster(
@@ -346,18 +273,6 @@ impl Casters {
         triangles: Triangles<'_>,
         build: Build,
     ) -> Caster {
-        self.coloured_caster(gpu, label, corners, triangles, build, None)
-    }
-
-    fn coloured_caster(
-        &mut self,
-        gpu: &Gpu,
-        label: &str,
-        corners: Corners<'_>,
-        triangles: Triangles<'_>,
-        build: Build,
-        body: Option<&[[f32; 3]]>,
-    ) -> Caster {
         let Triangles {
             indices,
             vertices,
@@ -367,6 +282,7 @@ impl Casters {
             kept,
             format,
             tall,
+            paint: palette,
         } = triangles;
         let device = &gpu.device;
         // The indirect path sees both windings without duplicating triangles.
@@ -382,12 +298,8 @@ impl Casters {
             None
         };
         let material = paint.as_ref().map_or(0, |p| p.key());
-        let faces = device.create_buffer(&BufferDescriptor {
-            label: Some(label),
-            size: u64::from(len) * 4,
-            usage: BufferUsages::STORAGE | BufferUsages::BLAS_INPUT,
-            mapped_at_creation: false,
-        });
+        let usage = BufferUsages::STORAGE | BufferUsages::BLAS_INPUT;
+        let faces = make::buffer(device, label, u64::from(len) * 4, usage);
         if count != 0 {
             let stride = if format == 4 {
                 11
@@ -401,26 +313,14 @@ impl Casters {
             let selection = [
                 first, count, corner, part, 0, sides, material, format, stride, last,
             ];
-            let mut swatches;
-            let words = if let Some(palette) = body.filter(|p| !p.is_empty()) {
-                swatches = Vec::with_capacity(9 + palette.len());
-                swatches.extend_from_slice(&selection[..9]);
-                swatches.extend(palette.iter().map(|rgb| {
-                    let [r, g, b] = rgb.map(|c| (c.clamp(0., 1.).sqrt() * 255.).round() as u32);
-                    r | (g << 8) | (b << 16) | (1 << 24)
-                }));
-                swatches.as_slice()
-            } else {
-                &selection[..]
-            };
-            let pick = util::DeviceExt::create_buffer_init(
-                device,
-                &util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(words),
-                    usage: BufferUsages::STORAGE,
-                },
-            );
+            let swatches = palette.iter().map(|rgb| {
+                let [r, g, b] = rgb.map(|c| (c.clamp(0., 1.).sqrt() * 255.).round() as u32);
+                r | (g << 8) | (b << 16) | (1 << 24)
+            });
+            let own = selection.len() - usize::from(!palette.is_empty());
+            let words: Vec<_> = selection[..own].iter().copied().chain(swatches).collect();
+            let words = bytemuck::cast_slice(&words);
+            let pick = make::filled(device, label, words, BufferUsages::STORAGE);
             let bindings = [indices, vertices, &pick, &faces].map(Buffer::as_entire_binding);
             self.expand.pending.push((
                 group(device, &self.expand.layout, &bindings),
@@ -428,18 +328,13 @@ impl Casters {
             ));
         }
         let flags = if build == Build::Moving {
-            AccelerationStructureFlags::PREFER_FAST_BUILD
+            QUICK
         } else {
-            AccelerationStructureFlags::PREFER_FAST_TRACE
+            LASTING
         };
-        let mut caster = Caster::geometry(
-            device,
-            label,
-            corners,
-            Some((faces, IndexFormat::Uint32, len)),
-            flags,
-            part == 2 && material != 0,
-        );
+        let faces = Some((faces, IndexFormat::Uint32, len));
+        let cutout = part == 2 && material != 0;
+        let mut caster = Caster::new(device, label, corners, faces, flags, cutout);
         caster.paint = paint;
         match build {
             Build::Still => self.again(&caster),
@@ -475,67 +370,19 @@ impl Casters {
     pub fn scene(&self) -> &BindGroup {
         self.scene.as_ref().expect("no frame yet")
     }
-    /// A shape that stays as it is. Keep it and [`place`](Self::place) it in every frame.
-    pub fn shape(
-        &mut self,
-        gpu: &Gpu,
-        label: &str,
-        corners: Corners<'_>,
-        triangles: &[u32],
-    ) -> Caster {
-        let caster = Self::sheet(
-            gpu,
-            label,
-            corners,
-            triangles,
-            AccelerationStructureFlags::PREFER_FAST_TRACE,
-        );
-        self.again(&caster);
-        caster
-    }
     /// A shape whose corners the card moves. [`Self::again`] takes them as they are then.
-    pub fn moving(gpu: &Gpu, label: &str, corners: Corners<'_>, triangles: &[u32]) -> Caster {
-        Self::sheet(
-            gpu,
-            label,
-            corners,
-            triangles,
-            AccelerationStructureFlags::PREFER_FAST_BUILD,
-        )
-    }
     /// Rays from things pass through the back of a triangle, see `sun_rays.wgsl`. Things may be
     /// sheets, or wound either way, so they have each of theirs twice.
-    fn sheet(
-        gpu: &Gpu,
-        label: &str,
-        corners: Corners<'_>,
-        triangles: &[u32],
-        flags: AccelerationStructureFlags,
-    ) -> Caster {
-        let both = triangles
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|&[a, b, c]| [a, b, c, a, c, b]);
-        let mut both: Vec<u32> = both.collect();
+    pub fn moving(gpu: &Gpu, label: &str, corners: Corners<'_>, triangles: &[u32]) -> Caster {
+        let sides = |&[a, b, c]: &[u32; 3]| [a, b, c, a, c, b];
+        let mut both: Vec<u32> = triangles.as_chunks().0.iter().flat_map(sides).collect();
         if both.is_empty() {
             both = vec![0; 3];
         }
-        let faces = util::DeviceExt::create_buffer_init(
-            &gpu.device,
-            &util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(&both),
-                usage: BufferUsages::BLAS_INPUT,
-            },
-        );
-        Caster::new(
-            &gpu.device,
-            label,
-            corners,
-            Some((faces, IndexFormat::Uint32, both.len() as u32)),
-            flags,
-        )
+        let bytes = bytemuck::cast_slice(&both);
+        let faces = make::filled(&gpu.device, label, bytes, BufferUsages::BLAS_INPUT);
+        let faces = Some((faces, IndexFormat::Uint32, both.len() as u32));
+        Caster::new(&gpu.device, label, corners, faces, QUICK, false)
     }
     /// Take the corners of a [`moving`](Self::moving) shape as they are when the commands of
     /// this frame have come so far.
@@ -604,12 +451,9 @@ impl Casters {
     /// Put a piece of the ground in its place.
     fn ground(&mut self, shape: &Caster, piece: &Piece, lit: bool) {
         let [x, z] = piece.corner;
-        self.put(
-            shape,
-            &Affine3A::from_translation(Vec3::new(x, 0., z)),
-            IS_GROUND | piece.slot,
-            if lit { GROUND } else { REFLECTED },
-        );
+        let at = Affine3A::from_translation(Vec3::new(x, 0., z));
+        let mask = if lit { GROUND } else { REFLECTED };
+        self.put(shape, &at, IS_GROUND | piece.slot, mask);
     }
     /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_IS_GROUND` in `sun_rays.wgsl`.
     fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
@@ -759,20 +603,9 @@ pub(crate) struct Layer<'a> {
 }
 /// The pieces to lay, and where their vertices go.
 pub(crate) fn laid_layout(device: &Device) -> BindGroupLayout {
-    let entry = |binding, read_only| BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::COMPUTE,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Ground for rays"),
-        entries: &[entry(4, true), entry(5, false)],
-    })
+    let stage = ShaderStages::COMPUTE;
+    let entries = [buffer_entry(4, stage, READ), buffer_entry(5, stage, WRITE)];
+    make::layout(device, "Ground for rays", &entries)
 }
 
 #[derive(Clone, Copy)]
@@ -834,15 +667,8 @@ impl Rays {
             .flat_map(|k| squares(0b1111).map(move |at| (k * POSTS + at) as u16))
             .collect();
         let triangles = |label, corners: &[u16]| {
-            let contents = bytemuck::cast_slice(corners);
-            util::DeviceExt::create_buffer_init(
-                &gpu.device,
-                &util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents,
-                    usage: BufferUsages::BLAS_INPUT | BufferUsages::STORAGE,
-                },
-            )
+            let usage = BufferUsages::BLAS_INPUT | BufferUsages::STORAGE;
+            make::filled(&gpu.device, label, bytemuck::cast_slice(corners), usage)
         };
         let mut rays = Self {
             grass: super::crowd_floor::Grass::new(&gpu.device, false),
@@ -1022,12 +848,8 @@ impl Rays {
         let changes = self.last.step(mesh);
         // The first frame with rays can be in orbit, with no pieces yet.
         if self.resizes(mesh) {
-            let places = gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("Ground for rays"),
-                size: 16 * ((count + TURNING) * POSTS) as u64,
-                usage: gpu.traced(),
-                mapped_at_creation: false,
-            });
+            let size = 16 * ((count + TURNING) * POSTS) as u64;
+            let places = make::buffer(&gpu.device, "Ground for rays", size, gpu.traced());
             self.ground.clear();
             self.ground.resize_with(count, || None);
             let corners = Corners {
@@ -1041,15 +863,9 @@ impl Rays {
                 IndexFormat::Uint16,
                 (TURNING * FACES) as u32,
             ));
-            let caster = Caster::new(
-                &gpu.device,
-                "Turning pieces of the ground",
-                corners,
-                faces,
-                AccelerationStructureFlags::PREFER_FAST_BUILD,
-            );
+            let label = "Turning pieces of the ground";
             self.turning = Some(Turning {
-                caster,
+                caster: Caster::new(&gpu.device, label, corners, faces, QUICK, false),
                 pieces: Vec::new(),
                 had: Vec::new(),
             });
@@ -1163,7 +979,8 @@ impl Rays {
                             count: POSTS as u32,
                         },
                         Some((self.faces.clone(), IndexFormat::Uint16, FACES as u32)),
-                        AccelerationStructureFlags::PREFER_FAST_BUILD,
+                        QUICK,
+                        false,
                     ),
                     shown: None,
                     place: place(piece),
@@ -1191,36 +1008,20 @@ impl Rays {
                 caster.size.index_count = Some((pieces.len() * FACES) as u32);
                 self.casters.builds.push((caster.clone(), 0));
             }
-            self.casters.put(
-                caster,
-                &Affine3A::IDENTITY,
-                IS_GROUND | count as u32,
-                GROUND,
-            );
+            let with = IS_GROUND | count as u32;
+            self.casters.put(caster, &Affine3A::IDENTITY, with, GROUND);
         }
         let Some(places) = self.places.as_ref().filter(|_| !self.anew.is_empty()) else {
             return;
         };
         self.pieces.write(gpu, bytemuck::cast_slice(&self.anew));
-        let own = gpu.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("Ground for rays"),
-            layout: layer.layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 4,
-                    resource: self.pieces.buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: places.as_entire_binding(),
-                },
-            ],
-        });
         const LABEL: &str = "Ground for rays";
-        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some(LABEL),
-            timestamp_writes: meter.compute(LABEL),
-        });
+        let items = [
+            make::at(4, self.pieces.buffer.as_entire_binding()),
+            make::at(5, places.as_entire_binding()),
+        ];
+        let own = make::bound(&gpu.device, Some(LABEL), layer.layout, &items);
+        let mut pass = make::compute_pass(cmd, LABEL, meter.compute(LABEL));
         pass.set_pipeline(layer.pipeline);
         pass.set_bind_group(0, layer.scene, &[]);
         pass.set_bind_group(1, &own, &[]);
@@ -1325,7 +1126,7 @@ fn room(device: &Device, places: u32) -> Tlas {
     device.create_tlas(&CreateTlasDescriptor {
         label: Some("What throws a shadow"),
         max_instances: places,
-        flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+        flags: LASTING,
         update_mode: AccelerationStructureUpdateMode::Build,
     })
 }
@@ -1370,7 +1171,9 @@ mod tests {
                 first: 0,
                 count: 3,
             };
-            rays.casters.shape(&gpu, "Triangle", corners, &[0, 1, 2])
+            let shape = Casters::moving(&gpu, "Triangle", corners, &[0, 1, 2]);
+            rays.casters.again(&shape);
+            shape
         };
         let mut now = shape(&mut rays);
         for _ in 0..100 {
@@ -1424,7 +1227,9 @@ mod tests {
                     first: 0,
                     count: 3,
                 };
-                shapes.push(rays.casters.shape(&gpu, "Triangle", corners, &[0, 1, 2]));
+                let shape = Casters::moving(&gpu, "Triangle", corners, &[0, 1, 2]);
+                rays.casters.again(&shape);
+                shapes.push(shape);
             }
             // One that has a shape already may show that for a while.
             rays.casters.again(&shapes[0]);

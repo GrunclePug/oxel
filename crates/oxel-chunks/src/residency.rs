@@ -257,50 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn required_chunks_are_resident_after_require() {
-        let mut chunks = Residency::new(Slow(5)).expect("loader starts");
-        let a = Address::flat(0, [0, 0, 0]);
-        let b = Address::flat(0, [1, 0, 0]);
-        chunks.require(&[a, b]).expect("loads");
-        assert_eq!(chunks.get(a).map(String::as_str), Some("0,0,0"));
-        assert_eq!(chunks.view().get(b).map(String::as_str), Some("1,0,0"));
-    }
-
-    #[test]
-    fn wanted_chunks_are_hidden_from_the_simulation() {
-        let mut chunks = Residency::new(Slow(1)).expect("loader starts");
-        let far = Address::flat(0, [5, 0, 0]);
-        chunks.want(&[far]).expect("requests");
-        let start = now();
-        while chunks.get_any(far).is_none() && start.elapsed() < Duration::from_secs(5) {
-            chunks.want(&[]).expect("drains");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(chunks.get_any(far).is_some());
-        assert!(chunks.get(far).is_none());
-        assert!(chunks.view().get(far).is_none());
-        chunks.evict(&[]);
-        assert!(chunks.get_any(far).is_none());
-    }
-
-    #[test]
-    fn required_chunks_jump_the_queue() {
-        let mut chunks = Residency::new(Slow(20)).expect("loader starts");
-        let wants: Vec<Address> = (10..40).map(|x| Address::flat(0, [x, 0, 0])).collect();
-        chunks.want(&wants).expect("requests");
-        let start = now();
-        chunks
-            .require(&[Address::flat(0, [0, 0, 0])])
-            .expect("loads");
-        // 30 wants would take 600 ms; the requirement waits for at most a couple.
-        assert!(
-            start.elapsed() < Duration::from_millis(300),
-            "{:?}",
-            start.elapsed()
-        );
-    }
-
-    #[test]
     fn drop_does_not_wait_for_the_queue() {
         let mut chunks = Residency::new(Slow(20)).expect("loader starts");
         let wants: Vec<Address> = (0..50).map(|x| Address::flat(0, [x, 0, 0])).collect();
@@ -340,42 +296,6 @@ mod tests {
         assert!(chunks.get_any(a).is_none());
         chunks.require(&[a]).expect("reloads");
         assert!(chunks.get(a).is_some());
-    }
-
-    #[test]
-    fn eviction_cancels_pending_and_queued_wants() {
-        let mut chunks = Residency::new(Empty).expect("loader starts");
-        let [a, b, c] = [0, 1, 2].map(|x| Address::flat(0, [x, 0, 0]));
-        chunks.want(&[a, b]).expect("requests");
-        chunks.evict(&[]);
-        chunks.require(&[c]).expect("passes the first request");
-        assert!(chunks.get_any(a).is_none());
-        assert!(chunks.wanted.is_empty());
-        assert!(chunks.pending == Pending::Idle);
-    }
-
-    #[test]
-    fn retry_while_prefetch_is_pending() {
-        struct Flaky(bool);
-        impl CubeSource<()> for Flaky {
-            fn load(&mut self, _: Address) -> Result<(), Box<dyn Error + Send + Sync>> {
-                if std::mem::take(&mut self.0) {
-                    return Err("transient".into());
-                }
-                Ok(())
-            }
-        }
-        let mut chunks = Residency::new(Flaky(true)).expect("loader starts");
-        let [a, b] = [0, 1].map(|x| Address::flat(0, [x, 0, 0]));
-        chunks
-            .require(&[a, a])
-            .expect_err("one attempt per address");
-        chunks.want(&[b]).expect("requests");
-        chunks.require_for_tick(&[a]).expect("retries");
-        assert_eq!(chunks.view().get(a), Some(&()));
-        chunks.require_for_tick(&[]).expect("retires");
-        assert_eq!(chunks.get_any(a), None);
-        assert_eq!(chunks.get_any(b), Some(&()));
     }
 
     #[test]

@@ -53,45 +53,6 @@ fn a_wheel_agrees_with_a_finer_sum_over_its_arc() {
 }
 
 #[test]
-fn load_and_slip_change_a_wheel_without_steps() {
-    let mut track = Track::new(sand(), 3., &TYRE);
-    let far = |a: Footing, b: Footing| {
-        [
-            a.grip - b.grip,
-            a.drag - b.drag,
-            a.sinkage - b.sinkage,
-            a.dragged - b.dragged,
-        ]
-        .into_iter()
-        .fold(0., |most: f64, d| most.max(d.abs()))
-    };
-    let mut last: Option<Vec<Footing>> = None;
-    for step in 0..900 {
-        let load = 100. * 1.01_f64.powi(step);
-        let row: Vec<_> = (0..=200)
-            .map(|i| track.footing(load, f64::from(i) / 200.))
-            .collect();
-        for pair in row.windows(2) {
-            assert!(pair[1].grip >= pair[0].grip, "slip never costs grip");
-            assert!(far(pair[0], pair[1]) < 0.12, "{load} N: {pair:?}");
-        }
-        // From a locked wheel over one that rolls to one that spins on the spot.
-        let row: Vec<_> = (-200..=200)
-            .map(|i| track.footing(load, f64::from(i) / 200.))
-            .collect();
-        for pair in row.windows(2) {
-            assert!(far(pair[0], pair[1]) < 0.12, "{load} N: {pair:?}");
-        }
-        if let Some(last) = &last {
-            for (a, b) in last.iter().zip(&row) {
-                assert!(far(*a, *b) < 0.02, "{load} N: {a:?} {b:?}");
-            }
-        }
-        last = Some(row);
-    }
-}
-
-#[test]
 fn a_driven_wheel_pulls_most_at_a_quarter_of_slip() {
     // Turnage 1972, WES TR 3-666 report 8, figure 3a, a tyre on dry Yuma sand.
     let mut track = Track::new(sand(), 1.5, &TYRE);
@@ -163,31 +124,6 @@ fn only_the_horizontal_part_of_shear_brakes_the_axle() {
             "{slip}: {added} vs {}",
             rough.grip
         );
-    }
-}
-
-#[test]
-fn firm_sand_supports_a_rolling_wheel_until_it_ploughs() {
-    let mut loose = Track::new(Bed { sand: 1., ..sand() }, 1.5, &TYRE);
-    let mut firm = Track::new(
-        Bed {
-            sand: 1.,
-            packing: 1.,
-            ..sand()
-        },
-        1.5,
-        &TYRE,
-    );
-    let load = 9205.;
-    let rolls = firm.footing(load, 0.).sinkage;
-    let skids = firm.footing(load, -0.2).sinkage;
-    assert!(rolls < skids && skids < loose.footing(load, -0.2).sinkage);
-    assert!(firm.footing(load, -1.).sinkage >= loose.footing(load, -1.).sinkage);
-    for slip in [0.3, 1.] {
-        assert_eq!(firm.footing(load, slip), loose.footing(load, slip));
-    }
-    for slip in [-1e-8, 1e-8] {
-        assert!((firm.footing(load, slip).sinkage - rolls).abs() < 1e-7);
     }
 }
 

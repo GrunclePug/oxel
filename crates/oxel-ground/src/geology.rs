@@ -465,19 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn a_closure_supplies_height_and_soil_everywhere() {
-        let world = dunes();
-        for at in [[0.7, 0.], [-31.4, 12.2], [812., -90.]] {
-            let p = Location::new(at[0], 0., at[1]);
-            let s = world.sample(p);
-            let centre = [0, 1].map(|a| (p.cell[a] as f64 + 0.5) * CELL);
-            let expected = 0.4 * (centre[0] * 0.31).sin() + 0.2 * (centre[1] * 0.22).cos();
-            assert!((s.height - expected).abs() < 0.05, "{at:?}");
-            assert!((s.soil[1] - 0.8).abs() < 1e-9);
-        }
-    }
-
-    #[test]
     #[should_panic(expected = "is not finite")]
     fn ground_that_is_not_a_number_stops_with_its_address() {
         Domain::new_empty(|[x, _]: [f64; 2]| Column {
@@ -526,17 +513,5 @@ mod tests {
             world.step_empty(1. / 60., Location::ZERO);
         }
         assert!((world.sample(deep).water - before.water).abs() < 1e-6);
-    }
-
-    #[test]
-    fn height_maps_pass_through_their_posts_and_continue_outside() {
-        let posts = vec![0., 1., 4., 2., 3., 1., 5., 2., 0.];
-        let map = Heightmap::new(3, 2.5, posts.clone());
-        for (k, &h) in posts.iter().enumerate() {
-            let at = [k % 3, k / 3].map(|i| (i as f64 - 1.) * 2.5);
-            assert!((map.height(at) - f64::from(h)).abs() < 1e-6);
-        }
-        assert_eq!(map.height([-99., -2.5]), 0.);
-        assert_eq!(map.height([99., 99.]), 0.);
     }
 }

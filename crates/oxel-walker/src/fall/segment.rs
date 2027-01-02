@@ -11,12 +11,27 @@ use crate::{
 use glam::{DQuat as Rot, DVec3 as V};
 use oxel_ground::Location;
 
+/// Shares of the mass of an adult male (Dempster), middles and radii of gyration, trunk then the
+/// pairs of the left side. Metres at reference height.
+const SEGMENTS: [(f64, [f64; 3], [f64; 3]); 12] = [
+    (0.145, [0., 0.014, -0.014], [0.086, 0.110, 0.101]),
+    (0.087, [0., 0.070, 0.018], [0.070, 0.091, 0.087]),
+    (0.247, [0., 0.162, 0.010], [0.123, 0.115, 0.138]),
+    (0.014, [0., 0.048, 0.013], [0.043, 0.039, 0.044]),
+    (0.067, [0., 0.037, 0.013], [0.069, 0.063, 0.069]),
+    (0.009, [0.085, -0.009, 0.], [0.034, 0.057, 0.057]),
+    (0.028, [0.037, -0.130, -0.002], [0.103, 0.047, 0.104]),
+    (0.016, [0.019, -0.107, 0.019], [0.080, 0.033, 0.082]),
+    (0.006, [0.018, -0.086, 0.013], [0.052, 0.028, 0.052]),
+    (0.100, [0., -0.183, 0.], [0.143, 0.061, 0.143]),
+    (0.0465, [0., -0.193, -0.012], [0.140, 0.043, 0.140]),
+    (0.0145, [0., -0.047, 0.056], [0.083, 0.087, 0.045]),
+];
 pub(super) fn offset(i: usize, scale: f64) -> V {
     V::from(PERSON.fitted(i, scale)) - V::from(PERSON.fitted(parent(i), scale))
 }
 
-/// Orientation samples for interpolation between two physics instants.
-/// Distances still come from the fitted skeleton, including in between.
+/// Orientation samples. Distances come from the fitted skeleton, in between two as well.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Bones([[f32; 4]; JOINTS]);
 
@@ -32,9 +47,7 @@ impl Bones {
                 return None;
             }
             turns[i] = q.as_quat().to_array();
-            // Fit the long bones together to reduce the effect of the
-            // millimetre rounding of a single point. Rebuild all lengths
-            // from one scale during interpolation, as for a local person.
+            // Fit the long bones together, so that the rounding of one point counts less.
             let rest = offset(i, 1.).length();
             if rest > 0.2 {
                 length += V::from(at.relative_to(pivots[parent(i)].0)).length();
@@ -78,9 +91,7 @@ impl Bones {
     }
 }
 
-/// N major joints and the local rotations under hands and boots. The
-/// latter have no independent mass. The boots and fingers come off a
-/// pedal, a grip or a tool in precisely the position in which they left it.
+/// N major joints, and the massless turns under hands and boots, which leave a grip as they were.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub(super) struct Skeleton {
     pub turn: [[f64; 4]; N],
@@ -147,9 +158,6 @@ impl Skeleton {
         Bones(q.map(|r| r.as_quat().to_array()))
     }
 
-    /// Segment mass fractions for an adult male (Dempster). The joint
-    /// subdivisions within head and trunk and the radii of gyration
-    /// approximate this mesh. Distances here are metres at reference height.
     pub fn tree(&self, p: &Person) -> Tree {
         let scale = p.stature.scale();
         let mut at = [V::ZERO; N];
@@ -158,43 +166,15 @@ impl Skeleton {
             at[i] = at[j] + self.rotation(j) * offset(i, scale);
         }
         Tree::new(std::array::from_fn(|i| {
-            let side = |left: usize| if i == left { 1. } else { -1. };
-            let (share, com, spread) = match i {
-                0 => (0.145, [0., 0.014, -0.014], [0.086, 0.110, 0.101]),
-                1 => (0.087, [0., 0.070, 0.018], [0.070, 0.091, 0.087]),
-                2 => (0.247, [0., 0.162, 0.010], [0.123, 0.115, 0.138]),
-                3 => (0.014, [0., 0.048, 0.013], [0.043, 0.039, 0.044]),
-                4 => (0.067, [0., 0.037, 0.013], [0.069, 0.063, 0.069]),
-                5 | 6 => (
-                    0.009,
-                    [side(ClavicleL as usize) * 0.085, -0.009, 0.],
-                    [0.034, 0.057, 0.057],
-                ),
-                7 | 8 => (
-                    0.028,
-                    [side(UpperArmL as usize) * 0.037, -0.130, -0.002],
-                    [0.103, 0.047, 0.104],
-                ),
-                9 | 10 => (
-                    0.016,
-                    [side(ForearmL as usize) * 0.019, -0.107, 0.019],
-                    [0.080, 0.033, 0.082],
-                ),
-                11 | 12 => (
-                    0.006,
-                    [side(HandL as usize) * 0.018, -0.086, 0.013],
-                    [0.052, 0.028, 0.052],
-                ),
-                13 | 14 => (0.100, [0., -0.183, 0.], [0.143, 0.061, 0.143]),
-                15 | 16 => (0.0465, [0., -0.193, -0.012], [0.140, 0.043, 0.140]),
-                _ => (0.0145, [0., -0.047, 0.056], [0.083, 0.087, 0.045]),
-            };
+            let limb = i.saturating_sub(ClavicleL as usize);
+            let (share, [aside, up, ahead], spread) = SEGMENTS[i - limb.div_ceil(2)];
+            let aside = if limb % 2 == 0 { aside } else { -aside };
             let size = if i >= FootL as usize { 1. } else { scale };
             let mut link = Segment::new(
                 at[i],
                 self.rotation(i),
                 share * p.build.mass,
-                V::from(com) * size,
+                V::new(aside, up, ahead) * size,
                 V::from(spread) * size,
             );
             if i == Chest as usize && p.build.load > 0. {
@@ -208,9 +188,9 @@ impl Skeleton {
             if i == Pelvis as usize && p.coat_kg > 0. {
                 // Wear reports the already posed coat moments in yaw axes.
                 let frame = Rot::from_rotation_y(p.yaw);
-                let at = frame * (V::from(p.coat_first) / p.coat_kg);
-                let inertia = V::from(p.coat_inertia) / p.coat_kg;
                 let local = V::from(p.coat_first) / p.coat_kg;
+                let at = frame * local;
+                let inertia = V::from(p.coat_inertia) / p.coat_kg;
                 let parallel = V::splat(local.length_squared()) - local * local;
                 let r = (inertia - parallel).max(V::splat(1e-4));
                 let spread = V::new(r.x.sqrt(), r.y.sqrt(), r.z.sqrt());

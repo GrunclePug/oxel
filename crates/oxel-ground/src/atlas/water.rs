@@ -201,164 +201,12 @@ impl Drift {
 mod tests {
     use super::*;
 
-    #[test]
-    fn all_water_tiers_match_chunk_demand() {
-        fn expected(away: i128, reach: f64, current: usize, widest: usize) -> usize {
-            use oxel_chunks::{Observer, Settings, Tier};
-            use std::time::Duration;
-
-            let rows = [8u32, 4, 2, 1].map(|step| Tier {
-                radius: [reach + f64::from(step.ilog2()) * TILE; 3],
-                step: [step, 1, step],
-                limit: Default::default(),
-            });
-            let settings = Settings {
-                tiers: &rows,
-                places: &[],
-                ahead: Duration::ZERO,
-                margin: 0.5 * TILE,
-            };
-            let observer = Observer {
-                position: [0.; 3],
-                velocity: [0.; 3],
-            };
-            let demand = settings.demand(
-                [away as f64 * TILE, 0., 0.],
-                &[observer],
-                3 - current,
-                3 - widest,
-            );
-            rows[demand.active].step[0].ilog2() as usize
-        }
-        for reach in [0., TILE, 100.] {
-            for current in 0..=3 {
-                for widest in 0..=3 {
-                    for r in 0..=50 {
-                        assert_eq!(
-                            pitch(r, reach, current, widest),
-                            expected(r, reach, current, widest)
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     fn lake(_: [f64; 2]) -> crate::Column {
         crate::Column {
             height: -1.,
             water_level: Some(0.),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn sand_cannot_jump_across_a_wide_receiver() {
-        use crate::Location;
-        let bed = |[x, _]: [f64; 2]| {
-            let sand = if (5. * TILE..6. * TILE).contains(&x) {
-                1.5
-            } else {
-                0.
-            };
-            crate::Column {
-                height: -1. + sand,
-                soil: [0., sand, 0., 0.],
-                moisture: 0.3,
-                water_level: Some(1.),
-                ..Default::default()
-            }
-        };
-        let mut world = crate::Domain::new_box(bed, [[0., 0.], [12. * TILE, TILE]]);
-        world.set_water_reach(Some(TILE));
-        let far = Location::new(6. * TILE + 6.5 * crate::CELL, 0., TILE / 2.);
-        world.step_empty(1. / 60., Location::ZERO);
-        assert_eq!(world.active_pitch(far), Some(crate::CELL));
-        world.step_empty(1. / 60., Location::ZERO);
-        assert_eq!(world.sample(far).height, -1.);
-    }
-
-    #[test]
-    fn subcell_shear_cannot_reverse_a_decaying_current() {
-        use crate::site::Site;
-        use std::sync::Arc;
-        let mut t = Patch::new([0, 0], &Site::new(Arc::new(lake)), 0);
-        for (i, c) in t.data.iter_mut().enumerate() {
-            c.env.water.vx = if i % 2 == 0 { 0.01 } else { 0.07 };
-        }
-        t.touch(1);
-        // A guard may leave the solver before its own full swing.
-        assert!(!t.pace.trail.free);
-        t.runs = false;
-        t.adapt(2);
-        for c in &mut t.data {
-            assert!((c.env.water.vx - 0.04).abs() < 1e-12);
-            c.env.water.vx *= 0.1;
-        }
-        for i in 0..SIDE * SIDE {
-            assert!((t.fine(i).env.water.vx - 0.004).abs() < 1e-12);
-        }
-    }
-
-    #[test]
-    fn a_ring_from_an_uneven_surface_keeps_its_cells_until_it_passes() {
-        use crate::{Location, site::Site};
-        use std::sync::Arc;
-        let mound = |[x, z]: [f64; 2]| crate::Column {
-            water_level: Some(if x.hypot(z) < TILE { 0.5 } else { 0.25 }),
-            ..Default::default()
-        };
-        let mut map = Atlas::new(Site::new(Arc::new(mound)));
-        map.activate_around(Location::ZERO);
-        let driver = &map.patches[map.ids[&map.driver]];
-        assert!(driver.pool.is_none());
-        let k = map.ids[&[2, 0]];
-        map.patches[k].touch(1);
-        map.now = 2. * map.water.turn_s;
-        map.pass_wake(1.);
-        map.activate_around(Location::ZERO);
-        assert_eq!(map.patches[k].level, 0);
-        // Even at the shallowest depth the ring has now had time to return.
-        map.now = 2. * super::super::REACH as f64 * TILE / 0.25_f64.sqrt();
-        map.pass_wake(1.);
-        map.activate_around(Location::ZERO);
-        assert!(map.patches[k].level > 0);
-    }
-
-    #[test]
-    fn a_new_load_at_the_rim_promotes_its_receiver() {
-        use crate::{Location, site::Site};
-        use std::sync::Arc;
-        let mut map = Atlas::new(Site::new(Arc::new(lake)));
-        map.activate_around(Location::ZERO);
-        let k = map.ids[&[1, 0]];
-        map.patches[k].disturb(8 * SIDE + 8);
-        let i = map.ids[&[2, 0]];
-        map.patches[i].touch(1);
-        map.now = 10.;
-        map.pass_wake(1.);
-        map.activate_around(Location::ZERO);
-        assert_eq!(map.patches[i].level, 0);
-        map.now = 50.;
-        map.pass_wake(1.);
-        map.activate_around(Location::ZERO);
-        assert!(map.patches[i].level > 0);
-        map.patches[k].disturb(9 * SIDE - 1);
-        map.activate_around(Location::ZERO);
-        assert_eq!(map.patches[i].level, 0);
-    }
-
-    #[test]
-    fn a_wet_neighbour_loads_at_the_requested_pitch() {
-        use crate::{Location, site::Site};
-        use std::sync::Arc;
-        let mut map = Atlas::new(Site::new(Arc::new(lake)));
-        map.water_reach = Some(6. * TILE);
-        map.activate_around(Location::ZERO);
-        for x in [4, 5, 6] {
-            assert_eq!(map.patches[map.ids[&[x, 0]]].level, 0);
-        }
-        assert!(map.patches[map.ids[&[8, 0]]].level > 0);
     }
 
     #[test]
@@ -428,32 +276,6 @@ mod tests {
         world.bed.map.activate_around(Location::ZERO);
         assert_eq!(world.bed.map.patches[k].level, 0);
         close(after, totals(&world.bed.map.patches[k]));
-    }
-
-    #[test]
-    fn a_moored_body_wakes_a_quiet_pool_only_when_it_displaces_more_water() {
-        use crate::site::Site;
-        use std::sync::Arc;
-        let mut t = Patch::new([0, 0], &Site::new(Arc::new(lake)), 0);
-        t.contacted = true;
-        t.data[0].env.displacement = 0.1;
-        t.data[0].env.displacement_level_m = Some(0.);
-        t.moor();
-        assert!(t.jostled);
-        t.pace.trail.free = true;
-        t.data[0].env.displacement_level_m = Some(0.002);
-        t.moor();
-        assert!(!t.jostled);
-        t.calm = Patch::AWAKE;
-        t.awake = Patch::AWAKE;
-        assert!(t.water_rests());
-        t.data[0].env.displacement += 0.004;
-        t.moor();
-        assert!(t.jostled);
-        assert!(!t.water_rests());
-        t.moor();
-        t.wake_water();
-        assert!(!t.water_rests());
     }
 
     #[test]

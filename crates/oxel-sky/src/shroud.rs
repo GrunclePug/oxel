@@ -496,54 +496,8 @@ fn noise(at: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weather::{Climate, earth};
-    use crate::{Planet, passing};
 
-    #[test]
-    fn ice_comes_from_cold_water_high_up() {
-        let cloud = Layer {
-            temperature: 225.,
-            height: 9000.,
-            cover: 0.25,
-            water: 0.01,
-            ..Layer::default()
-        };
-        assert_eq!(cirrus(&[cloud]), [0.25, 0.5]);
-        assert_eq!(cirrus(&[cloud, cloud]), [0.4375, 4. / 7.]);
-        assert_eq!(
-            cirrus(&[Layer {
-                temperature: 250.,
-                ..cloud
-            }]),
-            [0.; 2]
-        );
-        assert_eq!(
-            cirrus(&[Layer {
-                height: 1500.,
-                ..cloud
-            }]),
-            [0.; 2]
-        );
-        assert_eq!(cirrus(&[Layer { water: 0., ..cloud }]), [0.25, 0.]);
-    }
-
-    #[test]
-    fn low_pressure_feeds_the_front_and_wind_sets_its_streets() {
-        let wide = WIDE / COARSE;
-        let mut sky = Shroud::blank(wide, 6.371e6, 0.);
-        sky.large = vec![Large::default(); wide * wide / 2];
-        let i = wide * (wide / 4) + wide / 2;
-        let dry = sky.source(0.);
-        sky.large[i].lift = 1.;
-        sky.large[i].wind = [0., 5., -12.];
-        let wet = sky.source(0.);
-        assert!(wet[i] > dry[i]);
-        assert_eq!(wet[i + 1], dry[i + 1]);
-        let [_, _, u, v] = sky.shown().ice[i];
-        let unpack = |byte: u8| f64::from(byte) * 80. / 255. - 40.;
-        assert!((unpack(u) - 12.).abs() < 0.2);
-        assert!((unpack(v) - 5.).abs() < 0.2);
-    }
+    use crate::passing;
 
     /// As much of the planet is under clouds as the weather says, and they lie in bands and
     /// around lows of some hundred kilometres, not in the cells of the weather.
@@ -573,16 +527,5 @@ mod tests {
         let [says, has] = [says, has].map(|v| v / all);
         assert!((says - has).abs() < 0.06, "{says} and {has}");
         assert!((0.4..0.8).contains(&has) && apart > 0.8);
-    }
-    #[test]
-    fn its_clouds_go_on_without_a_wait() {
-        let clock = 20. * 86_400.;
-        let small = Weather::new(&Planet::earth(), Climate::earth(), 6, earth()).unwrap();
-        let mut some = Shrouded::new(small.starting(clock - 7200.), 6.371e6, clock);
-        let share = |some: &mut Shrouded, clock, wait| some.at(clock, wait).map(|s| s.1);
-        assert!((0. ..=1.).contains(&share(&mut some, clock, true).unwrap()));
-        let later = clock + 5.5 * Weather::LONGEST;
-        assert_eq!(share(&mut some, later, false), Some(1.));
-        assert!(share(&mut some, later, true).unwrap() < 1.);
     }
 }

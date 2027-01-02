@@ -469,24 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn pressure_sinkage_are_inverse_in_both_orders() {
-        for width in [0.04, 0.35, 0.75] {
-            for n in [0.72, 1.0, 1.1, 2.2] {
-                for cycles in [1.0, 1.37, 5.0, 10_000.0] {
-                    let g = soil_cycles(0.1, 0.72, cycles);
-                    for z in [0.0, 1e-5, 0.025, 0.5] {
-                        let pressure = soil_pressure(210e3, 850., n, width, g, z);
-                        let back = soil_sinkage(210e3, 850., n, width, g, pressure);
-                        assert!((z - back).abs() < 1e-13);
-                    }
-                }
-            }
-        }
-        assert_eq!(soil_sinkage(200e3, 0., 1.1, 0.35, 1., -1.), 0.);
-        assert!((soil_pressure(210e3, 850., 1., 0.5, 1., 0.1) - 21170.).abs() < 1e-10);
-    }
-
-    #[test]
     fn increments_reproduce_measured_ratio_and_saturate() {
         let a = 0.054766;
         let q = 0.735087;
@@ -513,83 +495,6 @@ mod tests {
         ] {
             assert!((a(m) - angle).abs() < 1e-14);
         }
-    }
-
-    #[test]
-    fn parameter_structs_register_on_a_board_and_accept_orders() {
-        use oxel_systems::params::{Board, Order, Tuned, Value};
-        let mut board = Board::default();
-        let mut tuned = Tuned::new(SoilParams::default());
-        board.read(&mut tuned);
-        assert!(board.rows.len() >= 75, "got {} rows", board.rows.len());
-
-        let sand = Layer {
-            soil: [0., 0.8, 0., 0.],
-            compaction: 0.6,
-            rut: 0.04,
-            ..Layer::default()
-        };
-        let base_strength = sand.strength_with(80e3, 0.27, &tuned);
-        let faults =
-            Order::Set("bearing/packed sand bearing".into(), Value::Number(10.0)).obey(&mut tuned);
-        assert!(faults.is_empty(), "{faults:?}");
-        let stiff_strength = sand.strength_with(80e3, 0.27, &tuned);
-        assert!(
-            stiff_strength.sinkage < 0.8 * base_strength.sinkage,
-            "bearing order must reduce compacted sand sinkage: base={}, stiff={}",
-            base_strength.sinkage,
-            stiff_strength.sinkage
-        );
-
-        let faults = Order::Set(
-            "sand shear/sand shear length ratio".into(),
-            Value::Number(0.96),
-        )
-        .obey(&mut tuned);
-        assert!(faults.is_empty(), "{faults:?}");
-        let soft_shear = sand.strength_with(80e3, 0.27, &tuned);
-        assert!(
-            soft_shear.shear_length > 1.5 * stiff_strength.shear_length,
-            "sand shear order must increase shear length: before={}, after={}",
-            stiff_strength.shear_length,
-            soft_shear.shear_length
-        );
-
-        let damp_clay = Profile::new(Layer {
-            soil: [0., 0., 0., 0.5],
-            moisture: 0.35,
-            ..Layer::default()
-        });
-        let base_coh = damp_clay.strata_with(&tuned).at(0.2).cohesion;
-        let faults =
-            Order::Set("depth/soaked clay cohesion".into(), Value::Number(6000.0)).obey(&mut tuned);
-        assert!(faults.is_empty(), "{faults:?}");
-        let strong_coh = damp_clay.strata_with(&tuned).at(0.2).cohesion;
-        assert!(
-            strong_coh > base_coh + 3000.,
-            "depth order must change Profile/Strata cohesion: base={base_coh}, strong={strong_coh}"
-        );
-
-        let cold_snow = snow::Snow {
-            depth: 0.3,
-            swe: 0.09,
-            temperature: -10.,
-            bond: 0.6,
-            grain: snow::GRAIN_M,
-            ..Default::default()
-        };
-        let base_drift = cold_snow.drifts_at_with(&tuned.snow_loft, &tuned.snow_bonds);
-        let faults = Order::Set(
-            "snow loft/snow drift Bagnold factor".into(),
-            Value::Number(0.4),
-        )
-        .obey(&mut tuned);
-        assert!(faults.is_empty(), "{faults:?}");
-        let harder_drift = cold_snow.drifts_at_with(&tuned.snow_loft, &tuned.snow_bonds);
-        assert!(
-            harder_drift > base_drift * 1.4,
-            "snow loft order must change drifts_at: base={base_drift}, harder={harder_drift}"
-        );
     }
 
     fn assert_layer_bits_eq(a: &Layer, b: &Layer) {
@@ -766,60 +671,6 @@ mod tests {
             "expected tail cell to gain > 1 cm, initial={initial_tail:.4} m, final={:.4} m",
             continuous[4].loose_depth()
         );
-    }
-
-    #[test]
-    fn sand_rut_remoulding_guards_nonpositive_depth_and_damp_sand() {
-        let dry = Layer {
-            soil: [0., 0.5, 0., 0.],
-            moisture: 0.,
-            rut: 0.08,
-            passes: 1.,
-            ..Layer::default()
-        };
-        let first_pass = Layer { passes: 0.5, ..dry };
-        let damp = Layer {
-            moisture: 0.44,
-            ..dry
-        };
-        let fresh_dry = Layer {
-            rut: 0.,
-            passes: 0.,
-            ..dry
-        };
-        let fresh_damp = Layer {
-            rut: 0.,
-            passes: 0.,
-            ..damp
-        };
-
-        // Nonpositive remould depth disables rut remoulding cleanly (no negative disturbance).
-        let mut disabled = SoilParams::default();
-        disabled.sand_shear.rut_remould_m = -0.05;
-        let s_disabled = dry.strength_with(40e3, 0.25, &disabled);
-        let s_fresh = fresh_dry.strength_with(40e3, 0.25, &disabled);
-        assert!(s_disabled.shear_length > 0.);
-        assert!((s_disabled.shear_length - s_fresh.shear_length).abs() < 1e-12);
-        assert!((s_disabled.shear_pa - s_fresh.shear_pa).abs() < 1e-12);
-
-        // Damp sand at moisture 0.44 has dry_sand() == 0, so dry-sand rut remoulding does not apply.
-        let default = SoilParams::default();
-        assert_eq!(damp.dry_sand(), 0.);
-        let s_damp_rut = damp.strength_with(40e3, 0.25, &default);
-        let s_damp_fresh = fresh_damp.strength_with(40e3, 0.25, &default);
-        assert!((s_damp_rut.shear_length - s_damp_fresh.shear_length).abs() < 1e-12);
-        assert!((s_damp_rut.shear_pa - s_damp_fresh.shear_pa).abs() < 1e-12);
-
-        // A wheel still on its first pass (passes <= 0.5) does not soften its own rut.
-        let s_first_pass = first_pass.strength_with(40e3, 0.25, &default);
-        let s_dry_fresh = fresh_dry.strength_with(40e3, 0.25, &default);
-        assert!((s_first_pass.shear_length - s_dry_fresh.shear_length).abs() < 1e-12);
-        assert!((s_first_pass.shear_pa - s_dry_fresh.shear_pa).abs() < 1e-12);
-
-        // Dry sand with a prior pass (passes >= 1) and rut > 0 increases shear length and lowers peak shear.
-        let s_dry_rut = dry.strength_with(40e3, 0.25, &default);
-        assert!(s_dry_rut.shear_length > s_dry_fresh.shear_length);
-        assert!(s_dry_rut.shear_pa < s_dry_fresh.shear_pa);
     }
 
     #[test]

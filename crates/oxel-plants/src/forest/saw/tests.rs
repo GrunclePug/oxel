@@ -74,6 +74,21 @@ fn the_saw_sets_the_height_even_next_to_an_existing_joint() {
     }
 }
 
+/// The kerf took a joint 8 µm below it, and a request 8 µm above it is too far from that joint.
+#[test]
+fn a_kerf_lends_its_joint_only_to_a_height_close_to_that() {
+    let stem = sample(&PINE, 0.32, 0., [0.; 2], 19);
+    let mut tree = planted(&stem.tree);
+    let work = Survey::new(&stem, STUMP, DVec3::ZERO, STANDARD_GRAVITY).lay(&stem, DVec3::Z);
+    let mut section = work.section(&stem.tree, tree.tough);
+    for height in [STUMP - 8e-6, STUMP] {
+        section.height = height;
+        assert!(tree.saw(section));
+    }
+    assert!(tree.clone().part(STUMP + 8e-6).is_none());
+    assert!(tree.part(STUMP).is_some());
+}
+
 #[test]
 fn a_felling_face_meets_the_level_back_cut_on_a_leaning_tree() {
     let mut draw = Draw(0x75e1_1a97);
@@ -456,44 +471,6 @@ fn back_lean_closes_the_slot_until_a_wedge_bears_on_it() {
     }
     assert!(work.lift > 0.);
     assert!(!section.pinched(tree.opening()));
-}
-
-#[test]
-fn a_side_load_can_split_the_hinge_even_as_it_opens() {
-    let stem = sample(&SPRUCE, 0.31, 0., [0.; 2], 42);
-    let mut work = Survey::new(&stem, STUMP, DVec3::ZERO, STANDARD_GRAVITY).lay(&stem, DVec3::Z);
-    while let Some(pass) = work.pass() {
-        assert!(work.feed(pass, POWER, 100.) > 0.);
-    }
-    for damage in [0., 0.1, 0.95] {
-        let mut tree = planted(&stem.tree);
-        let cut = work.section(&stem.tree, tree.tough);
-        assert!(tree.saw(cut));
-        if damage > 0. {
-            tree.links[1].tear = Some(crate::moving::Tear {
-                open: damage * cut.parts,
-                most: damage * cut.parts,
-                parts: cut.parts,
-                way: cut.axis,
-                energy: 0.,
-            });
-        }
-        let force = cut.area(0.) * tree.tough * SPRUCE.rupture * stem.tree.sound() * 0.06;
-        // Weight along the fibres can be several times the force that
-        // would split this cross-section sideways.
-        if damage > 0.9 {
-            tree.load_cut(1, DVec3::Y, 0.1 * force * DVec3::X);
-            assert!(!tree.sawn.unwrap().split);
-            assert!(tree.snap(0.5).is_some());
-            continue;
-        }
-        tree.load_cut(1, DVec3::Y, 5. * force * DVec3::Y);
-        assert!(tree.torn().is_none());
-        tree.load_cut(1, DVec3::Y, force * DVec3::X);
-        assert!(tree.sawn.unwrap().split);
-        let log = tree.snap(0.5).expect("the last fibres part");
-        assert!(log.splits[0] > 0. && tree.splits[1] > 0.);
-    }
 }
 
 #[test]

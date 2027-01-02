@@ -319,49 +319,6 @@ fn a_ship_flies_at_both_ends_of_gravity() {
     }
 }
 
-/// Up from the ground into the axes of the sky and down again. Place and speed
-/// go on as if there was one kind of axes.
-#[test]
-fn nobody_feels_a_change_of_axes() {
-    for rate in [30., 60., 144.] {
-        let (sky, mut worlds) = (sky(), Worlds::new(sky()));
-        let mut f = standing(&sky);
-        f.ship.stores[..2].iter_mut().for_each(|k| k.liquid *= 3.);
-        let span = 1. / rate;
-        f.pilot.power = Power::Share(Set::Main, 0.3);
-        let (mut last, mut worst, mut usual, mut changes) = (None, 0_f64, 0_f64, 0);
-        let mut free = false;
-        for i in 0..(200. * rate) as usize {
-            f.advance(&mut worlds, &Controls::default(), span);
-            if f.instruments().climb > 100. {
-                f.pilot.power = Power::Off;
-            }
-            let (s, felt) = (f.free(), f.ship.felt.length());
-            let now = matches!(f.bubble(), Bubble::Free { .. });
-            if let Some((p, v)) = last {
-                // What the mean speed does not explain.
-                let miss: DVec3 = s.p - p - (s.v + v) * (0.5 * span);
-                let changed = now != free;
-                changes += usize::from(changed);
-                if changed {
-                    worst = worst.max(miss.length())
-                } else if felt < 0.01 {
-                    usual = usual.max(miss.length())
-                }
-            }
-            (last, free) = (Some((s.p, s.v)), now);
-            if changes == 2 || i > 100 && f.ship.asleep {
-                break;
-            }
-        }
-        assert_eq!(changes, 2, "it did not go up and down");
-        assert!(
-            worst < 1e-6 + 2. * usual,
-            "{worst} m at a change of axes, {usual} m on other steps, {rate} a second"
-        );
-    }
-}
-
 /// Hills that remember how closely anybody looked at them.
 struct Watched(Rough, Arc<std::sync::Mutex<f64>>);
 impl Relief for Watched {

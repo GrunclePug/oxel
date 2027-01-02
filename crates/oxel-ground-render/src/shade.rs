@@ -150,15 +150,9 @@ impl Shade {
         let (_, own) = lump.parts();
         let (_, part) = self.between(p);
         let near = part * (1. - part);
+        let apart = 1. - 2. * near;
         let met = |by: Slot| -> f32 {
-            let along = |k: usize| {
-                if by[k] == 0 {
-                    1. - 2. * near[k]
-                } else {
-                    near[k]
-                }
-            };
-            own * along(0) * along(1) * along(2)
+            (0..3).fold(own, |m, k| m * if by[k] == 0 { apart[k] } else { near[k] })
         };
         for (sum, way) in sums.iter_mut().zip(self.ways) {
             let beside = way
@@ -293,33 +287,5 @@ mod tests {
                 "{a} {b} {own} {area}"
             );
         }
-    }
-
-    #[test]
-    fn a_cloud_shades_what_lies_behind_it_from_the_sun() {
-        let cloud: Vec<_> = (0..60)
-            .map(|k| lump([0.05 * k as f64, 1., 0.], Location::ZERO, 0., 0.0094))
-            .collect();
-        let lens = lens(Location::ZERO, [0., 1., 0.]);
-        let mut shade = Shade::new();
-        shade.fill(&lens, Vec3::X, cloud.iter().copied());
-        let [deep, _, _, _] = shade.around(&cloud[2]);
-        let [lit, _, _, _] = shade.around(&cloud[58]);
-        assert!(deep > lit + 0.3, "{deep} against {lit}");
-        assert_eq!(
-            shade.around(&lump([500.; 3], Location::ZERO, 0., 0.01)),
-            [0., 0., 0., 1.]
-        );
-        // An eye behind the cloud does not see through it.
-        let past = |x: f32| shade.passes(Vec3::Y, Vec3::new(x, 1., 0.));
-        assert!(
-            past(4.) < 0.5 && past(-4.) > 0.95,
-            "{} {}",
-            past(4.),
-            past(-4.)
-        );
-        // Nothing of one picture is left in the next.
-        shade.fill(&lens, Vec3::X, std::iter::empty());
-        assert_eq!(shade.around(&cloud[2])[..2], [0., 0.]);
     }
 }

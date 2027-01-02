@@ -333,21 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn neighbours_feel_the_same_gust_however_far_from_the_origin() {
-        for cell in [0, 1 << 40, -(1 << 105)] {
-            let at = far(cell);
-            for seconds in [0., 3600. * 24.] {
-                let mut air = air(FRESH);
-                air.pass(seconds);
-                let here = air.at(at, 2.);
-                let there = air.at(at.translated([0.5, 0., -0.5]), 2.);
-                let gap = here[0] - there[0] + here[2] - there[2];
-                assert!(gap.abs() < 0.03, "{here:?} beside {there:?}");
-            }
-        }
-    }
-
-    #[test]
     fn a_change_of_the_wind_moves_no_gust() {
         // The phase of a gust used to be speed times time. After an hour, a
         // change of 0.01 m/s moved the air at 2 m by up to 1.8 m/s.

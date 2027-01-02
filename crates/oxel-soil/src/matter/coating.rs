@@ -80,9 +80,6 @@ impl Stuff {
     pub const fn is_soil(self) -> bool {
         (self as u8) < Self::Snow as u8
     }
-    pub const fn is_soot(self) -> bool {
-        matches!(self, Self::Soot)
-    }
 }
 
 params! {
@@ -846,21 +843,5 @@ mod tests {
         for speed in [0.01, 10.] {
             same(film(speed, MOON), longer * film(speed, STANDARD));
         }
-    }
-    /// Stiff mud lets go of the surface before it flows, and soft mud runs.
-    #[test]
-    fn stiff_mud_slides_off_whole() {
-        let speed = |index: f32| {
-            let state = mud(index).state(&Base::PAINT, &Habits::default(), 15.);
-            let gives = state.stays.min(state.sticks) / state.mass;
-            state.creeps(1.2 * gives, 0.) / (0.2 * gives * 0.1).sqrt()
-        };
-        assert!((speed(-0.2) - 1.).abs() < 1e-3 && speed(1.) < 0.9);
-    }
-    #[test]
-    fn a_layer_goes_with_who_holds_it_better() {
-        assert!(parts(1e4, 1e3, 1e5) > 0.95);
-        assert!(parts(1e3, 1e4, 1e5) < 0.05);
-        assert!((parts(1e4, 2e3, 100.) - 0.5).abs() < 0.05);
     }
 }

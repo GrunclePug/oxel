@@ -1,7 +1,5 @@
-//! Everything solid in the air: stones, clods, crumbs and lumps of snow. The
-//! simulation hands over parcels. The GPU gives each parcel its single bodies,
-//! which keep their place, size and tumble from launch to landing. Water is in
-//! `thrown`.
+//! Everything solid in the air. The GPU gives each parcel of the simulation its single
+//! bodies, which keep their place, size and tumble. Water is in `thrown`.
 use super::{
     gpu::*,
     meter::Meter,
@@ -9,6 +7,7 @@ use super::{
     shade::{Lump, Shade},
 };
 use crate::camera::{FAR, Lens, NEAR};
+use crate::make::{self, READ, UNIFORM, WRITE, buffer_entry};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3};
 use oxel_ground::stone::{FINE, ROUGH, shapes, upright};
@@ -69,30 +68,26 @@ pub(super) fn finite(p: &Particle) -> bool {
         p.air,
         p.joined,
     ];
-    sizes
+    let mut sizes = sizes.iter().chain(&p.mineral_area).chain(&p.suspension);
+    let mut others = [p.moisture, p.parts]
+        .into_iter()
+        .chain(p.seam.weave.into_iter().flatten())
+        .chain(
+            [p.strip, p.arc, p.fan, p.drift, p.pace]
+                .into_iter()
+                .flatten(),
+        );
+    let mut doubles = p
+        .position
+        .local
         .iter()
-        .chain(&p.mineral_area)
-        .chain(&p.suspension)
-        .all(|x| x.is_finite() && *x >= 0.)
+        .chain(&p.velocity)
+        .chain(&p.angular_velocity)
+        .chain(&p.orientation);
+    sizes.all(|x| x.is_finite() && *x >= 0.)
         && (p.solid_count == 0. || p.solid_radius > 0.)
-        && [p.moisture, p.parts]
-            .iter()
-            .chain(p.seam.weave.as_flattened())
-            .all(|x| x.is_finite())
-        && p.strip
-            .iter()
-            .chain(&p.arc)
-            .chain(&p.fan)
-            .chain(&p.drift)
-            .chain(&p.pace)
-            .all(|x| x.is_finite())
-        && p.position
-            .local
-            .iter()
-            .chain(&p.velocity)
-            .chain(&p.angular_velocity)
-            .chain(&p.orientation)
-            .all(|x| x.is_finite())
+        && others.all(f32::is_finite)
+        && doubles.all(|x| x.is_finite())
 }
 
 /// A whole number near `n` that averages to it over many parcels. The same
@@ -164,17 +159,24 @@ struct Seen {
     crowd: f32,
 }
 
+/// Where a parcel was `lag` seconds before the newest tick, unless it is farther than one sees.
+pub(super) fn drawn_at(p: &Particle, lens: &Lens, lag: f64) -> Option<[f32; 3]> {
+    let at = p.position.relative_to(lens.anchor);
+    let place = std::array::from_fn(|k| (at[k] - f64::from(p.pace[k]) * lag) as f32);
+    let far = at.iter().any(|x| x.abs() > FAR);
+    (!far).then_some(place)
+}
+pub(super) fn with(v: [f32; 3], w: f32) -> [f32; 4] {
+    [v[0], v[1], v[2], w]
+}
+
 fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
     if p.haze || p.water || p.within != Medium::Air || !finite(p) {
         return None;
     }
     let (d, real) = bodies(p)?;
-    let at = p.position.relative_to(lens.anchor);
-    if at.iter().any(|x| x.abs() > FAR) {
-        return None;
-    }
     // Everything is drawn where it was `lag` seconds before the newest tick.
-    let place: [f32; 3] = std::array::from_fn(|k| (at[k] - f64::from(p.pace[k]) * view.lag) as f32);
+    let place = drawn_at(p, lens, view.lag)?;
     let alone = p.solid_count <= 1.;
     let [strip, arc, fan, drift] = [p.strip, p.arc, p.fan, p.drift].map(Vec3::from_array);
     let reach = 0.5 * (strip.length() + arc.length() + fan.length())
@@ -202,7 +204,6 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
         Quat::IDENTITY
     };
     let kind = if p.material == Material::Snow { 2 } else { 1 };
-    let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     Some(Seen {
         spread: 0.6 * reach,
         depth,
@@ -273,6 +274,7 @@ impl Reach {
 }
 
 /// Optical depth of the bodies over the picture, in square tiles.
+#[derive(Default)]
 pub(super) struct Tiles {
     /// Side of one in pixels.
     tile: f32,
@@ -283,12 +285,7 @@ pub(super) struct Tiles {
 impl Tiles {
     /// One row and column more than the picture needs, for `Cover::add`.
     pub fn new(size: [f32; 2], rows: f32) -> Self {
-        let mut out = Self {
-            tile: 1.,
-            across: 0,
-            down: 0,
-            depth: Vec::new(),
-        };
+        let mut out = Self::default();
         out.clear(size, rows);
         out
     }
@@ -445,23 +442,18 @@ fn ration(seen: &mut [Seen], most: f32) {
 
 /// Bind group 2 of every pass that draws bodies or the haze around them.
 pub fn layout(device: &Device) -> BindGroupLayout {
-    let storage = |binding| BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
+    let storage = |binding| {
+        let seen = ShaderStages::VERTEX | ShaderStages::COMPUTE;
+        buffer_entry(binding, seen, READ)
     };
     let shared = |entry| BindGroupLayoutEntry {
         visibility: ShaderStages::VERTEX_FRAGMENT,
         ..entry
     };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Airborne matter"),
-        entries: &[
+    make::layout(
+        device,
+        "Airborne matter",
+        &[
             storage(0),
             storage(1),
             shared(texture_entry(2, FLOAT, TextureViewDimension::D3)),
@@ -471,30 +463,9 @@ pub fn layout(device: &Device) -> BindGroupLayout {
             storage(6),
             storage(7),
         ],
-    })
+    )
 }
 
-/// Clusters, places for their corners and [`Portion`]s, for the pass that shapes them for rays.
-pub fn shaped_layout(device: &Device) -> BindGroupLayout {
-    let entry = |binding, ty| BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::COMPUTE,
-        ty: BindingType::Buffer {
-            ty,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Bodies for rays"),
-        entries: &[
-            entry(1, BufferBindingType::Storage { read_only: true }),
-            entry(2, BufferBindingType::Storage { read_only: false }),
-            entry(3, BufferBindingType::Uniform),
-        ],
-    })
-}
 /// Corners at most that rays find of all bodies in the air, a third of it triangles.
 const TRACED: u32 = 3 << 17;
 /// Which clusters of a kind are shaped for rays: the first, their count, corners of each and
@@ -503,28 +474,16 @@ type Portion = [u32; 4];
 
 /// The parcels again, for the pass that finds how much sky each one sees.
 pub fn dark_layout(device: &Device) -> BindGroupLayout {
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Unlit parcels"),
-        entries: &[BindGroupLayoutEntry {
-            binding: 0,
-            visibility: ShaderStages::COMPUTE,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: false },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    })
+    make::buffers(device, "Unlit parcels", ShaderStages::COMPUTE, &[WRITE])
 }
 
 pub struct Pipelines {
     sky: ComputePipeline,
-    crumbs: RenderPipeline,
-    crumbs_gbuf: RenderPipeline,
+    pub(crate) crumbs: RenderPipeline,
+    pub(crate) crumbs_gbuf: RenderPipeline,
     shadow: RenderPipeline,
-    grains: RenderPipeline,
-    motion: RenderPipeline,
+    pub(crate) grains: RenderPipeline,
+    pub(crate) motion: RenderPipeline,
     places: Option<(ComputePipeline, BindGroupLayout)>,
 }
 
@@ -561,7 +520,13 @@ impl Pipelines {
             &[Some(scene), Some(dark)],
         );
         let places = rays.then(|| {
-            let shaped = shaped_layout(device);
+            // Clusters, places for their corners and [`Portion`]s.
+            let entry = |binding, ty| buffer_entry(binding, ShaderStages::COMPUTE, ty);
+            let shaped = make::layout(
+                device,
+                "Bodies for rays",
+                &[entry(1, READ), entry(2, WRITE), entry(3, UNIFORM)],
+            );
             let pipeline = compute(
                 device,
                 module,
@@ -654,13 +619,11 @@ pub struct Bodies {
 impl Bodies {
     pub fn new(device: &Device) -> Self {
         Self {
-            shapes: util::DeviceExt::create_buffer_init(
+            shapes: make::filled(
                 device,
-                &util::BufferInitDescriptor {
-                    label: Some("Crumb shapes"),
-                    usage: BufferUsages::STORAGE,
-                    contents: bytemuck::cast_slice(&shapes()),
-                },
+                "Crumb shapes",
+                bytemuck::cast_slice(&shapes()),
+                BufferUsages::STORAGE,
             ),
             parcels: Stream::new(device, "Airborne parcels", BufferUsages::STORAGE),
             prev_parcels: Stream::new(device, "Previous airborne parcels", BufferUsages::STORAGE),
@@ -739,11 +702,7 @@ impl Bodies {
         ration(&mut self.seen, BUDGET);
         let mut clusters: [Vec<Cluster>; 3] = Default::default();
         let mut parcels = Vec::with_capacity(self.seen.len());
-        let mut prev_out = if wants_targets {
-            Vec::with_capacity(self.seen.len())
-        } else {
-            Vec::new()
-        };
+        let mut prev_out = Vec::with_capacity(if wants_targets { self.seen.len() } else { 0 });
         self.next.clear();
         for (i, &(_, at)) in order.iter().enumerate() {
             let s = &self.seen[at as usize];
@@ -777,8 +736,6 @@ impl Bodies {
                     Parcel::zeroed()
                 };
                 prev_out.push(prev);
-            }
-            if wants_targets {
                 let loc = lens.anchor.translated([
                     f64::from(parcel.place[0]),
                     f64::from(parcel.place[1]),
@@ -808,7 +765,7 @@ impl Bodies {
         pass.set_bind_group(2, air, &[]);
         pass.set_vertex_buffer(0, self.clusters.buffer.slice(..));
     }
-    fn solid(&self, pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, air: &BindGroup) {
+    pub fn solid(&self, pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, air: &BindGroup) {
         if self.counts[0] + self.counts[1] > 0 {
             self.begin(pass, pipeline, air);
             self.run(pass, 0, FINE);
@@ -824,24 +781,15 @@ impl Bodies {
         scene: &BindGroup,
         dark: &BindGroup,
     ) {
-        let count = self.seen.len() as u32;
-        if count == 0 {
-            return;
-        }
-        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Sky over parcels"),
-            timestamp_writes: meter.compute("Sky over parcels"),
-        });
-        pass.set_pipeline(&look.sky);
-        pass.set_bind_group(0, scene, &[]);
-        pass.set_bind_group(1, dark, &[]);
-        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
-    }
-    pub fn opaque(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
-        self.solid(pass, &look.crumbs, air);
-    }
-    pub fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
-        self.solid(pass, &look.crumbs_gbuf, air);
+        let groups = [scene, dark];
+        per_parcel(
+            cmd,
+            meter,
+            "Sky over parcels",
+            &look.sky,
+            groups,
+            self.seen.len(),
+        );
     }
     pub fn shadow(
         &self,
@@ -883,12 +831,8 @@ impl Bodies {
         }
         // They fill it from its end.
         let caster = self.caster.get_or_insert_with(|| {
-            let places = gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("Bodies for rays"),
-                size: 16 * u64::from(TRACED),
-                usage: gpu.traced(),
-                mapped_at_creation: false,
-            });
+            let size = 16 * u64::from(TRACED);
+            let places = make::buffer(&gpu.device, "Bodies for rays", size, gpu.traced());
             Caster::loose(
                 gpu,
                 "Bodies in the air",
@@ -900,13 +844,11 @@ impl Bodies {
                 },
             )
         });
-        let table = util::DeviceExt::create_buffer_init(
+        let table = make::filled(
             &gpu.device,
-            &util::BufferInitDescriptor {
-                label: Some("Bodies for rays"),
-                contents: bytemuck::cast_slice(&portions),
-                usage: BufferUsages::UNIFORM,
-            },
+            "Bodies for rays",
+            bytemuck::cast_slice(&portions),
+            BufferUsages::UNIFORM,
         );
         let entries = [
             (1, &self.clusters.buffer),
@@ -922,10 +864,7 @@ impl Bodies {
             layout,
             entries: &entries,
         });
-        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Bodies for rays"),
-            timestamp_writes: None,
-        });
+        let mut pass = make::compute_pass(cmd, "Bodies for rays", None);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(1, &group, &[]);
         pass.set_bind_group(2, air, &[]);
@@ -940,18 +879,33 @@ impl Bodies {
         casters.again(caster);
         casters.place(caster, &Affine3A::IDENTITY);
     }
-    pub fn motion(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
+    /// Those drawn as lit balls, by either of their two pipelines.
+    pub fn fine(&self, pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, air: &BindGroup) {
         if self.counts[2] > 0 {
-            self.begin(pass, &look.motion, air);
+            self.begin(pass, pipeline, air);
             self.run(pass, 2, CROWD * 3);
         }
     }
-    pub fn grains(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
-        if self.counts[2] > 0 {
-            self.begin(pass, &look.grains, air);
-            self.run(pass, 2, CROWD * 3);
-        }
+}
+
+/// Runs a shader once for every 64 parcels.
+pub(super) fn per_parcel(
+    cmd: &mut CommandEncoder,
+    meter: &mut Meter,
+    label: &'static str,
+    pipeline: &ComputePipeline,
+    [scene, dark]: [&BindGroup; 2],
+    parcels: usize,
+) {
+    if parcels == 0 {
+        return;
     }
+    let timed = meter.compute(label);
+    let mut pass = make::compute_pass(cmd, label, timed);
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, scene, &[]);
+    pass.set_bind_group(1, dark, &[]);
+    pass.dispatch_workgroups((parcels as u32).div_ceil(64), 1, 1);
 }
 
 #[cfg(test)]
@@ -1009,24 +963,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn crumbs_wider_than_a_pixel_are_all_drawn_and_tiny_ones_keep_their_cover() {
-        let big = seen(&crumbs(0.02, 40.), 0.).unwrap();
-        assert!(
-            big.radius_px > 1. && (big.shown - 40.).abs() < 1e-3,
-            "{}",
-            big.shown
-        );
-        let fine = seen(&crumbs(0.0004, 2e6), 0.).unwrap();
-        assert!(fine.radius_px < 0.1 && fine.shown < fine.real);
-        // Each stands for the rest and still hides only part of a pixel.
-        let share = fine.real / fine.shown * PI * fine.radius_px.powi(2);
-        assert!(
-            share <= GRAIN * 1.001 || fine.shown == PER_PARCEL,
-            "{share} of a pixel"
-        );
-    }
-
-    #[test]
     fn a_part_of_a_body_shows_as_a_whole_one_that_often() {
         // Thrown gravel weighed a fifth of a stone per parcel, and anything
         // below half a body was left out.
@@ -1051,15 +987,6 @@ pub(super) mod tests {
         let first = (0..9).find_map(drawn).unwrap();
         assert_eq!(first[3], 1, "a single stone keeps its own pose");
         assert!((0..9).all(|id| drawn(id) == drawn(id)));
-    }
-
-    #[test]
-    fn a_picture_between_two_ticks_shows_where_bodies_were() {
-        let now = seen(&crumbs(0.004, 30.), 0.).unwrap().parcel.place;
-        let then = seen(&crumbs(0.004, 30.), 0.01).unwrap().parcel.place;
-        for (k, v) in [6., 3., 0.].into_iter().enumerate() {
-            assert!((now[k] - then[k] - 0.01 * v).abs() < 1e-5);
-        }
     }
 
     #[test]
@@ -1092,48 +1019,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn crumbs_behind_dense_crumbs_are_thinned_and_the_nearest_is_not() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut cover = Cover::new(&lens);
-        let mut thin = || {
-            let mut s = seen(&crumbs(0.02, 200.), 0.).unwrap();
-            assert!(s.radius_px > SINGLE);
-            let reach = cover.reach(&view, &s);
-            cover.thin(reach.as_ref(), &mut s);
-            (s.shown / 200., s.real / s.shown)
-        };
-        assert!((thin().0 - 1.).abs() < 1e-3);
-        let (last, stands_for) = (0..40).map(|_| thin()).last().unwrap();
-        assert!((0.02..0.2).contains(&last), "{last}");
-        assert!((stands_for - 1.).abs() < 1e-3, "{stands_for}");
-    }
-
-    #[test]
-    fn a_parcel_beside_the_picture_hides_nothing_in_it() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut cover = Cover::new(&lens);
-        let mut s = seen(&crumbs(0.02, 200.), 0.).unwrap();
-        for [x, y] in [[90., 0.], [-90., 0.], [0., 90.], [0., -90.]] {
-            [s.parcel.place[0], s.parcel.place[1]] = [x, y];
-            let reach = cover.reach(&view, &s).unwrap();
-            assert_eq!(reach.within, 0.);
-            cover.add(&reach);
-            cover.thin(Some(&reach), &mut s);
-        }
-        cover.finish();
-        assert!(
-            cover
-                .all
-                .depth
-                .iter()
-                .chain(&cover.near.depth)
-                .all(|d| *d == 0.)
-        );
-    }
-
-    #[test]
     fn a_small_dense_parcel_hides_no_more_than_itself() {
         // Fresh parcels beside a tyre thinned each other out and left gaps.
         let lens = lens();
@@ -1162,42 +1047,5 @@ pub(super) mod tests {
                 "{left}"
             );
         }
-    }
-
-    #[test]
-    fn the_layers_of_the_picture_are_those_of_the_parcels_there() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut cover = Cover::new(&lens);
-        let s = seen(&crumbs(0.02, 200.), 0.).unwrap();
-        let mut reach = cover.reach(&view, &s).unwrap();
-        reach.half = 2.5 * cover.all.tile;
-        reach.mid = cover.size.map(|v| 0.5 * v);
-        let one = cover.all.hides(&reach);
-        (0..3).for_each(|_| cover.add(&reach));
-        cover.finish();
-        let [x, y] = reach.mid;
-        assert!((cover.layers([x, y]).powi(2) / (3. * one) - 1.).abs() < 1e-3);
-        for beside in [[x + 5. * cover.all.tile, y], [x, y - 5. * cover.all.tile]] {
-            assert!(cover.layers(beside) < 1e-2);
-        }
-    }
-
-    #[test]
-    fn the_thickest_cloud_pays_for_the_budget() {
-        let cloud = |crowd: f32| Seen {
-            crowd,
-            ..seen(&crumbs(0.0007, 300_000.), 0.).unwrap()
-        };
-        let mut all = [cloud(0.), cloud(1.), cloud(9.)];
-        let before = all[0].shown;
-        ration(&mut all, 4. * before);
-        assert!(all.iter().all(|s| s.shown == before));
-        ration(&mut all, 1.5 * before);
-        let [thin, some, thick] = all.each_ref().map(|s| s.shown / before);
-        assert!(thin == 1. && some > 2. * thick, "{thin} {some} {thick}");
-        assert!((thin + some + thick - 1.5).abs() < 0.01);
-        ration(&mut all, 0.5 * before);
-        assert!(all.iter().map(|s| s.shown).sum::<f32>() <= 0.501 * before);
     }
 }

@@ -117,10 +117,6 @@ impl Profile {
     pub fn at(&self, depth: f64) -> Soil {
         self.strata().at(depth)
     }
-    /// What the ground is at a depth using caller-supplied soil parameters.
-    pub fn at_with(&self, depth: f64, params: &crate::SoilParams) -> Soil {
-        self.strata_with(params).at(depth)
-    }
     /// Depths at which its zones end, from the top: the skin, what fresh water has
     /// reached, the water table and the rock at `h`.
     fn edges(&self, h: f64, skin_m: f64) -> [f64; 4] {

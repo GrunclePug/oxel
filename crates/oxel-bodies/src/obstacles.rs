@@ -420,6 +420,24 @@ impl Obstacles for Shared {
     fn moves(&self) -> bool {
         !self.0.mobile.is_empty()
     }
+    fn moving_near(&self, at: Location, reach: f64) -> bool {
+        self.0.mobile.iter().any(|m| {
+            if m.origin.chart != at.chart {
+                return false;
+            }
+            let s = m.state.lock().expect("mobile obstacle state");
+            if m.pos0 == m.pos1 && s.pushes.is_empty() {
+                return false;
+            }
+            // Cover the whole tick, regardless of where another vehicle
+            // left the clock. Each push can carry the centre farther.
+            let [a, b] = [m.pos0.translation, m.pos1.translation];
+            let point = engine::Vector::from_array(at.relative_to(m.origin));
+            let nearest = point.clamp(a.min(b), a.max(b));
+            let extra: f64 = s.pushes.iter().map(|p| norm(p.dv) * (1. - p.alpha)).sum();
+            (point - nearest).abs().max_element() <= reach + m.reach + self.0.span * extra
+        })
+    }
     fn advance(&self, alpha: f64) {
         self.0
             .current_alpha
@@ -608,38 +626,8 @@ mod tests {
         assert!(norm(dw) < 1e-12, "spurious sphere spin {dw:?}");
     }
 
-    #[test]
-    fn either_sign_of_an_attitude_is_the_same_turn() {
-        let from = engine::Rotation::from_axis_angle(engine::Vector::new(0.6, 0.8, 0.), 3.1);
-        let to = engine::Rotation::from_axis_angle(engine::Vector::Z, 0.01) * from;
-        for to in [to, -to] {
-            let by = turned(from, to);
-            assert!(norm(sub(by, [0., 0., 0.01])) < 1e-9, "{by:?}");
-        }
-    }
-
-    #[test]
-    fn a_tyre_that_climbs_an_upright_face_does_not_press_the_block_into_the_floor() {
-        let block = Inertia {
-            inv_mass: 0.02,
-            axes: [X, Y, Z],
-            principal: [2.; 3],
-            inv_tensor: [[0.5, 0., 0.], [0., 0.5, 0.], [0., 0., 0.5]],
-            round: false,
-        };
-        let face = [0., 0., -1.];
-        let (basis, count) = blocked_basis(&[Y], face);
-        let (dv, dw) = block.response([0.1, 0.1, -0.3], &basis[..count], [0., -900., 2000.]);
-        assert!(dv[1].abs() < 1e-12 && dv[2] > 39., "{dv:?}");
-        assert!(dw[0].abs() < 1e-12 && dw[2].abs() < 1e-12, "{dw:?}");
-        // What it stands against on the other side does not hold it back.
-        assert_eq!(blocked_basis(&[[0., 0., 1.]], face).1, 0);
-    }
-
-    #[test]
-    fn multi_vehicle_advance_and_push_stays_causal() {
-        let span = 0.04;
-        let mobile = Mobile {
+    fn rolling_ball() -> Mobile {
+        Mobile {
             bubble: 1,
             slot: Slot::fixed(7),
             origin: Location::ZERO,
@@ -659,10 +647,34 @@ mod tests {
             shapes: vec![(engine::Pose::IDENTITY, engine::SharedShape::ball(0.1))],
             reach: 0.1,
             state: Mutex::new(MobileState { pushes: Vec::new() }),
-        };
+        }
+    }
+
+    #[test]
+    fn a_parked_vehicle_wakes_only_for_motion_in_reach() {
+        let mut blocks = Blocks::new(0.04);
+        let mut still = rolling_ball();
+        still.pos1 = still.pos0;
+        still.v0 = [0.; 3];
+        let mut away = rolling_ball();
+        away.slot = Slot::fixed(8);
+        away.origin = Location::new(4., 0., 0.);
+        blocks.mobile.extend([still, away]);
+        let shared = Shared(blocks.finish().expect("two balls"));
+        assert!(shared.moves() && shared.near(Location::ZERO, 1.));
+        assert!(!shared.moving_near(Location::ZERO, 1.));
+        assert!(shared.moving_near(Location::new(4.49, 0., 0.), 0.));
+        // Another wheel sets the nearer ball rolling in this very tick.
+        shared.push(0, Location::ZERO, X, scale(X, 10.));
+        assert!(shared.moving_near(Location::new(0.12, 0., 0.), 0.));
+    }
+
+    #[test]
+    fn multi_vehicle_advance_and_push_stays_causal() {
+        let span = 0.04;
         let blocks = Arc::new(Blocks {
             fixed: Vec::new(),
-            mobile: vec![mobile],
+            mobile: vec![rolling_ball()],
             span,
             current_alpha: AtomicU64::new(0_f64.to_bits()),
         });

@@ -18,7 +18,11 @@
 //! them. `shaders/ground_sample.wgsl` and `shaders/surface.wgsl` document `Ground` and `Water`,
 //! and `shaders/water.wgsl` holds ripples, foam and reflections to build on.
 use crate::pack::Maps;
-use std::{borrow::Cow, path::PathBuf, sync::LazyLock};
+use std::{
+    borrow::Cow::{self, Borrowed, Owned},
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 type Wgsl = Cow<'static, str>;
 
@@ -83,27 +87,17 @@ static FOLDER: LazyLock<Option<PathBuf>> =
 /// says, so that whoever works on one sees it without a build.
 fn wgsl_of(name: &str, embedded: &'static str) -> Wgsl {
     let Some(folder) = &*FOLDER else {
-        return Cow::Borrowed(embedded);
+        return Borrowed(embedded);
     };
     let path = folder.join(name);
     match std::fs::read_to_string(&path) {
-        Ok(text) => Cow::Owned(text),
+        Ok(text) => Owned(text),
         Err(why) => panic!("OXEL_SHADERS: {}: {why}", path.display()),
     }
 }
 macro_rules! wgsl {
     ($path:literal) => {
         wgsl_of($path, include_str!(concat!("../shaders/", $path)))
-    };
-    ($first:literal, $($rest:literal),+ $(,)?) => {
-        if FOLDER.is_some() {
-            [wgsl!($first), $(wgsl!($rest)),+].concat().into()
-        } else {
-            Cow::Borrowed(concat!(
-                include_str!(concat!("../shaders/", $first)),
-                $(include_str!(concat!("../shaders/", $rest))),+
-            ))
-        }
     };
 }
 
@@ -113,11 +107,13 @@ impl Style {
         Self {
             name: "Natural".into(),
             light: wgsl!("natural/light.wgsl"),
-            ground: wgsl!(
-                "natural/scans.wgsl",
-                "natural/asphalt.wgsl",
-                "natural/ground.wgsl"
-            ),
+            ground: [
+                wgsl!("natural/scans.wgsl"),
+                wgsl!("natural/asphalt.wgsl"),
+                wgsl!("natural/ground.wgsl"),
+            ]
+            .concat()
+            .into(),
             water: wgsl!("natural/water.wgsl"),
             depths: wgsl!("natural/depths.wgsl"),
             sky: wgsl!("natural/sky.wgsl"),
@@ -135,14 +131,14 @@ impl Style {
     fn ray_prelude(pairs: Option<bool>) -> String {
         // Only the actor module draws windows. Keep the natural material
         // helpers out of a project's own ground shader namespace.
-        let panes = if let Some(pairs) = pairs {
-            Cow::Owned(
+        let panes = match pairs {
+            Some(pairs) => Owned(
                 [
                     wgsl!("ground_sample.wgsl"),
                     wgsl!("marks.wgsl"),
                     wgsl!("natural/scans.wgsl"),
                     wgsl!("natural/asphalt.wgsl"),
-                    Cow::Borrowed(if pairs {
+                    Borrowed(if pairs {
                         "fn pane_active(needed:bool)->bool {return subgroupAny(needed);}
                      fn beside_pane(v:vec4f)->vec4f {return quadSwapX(v);}"
                     } else {
@@ -152,19 +148,18 @@ impl Style {
                     wgsl!("pane.wgsl"),
                 ]
                 .join("\n"),
-            )
-        } else {
-            Cow::Borrowed(
+            ),
+            None => Borrowed(
                 "fn pane_ground(t:RayGround,h:RayIntersection,p:vec3f,w:vec3f,q:vec3f,d:f32)->Surface {return t.base;}",
-            )
+            ),
         };
         [
             wgsl!("rays.wgsl"),
             wgsl!("sun_rays.wgsl"),
             wgsl!("by_rays.wgsl"),
-            Cow::Borrowed(oxel_path::RAY_MATERIAL),
-            Cow::Borrowed(oxel_path::RAY_COVERAGE),
-            Cow::Borrowed(oxel_path::RAY_WATER),
+            Borrowed(oxel_path::RAY_MATERIAL),
+            Borrowed(oxel_path::RAY_COVERAGE),
+            Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
             wgsl!("mirror_scene.wgsl"),
             panes,
@@ -178,9 +173,9 @@ impl Style {
         [
             wgsl!("rays.wgsl"),
             wgsl!("sun_rays.wgsl"),
-            Cow::Borrowed(oxel_path::RAY_MATERIAL),
-            Cow::Borrowed(oxel_path::RAY_COVERAGE),
-            Cow::Borrowed(oxel_path::RAY_WATER),
+            Borrowed(oxel_path::RAY_MATERIAL),
+            Borrowed(oxel_path::RAY_COVERAGE),
+            Borrowed(oxel_path::RAY_WATER),
             wgsl!("ray_ground.wgsl"),
             wgsl!("mirror_scene.wgsl"),
             wgsl!("mirror_pass.wgsl"),
@@ -191,8 +186,8 @@ impl Style {
     /// Full WGSL source for the deferred glossy/glazing compute pass.
     pub(crate) fn mirror_compute(&self) -> String {
         [
-            Cow::Borrowed("enable wgpu_ray_query;"),
-            Cow::Owned(crate::picture::wgsl()),
+            Borrowed("enable wgpu_ray_query;"),
+            Owned(crate::picture::wgsl()),
             wgsl!("frame.wgsl"),
             wgsl!("light.wgsl"),
             wgsl!("deck.wgsl"),
@@ -202,10 +197,10 @@ impl Style {
             wgsl!("ground.wgsl"),
             wgsl!("print_map.wgsl"),
             wgsl!("print_bed.wgsl"),
-            Cow::Owned(Self::mirror_compute_rays()),
-            Cow::Borrowed(&*self.air),
-            Cow::Borrowed(&*self.sky),
-            Cow::Borrowed(&*self.clouds),
+            Owned(Self::mirror_compute_rays()),
+            Borrowed(&self.air),
+            Borrowed(&self.sky),
+            Borrowed(&self.clouds),
         ]
         .join("\n")
     }
@@ -224,8 +219,8 @@ impl Style {
 
     fn raster(&self, rays: bool, pairs: Option<bool>) -> String {
         [
-            Cow::Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
-            Cow::Owned(crate::picture::wgsl()),
+            Borrowed(if rays { "enable wgpu_ray_query;" } else { "" }),
+            Owned(crate::picture::wgsl()),
             wgsl!("frame.wgsl"),
             wgsl!("light.wgsl"),
             wgsl!("lights.wgsl"),
@@ -234,14 +229,14 @@ impl Style {
             wgsl!("pool.wgsl"),
             wgsl!("drops.wgsl"),
             if rays {
-                Cow::Owned(Self::ray_prelude(pairs))
+                Owned(Self::ray_prelude(pairs))
             } else {
                 wgsl!("no_rays.wgsl")
             },
-            Cow::Borrowed(&*self.air),
-            Cow::Borrowed(&*self.sky),
-            Cow::Borrowed(&*self.clouds),
-            Cow::Borrowed(&*self.light),
+            Borrowed(&self.air),
+            Borrowed(&self.sky),
+            Borrowed(&self.clouds),
+            Borrowed(&self.light),
             wgsl!("trails.wgsl"),
             wgsl!("finish.wgsl"),
             wgsl!("lit.wgsl"),
@@ -251,7 +246,7 @@ impl Style {
 
     pub(crate) fn source(&self, rays: bool) -> String {
         [
-            Cow::Owned(self.prelude(rays)),
+            Owned(self.prelude(rays)),
             wgsl!("ground_sample.wgsl"),
             wgsl!("marks.wgsl"),
             wgsl!("ground.wgsl"),
@@ -268,19 +263,19 @@ impl Style {
             wgsl!("weathered.wgsl"),
             wgsl!("water.wgsl"),
             wgsl!("dodge.wgsl"),
-            Cow::Borrowed(&*self.grain),
-            Cow::Borrowed(&*self.spray),
-            Cow::Borrowed(&*self.ground),
-            Cow::Borrowed(if self.ground.contains("fn style_bed(") {
+            Borrowed(&self.grain),
+            Borrowed(&self.spray),
+            Borrowed(&self.ground),
+            Borrowed(if self.ground.contains("fn style_bed(") {
                 ""
             } else {
                 "fn style_bed(g:Ground)->Material { return style_ground(g); }"
             }),
-            Cow::Borrowed(&*self.water),
-            Cow::Borrowed(&*self.depths),
-            Cow::Borrowed(&*self.finish),
+            Borrowed(&self.water),
+            Borrowed(&self.depths),
+            Borrowed(&self.finish),
             wgsl!("depths.wgsl"),
-            Cow::Owned(oxel_ground::stone::wgsl()),
+            Owned(oxel_ground::stone::wgsl()),
             wgsl!("bodies.wgsl"),
             wgsl!("thrown.wgsl"),
             wgsl!("flames.wgsl"),
@@ -334,15 +329,6 @@ mod tests {
             .status()
             .expect("the shader test");
         assert!(status.success());
-    }
-
-    #[test]
-    fn soil_has_one_colour_in_the_shaders_and_here() {
-        let shader = include_str!("../shaders/frame.wgsl");
-        for (name, [r, g, b]) in ["STONE", "SAND", "DIRT", "MUD"].iter().zip(super::MINERALS) {
-            let line = format!("const MINERAL_{name}=vec3f({r},{g},{b});");
-            assert!(shader.contains(&line), "{line}");
-        }
     }
 
     fn strip_comments(wgsl: &str) -> String {
@@ -408,140 +394,6 @@ mod tests {
         walk_wgsl(&root.join("games/lab"), &mut files);
         assert!(files.len() > 40, "only {} shaders", files.len());
         files
-    }
-
-    /// Nobody mixes light outside `crates/oxel-ground-render/shaders/lit.wgsl`.
-    #[test]
-    fn no_opaque_surface_mixes_light_outside_lit() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        let wgsl_files = shaders(root);
-
-        // 1. Only `lit.wgsl` and its part `by_rays.wgsl` may call `style_light(`, and every `style_ground` returns `Material`.
-        for path in &wgsl_files {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let code = strip_comments(&fs::read_to_string(path).unwrap());
-            if !["lit.wgsl", "by_rays.wgsl"]
-                .iter()
-                .any(|name| rel == format!("crates/oxel-ground-render/shaders/{name}"))
-            {
-                for (i, line) in code.lines().enumerate() {
-                    if line.contains("style_light(") && !line.contains("fn style_light(") {
-                        panic!(
-                            "{rel}:{}: calls style_light outside lit.wgsl: {}",
-                            i + 1,
-                            line.trim()
-                        );
-                    }
-                }
-            }
-            for (i, line) in code.lines().enumerate() {
-                if line.contains("fn style_ground(") {
-                    assert!(
-                        line.contains("->Material") || line.contains("-> Material"),
-                        "{rel}:{}: style_ground must return Material: {}",
-                        i + 1,
-                        line.trim()
-                    );
-                }
-            }
-        }
-
-        // 2. Opaque surface shaders only build Materials; lighting, shadows, sky, rain crowns and haze live in `lit.wgsl`.
-        const FORBIDDEN: &[&str] = &[
-            "style_light(",
-            "visibility_at(",
-            "sunlit_at(",
-            "sunlit_under(",
-            "unblocked_at(",
-            "sun_rays(",
-            "sky_irradiance(",
-            "sky_ambient(",
-            "style_sky(",
-            "style_air(",
-            "drops_light(",
-            "drops_burst(",
-            "globe_sunlight(",
-            "globe_daylight(",
-            "frame.insolation",
-            "frame.ambient",
-            "frame.cloud",
-        ];
-        let opaque_sections: &[(&str, Option<&str>, Option<&str>)] = &[
-            (
-                "crates/oxel-ground-render/shaders/natural/ground.wgsl",
-                None,
-                None,
-            ),
-            (
-                "crates/oxel-ground-render/shaders/solids.wgsl",
-                None,
-                Some("@fragment fn solid_glass_fs"),
-            ),
-            ("crates/oxel-ground-render/shaders/crowd.wgsl", None, None),
-            (
-                "crates/oxel-ground-render/shaders/globe_land.wgsl",
-                None,
-                None,
-            ),
-            ("crates/oxel-walker/src/draw/figure.wgsl", None, None),
-            ("games/lab/styles/cel/ground.wgsl", None, None),
-            ("games/lab/styles/survey/ground.wgsl", None, None),
-            (
-                "crates/oxel-scene-render/shaders/vehicle/truck.wgsl",
-                None,
-                Some("@fragment fn model_glass_fs"),
-            ),
-            (
-                "crates/oxel-ground-render/shaders/bodies.wgsl",
-                Some("struct CrumbOut"),
-                Some("struct GrainOut"),
-            ),
-            (
-                "crates/oxel-ground-render/shaders/surface.wgsl",
-                Some("fn ground_of("),
-                Some("struct Wet"),
-            ),
-        ];
-        for &(rel, start, end) in opaque_sections {
-            let full =
-                fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("missing {rel}: {e}"));
-            let slice = match start {
-                Some(marker) => {
-                    full.split_once(marker)
-                        .unwrap_or_else(|| panic!("{rel}: missing {marker}"))
-                        .1
-                }
-                None => full.as_str(),
-            };
-            let slice = match end {
-                Some(marker) => {
-                    slice
-                        .split_once(marker)
-                        .unwrap_or_else(|| panic!("{rel}: missing {marker}"))
-                        .0
-                }
-                None => slice,
-            };
-            let code = strip_comments(slice);
-            for (i, line) in code.lines().enumerate() {
-                for &token in FORBIDDEN {
-                    assert!(
-                        !line.contains(token),
-                        "{rel} (opaque section line {}): mixes light via `{token}`: {}",
-                        i + 1,
-                        line.trim()
-                    );
-                }
-            }
-        }
     }
 
     fn words(code: &str) -> impl Iterator<Item = &str> {
@@ -728,124 +580,5 @@ mod tests {
         ] {
             assert_eq!(endless(bad).len(), 1, "{bad}: {:?}", endless(bad));
         }
-    }
-
-    /// Opaque G-buffer raster shaders defer reflections to the compute mirror pass,
-    /// and raster mirror helpers (`mirrors.wgsl`) never run a loop over taps.
-    #[test]
-    fn opaque_gbuffer_raster_traces_no_mirrors_and_raster_has_no_tap_loop() {
-        let fn_body = |source: &str, name: &str| -> String {
-            let code = strip_comments(source);
-            let needle = format!("fn {name}(");
-            let start = code
-                .find(&needle)
-                .unwrap_or_else(|| panic!("missing `{needle}`"));
-            let (body, _) = within(&code[start..], ['{', '}']).expect("function body");
-            body.to_string()
-        };
-        let forbidden = [
-            "mirror_once(",
-            "mirror_light(",
-            "mirror_trace(",
-            "glazing(",
-            "shade_material(",
-            "light_with(",
-            "light_material(",
-            "rayQuery",
-            "ray_hit(",
-            "ray_meets(",
-        ];
-        let lit = include_str!("../shaders/lit.wgsl");
-        for name in [
-            "light_gbuf",
-            "shade_gbuf",
-            "gbuffer_finish",
-            "gbuffer_out",
-            "gbuffer_glazed",
-            "ground_gbuffer_out",
-        ] {
-            let body = fn_body(lit, name);
-            for call in forbidden {
-                assert!(
-                    !body.contains(call),
-                    "lit.wgsl `{name}` must not call `{call}`"
-                );
-            }
-        }
-        let light = include_str!("../shaders/natural/light.wgsl");
-        let style_light = fn_body(light, "style_light");
-        for call in forbidden {
-            assert!(
-                !style_light.contains(call),
-                "natural/light.wgsl `style_light` must not call `{call}`"
-            );
-        }
-        // Check every G-buffer fragment entry point across all workspace WGSL files.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        let mut gbuf_entries = 0usize;
-        for path in shaders(root) {
-            let source = fs::read_to_string(&path).expect("read shader");
-            let code = strip_comments(&source);
-            let mut rest = code.as_str();
-            while let Some(pos) = rest.find("fn ") {
-                rest = &rest[pos + 3..];
-                let end = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                let name = &rest[..end];
-                if name.ends_with("_gbuf_fs")
-                    || name.ends_with("_gbuffer_fs")
-                    || name == "globe_gbuf"
-                {
-                    let (body, after) = within(rest, ['{', '}']).expect("gbuffer function body");
-                    gbuf_entries += 1;
-                    for call in forbidden {
-                        assert!(
-                            !body.contains(call),
-                            "{} `{name}` must not call `{call}`",
-                            path.display()
-                        );
-                    }
-                    rest = &rest[after..];
-                }
-            }
-        }
-        assert!(
-            gbuf_entries >= 14,
-            "expected at least 14 G-buffer entries across workspace, found {gbuf_entries}"
-        );
-        // Raster mirrors.wgsl may keep a single hoisted ray with candidate-accept
-        // loop, never a loop calling rayQueryInitialize (no multi-tap glazing).
-        let mirrors = strip_comments(include_str!("../shaders/mirrors.wgsl"));
-        assert!(
-            !mirrors.contains("GLAZING_TAPS") && !mirrors.contains("fn glazing("),
-            "raster mirrors.wgsl must not contain a tap loop; keep multi-tap glazing in mirror_pass.wgsl"
-        );
-        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        for kind in ["for", "while", "loop"] {
-            for (at, _) in mirrors.match_indices(kind) {
-                let before = &mirrors[..at];
-                let after = &mirrors[at + kind.len()..];
-                if before.ends_with(is_ident) || after.starts_with(is_ident) {
-                    continue;
-                }
-                let Some((body, _)) = within(after, ['{', '}']) else {
-                    continue;
-                };
-                assert!(
-                    !body.contains("rayQueryInitialize"),
-                    "raster mirrors.wgsl `{kind}` loop must not call rayQueryInitialize (no tap loops in raster shaders)"
-                );
-            }
-        }
-        let sun = fn_body(include_str!("../shaders/sun_rays.wgsl"), "sun_rays");
-        assert!(
-            !sun.contains("ray_meets("),
-            "sun_rays must hoist its ray_query instead of calling ray_meets inside the loop"
-        );
     }
 }

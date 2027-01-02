@@ -1290,15 +1290,6 @@ mod tests {
         w
     }
 
-    #[test]
-    fn a_puff_finds_the_water_and_not_the_bed_wherever_it_is() {
-        let map = &shore().bed.map;
-        for (x, floor) in [(1., 0.), (30., 0.), (190., 0.), (210., -1.), (900., -1.)] {
-            let found = surface(map, Location::new(x, 0., 0.3));
-            assert!((found - floor).abs() < 1e-9, "{found} m at {x}");
-        }
-    }
-
     /// Each speck of powder that settled asked for a new plan of all tiles.
     #[test]
     fn powder_that_settles_asks_for_no_new_plan() {

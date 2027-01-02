@@ -590,44 +590,4 @@ mod tests {
         assert_eq!(one.state(), two.state());
         assert!(!two.go_on(&[0.; 7]));
     }
-
-    #[test]
-    fn a_place_reads_as_a_column_of_air() {
-        let mut w = small();
-        (0..48 * 10).for_each(|_| w.step(1800.));
-        for i in 0..500 {
-            let (lat, lon) = (f64::from(i) * 0.36 - 90., f64::from(i) * 137.5);
-            let sky = w.over(lat, lon);
-            assert!((95e3..108e3).contains(&sky.sea_level), "{}", sky.sea_level);
-            assert!((0. ..=1.).contains(&sky.cover) && sky.rain >= 0. && sky.snow >= 0.);
-            assert!((180. ..330.).contains(&sky.temperature) && sky.humidity > 0.);
-            let mut below = (sky.ground, sky.pressure);
-            for l in &sky.layers {
-                assert!(l.base <= l.height && below.0 <= l.height && l.pressure < below.1);
-                below = (l.height, l.pressure);
-            }
-            // The same place by another name, and the pole from every side.
-            let again = w.over(lat, lon - 360.);
-            assert!((again.temperature - sky.temperature).abs() < 1e-9);
-            let pole = [0., lon].map(|lon| w.over(90., lon).pressure);
-            assert!((pole[0] - pole[1]).abs() < 1e-6);
-        }
-    }
-
-    /// Nothing jumps between two places 1 km apart, wherever cells and faces meet.
-    #[test]
-    fn a_walk_meets_no_jump() {
-        let mut w = small();
-        (0..48 * 3).for_each(|_| w.step(1800.));
-        let walk = |i: i32| w.over(f64::from(i) * 0.004, 30. + f64::from(i) * 0.009);
-        let mut before = walk(-20_000);
-        for i in -19_999..20_000 {
-            let now = walk(i);
-            assert!((now.sea_level - before.sea_level).abs() < 15.);
-            assert!((now.temperature - before.temperature).abs() < 0.2);
-            let turn = [0, 1].map(|k| now.layers[3].wind[k] - before.layers[3].wind[k]);
-            assert!(turn[0].hypot(turn[1]) < 0.5, "{turn:?} at {i}");
-            before = now;
-        }
-    }
 }

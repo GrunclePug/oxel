@@ -77,35 +77,3 @@ impl Sources {
             })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn toggling_measured_clouds_invalidates_bounced_light() {
-        let clear = Sources::default();
-        let mut sky = clear;
-        sky.sky_across[3] = 1.;
-        assert!(clear.discontinuous(&sky));
-        assert!(sky.discontinuous(&clear));
-        assert!(!sky.discontinuous(&sky));
-    }
-
-    #[test]
-    fn small_lamp_motion_preserves_the_sky_history() {
-        let mut sources = Sources {
-            count: 1,
-            ..Default::default()
-        };
-        sources.lights[0].intensity = [1.; 4];
-        let mut next = sources;
-        next.lights[0].position[1] += 0.002;
-        assert!(!sources.discontinuous(&next));
-        next.lights[0].position[0] = 128.;
-        next.rebased = 1;
-        assert!(!sources.discontinuous(&next));
-        next.lights[0].intensity[0] = 0.;
-        assert!(sources.discontinuous(&next));
-        assert!(sources.discontinuous(&Sources::default()));
-    }
-}

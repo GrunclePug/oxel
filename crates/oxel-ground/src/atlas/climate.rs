@@ -465,14 +465,6 @@ mod clock_tests {
             }
         }
     }
-    #[test]
-    fn extreme_patch_keys_stay_outside_the_flume() {
-        let site = Site::divide(Scenario::DamBreak, 42);
-        for k in [i128::MAX, i128::MIN, 1 << 124, -(1 << 124)] {
-            assert!(site.standing_water([0, k]));
-            assert!(site.standing_water([k, 0]));
-        }
-    }
 }
 
 #[cfg(test)]

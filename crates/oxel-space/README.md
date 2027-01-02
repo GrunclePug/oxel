@@ -19,18 +19,13 @@
 - `SpaceParams` (`PilotParams`, `AutoParams`, `ShipParams`): the numbers behind handling, autopilot, and ship machinery, as plain values in `Pilot::params`, `Auto::params`, and `Ship::params`.
 - `Worlds` and `Relief` / `Rough`: on-demand `oxel_ground::Domain` grounds per chart and planetary relief trait.
 
-## Running tests and examples
+## Running tests
 
 ```sh
 cargo test -p oxel-space
-cargo run --release -p oxel-space --example fly -- land Moon 60
-cargo run --release -p oxel-space --example fly -- launch Earth 60
-cargo run --release -p oxel-space --example cost
 ```
 
-`cost` prints how long a read of a planet's place takes and how long a year in low orbit takes to plan.
-
-Integration tests: `flight`, `map`, `repairs`, `ship` (plus unit tests in `brake`, `course`, `globe`, `parts`, `ship`, and `skin`).
+Integration tests: `flight`, `repairs`, `ship` (plus unit tests in `brake`, `course`, `globe`, `parts`, `ship`, and `skin`).
 
 ## Workspace dependencies
 

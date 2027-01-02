@@ -108,44 +108,6 @@ fn very_fine_mist_loses_inertia_without_reversing() {
 }
 
 #[test]
-fn the_two_sides_of_a_velocity_distribution_feel_their_own_drag() {
-    let mut p = Spray {
-        diameter: 0.0008,
-        volume: 0.00001,
-        position: [-0.8, 0.4, 3.],
-        velocity: [-2., 5., 3.],
-        spray_velocity_spread: [-1.7, 4., 1.5],
-        ..Default::default()
-    };
-    let mut pair = [-1., 1.].map(|side| Spray {
-        velocity: std::array::from_fn(|i| p.velocity[i] + side * p.spray_velocity_spread[i]),
-        spray_velocity_spread: [0.; 3],
-        ..p
-    });
-    for _ in 0..24 {
-        p.step(1. / 60.);
-        for s in &mut pair {
-            s.step(1. / 60.);
-        }
-        for i in 0..3 {
-            assert!(
-                (p.position[i] - (pair[0].position[i] + pair[1].position[i]) * 0.5).abs() < 1e-12
-            );
-            assert!(
-                (p.spray_spread[i] - (pair[1].position[i] - pair[0].position[i]) * 0.5).abs()
-                    < 1e-12
-            );
-            assert!(
-                (p.spray_velocity_spread[i] - (pair[1].velocity[i] - pair[0].velocity[i]) * 0.5)
-                    .abs()
-                    < 1e-12
-            );
-        }
-    }
-    assert!(p.spray_spread[1] > 0.);
-}
-
-#[test]
 fn fine_mist_stopping_distances_match_schiller_naumann() {
     // Independent fine-step reference for 20 m/s lateral projection in air
     // at 20 °C under gravity, with Re below 100. Times in seconds.

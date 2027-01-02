@@ -46,11 +46,6 @@ impl Reactions {
             self.give(i, blow);
         }
     }
-    /// How often something hit the body of the pickup.
-    #[cfg(test)]
-    pub fn hits(&self) -> u64 {
-        self.body.hits
-    }
     /// Something rubs along the body, this far from its centre.
     pub fn rub(&mut self, arm: Vec3, impulse: Vec3) {
         self.body.linear = add(self.body.linear, impulse);

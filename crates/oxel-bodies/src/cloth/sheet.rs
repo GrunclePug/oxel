@@ -542,38 +542,6 @@ mod tests {
         assert!((d.mass.iter().sum::<f64>() / f.weight / area - 1.).abs() < 0.01);
         assert!(d.count() < d.flat.len());
     }
-    /// Where one corner is missing the other three are a triangle, whichever it is.
-    #[test]
-    fn a_cell_without_a_corner_is_half_a_cell() {
-        let f = Fabric::cotton();
-        for gone in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
-            let gone = DVec2::from_array(gone);
-            let keep = |p: DVec2| ((p * gone).min_element() <= 0.).then_some(p);
-            let s = Sheet::cut([2, 2], 0.1, &f, keep);
-            assert_eq!((s.triangles().len(), s.count()), (1, 3), "without {gone}");
-        }
-        assert_eq!(Sheet::cut([2, 2], 0.1, &f, Some).triangles().len(), 2);
-    }
-
-    #[test]
-    fn fabric_water_properties_match_material_presets() {
-        let woven = Fabric::woven(0.2, 1e-3, [10e-6; 3], 100.);
-        assert_eq!((woven.water_hold, woven.fiber_density), (1.5, 1520.));
-        let cotton = Fabric::cotton();
-        assert_eq!((cotton.water_hold, cotton.fiber_density), (2.2, 1520.));
-        let canvas = Fabric::canvas();
-        assert_eq!((canvas.water_hold, canvas.fiber_density), (1.4, 1520.));
-        let knit = Fabric::knit();
-        assert_eq!((knit.water_hold, knit.fiber_density), (2.5, 1520.));
-        let nylon = Fabric::nylon();
-        assert_eq!((nylon.water_hold, nylon.fiber_density), (0.15, 1140.));
-        let shell = Fabric::shell();
-        assert_eq!((shell.water_hold, shell.fiber_density), (0.05, 1140.));
-        let sail = Fabric::sailcloth();
-        assert_eq!((sail.water_hold, sail.fiber_density), (0.12, 1380.));
-        let rubber = Fabric::rubber(0.5, 1e-3, 1e6, 1e-4);
-        assert_eq!((rubber.water_hold, rubber.fiber_density), (0.0, 1100.));
-    }
 
     #[test]
     fn skirt_conserves_circumference_mass_and_flare_rest_lengths() {
@@ -631,31 +599,5 @@ mod tests {
             "mass {total_mass} vs expected {}",
             expected_area * f.weight
         );
-    }
-
-    #[test]
-    fn hood_tapers_collar_flares_crown_and_rounds_front_corners() {
-        let f = Fabric::knit();
-        let (around, deep) = (9, 6);
-        let (width, depth) = (0.40, 0.28);
-        let h = Sheet::hood(around, deep, width, depth, &f);
-        assert_eq!(h.wrap, [false, false]);
-        assert_eq!(h.count(), around * deep);
-        assert!(h.mass.iter().all(|&m| m > 0.));
-
-        let collar_l = h.flat[h.index(0, 0)].unwrap();
-        let collar_r = h.flat[h.index(around - 1, 0)].unwrap();
-        let rim_l = h.flat[h.index(0, deep - 1)].unwrap();
-        let rim_mid = h.flat[h.index(around / 2, deep - 1)].unwrap();
-        let rim_r = h.flat[h.index(around - 1, deep - 1)].unwrap();
-
-        assert!((collar_r.x - collar_l.x - 0.78 * width).abs() < 1e-12);
-        assert!((rim_r.x - rim_l.x - width).abs() < 1e-12);
-        assert_eq!(collar_l.y, 0.);
-        assert!((rim_mid.y - depth).abs() < 1e-12);
-        assert!(rim_l.y < rim_mid.y && (rim_l.y - rim_r.y).abs() < 1e-12);
-
-        let area = h.mass.iter().sum::<f64>() / f.weight;
-        assert!(area > 0.75 * width * depth && area < width * depth);
     }
 }

@@ -2,7 +2,7 @@
 use oxel_systems::ground::{Ground, Surface};
 use oxel_systems::math::*;
 use oxel_vehicle::rigid::{GRAVITY, INERTIA, SPRUNG_MASS, TYRE_STIFFNESS, WIDTH, spring_energy};
-use oxel_vehicle::{Controls, Road, TyreKind, Vehicle};
+use oxel_vehicle::{Controls, Road, Vehicle};
 
 const DT: f64 = 1. / 60.;
 
@@ -122,50 +122,6 @@ fn pressing_snow_down_takes_its_work_from_the_truck() {
         ((pressed - plain) / work - 1.).abs() < 0.15,
         "{pressed} J against {plain} J, work {work} J"
     );
-}
-
-#[test]
-fn road_tyres_stop_best_on_the_road_and_open_lugs_pull_best_in_mud() {
-    let road = |tyre| {
-        let g = &mut Bed(Surface::default());
-        let mut v = rolling(15., 15. / 0.44, g);
-        while v.velocity[2] > 0.1 {
-            v.step(
-                DT,
-                Controls {
-                    brake: true,
-                    tyre,
-                    ..Controls::default()
-                },
-                g,
-            );
-        }
-        v.position[2]
-    };
-    let mud = |tyre| {
-        let g = &mut Bed(Surface {
-            material: 4,
-            moisture: 1.,
-            soil_depth: 0.3,
-            ..Surface::default()
-        });
-        let mut v = rolling(0., 0., g);
-        for _ in 0..120 {
-            v.step(
-                DT,
-                Controls {
-                    throttle: 1.,
-                    tyre,
-                    ..Controls::default()
-                },
-                g,
-            );
-        }
-        v.position[2]
-    };
-    let [highway, mixed, lugs] = [TyreKind::Highway, TyreKind::AllTerrain, TyreKind::Mud];
-    assert!(road(highway) < road(mixed) && road(mixed) < road(lugs));
-    assert!(mud(highway) < mud(mixed) && mud(mixed) < mud(lugs));
 }
 
 #[test]

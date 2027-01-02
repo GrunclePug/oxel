@@ -191,11 +191,6 @@ impl<K: Copy + Ord> Agenda<K> {
             }
         }
     }
-    /// The same, until `when` at most.
-    pub fn sleep_until(&mut self, slot: Slot, when: Time) {
-        self.sleep(slot);
-        self.plan(slot, when.0);
-    }
     pub fn sleeps(&self, slot: Slot) -> bool {
         self.part(slot).is_some_and(|p| p.asleep)
     }

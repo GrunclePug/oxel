@@ -28,7 +28,7 @@
 cargo test -p oxel-systems
 ```
 
-Integration tests: `agenda`, `attacks`, `clock`, `ladder`, `lake`, `laws`, `numbers`, `params`, `places` (plus unit tests in `clock`, `cores`, `field`, `skin`, `spin`). `agenda::what_it_costs` is `#[ignore]` and runs with `-- --ignored --nocapture`.
+Integration tests: `agenda`, `attacks`, `clock`, `ladder`, `lake`, `laws`, `numbers`, `params`, `places` (plus unit tests in `clock`, `cores`, `field`, `skin`, `spin`).
 
 ## Workspace dependencies
 

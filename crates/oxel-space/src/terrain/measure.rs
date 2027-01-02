@@ -254,13 +254,23 @@ pub fn base(z: &[f32], n: usize, pitch: f64, lag: usize) -> (f64, f64) {
     (median(&mut slope), f64::sqrt(sum / f64::max(count, 1.)))
 }
 
+/// The cells of square `k` of side `by`, counted row by row over a grid `n` wide.
+fn block(z: &[f32], n: usize, by: usize, k: usize) -> impl Iterator<Item = f32> + Clone {
+    let m = n / by;
+    (0..by * by).map(move |c| z[(k / m * by + c / by) * n + k % m * by + c % by])
+}
+/// Whether square `k` of a grid `m` wide lies `edge` or more inside it.
+fn inside(k: usize, m: usize, edge: usize) -> bool {
+    (edge..m - edge).contains(&(k % m)) && (edge..m - edge).contains(&(k / m))
+}
+
 /// Median slope from central differences, and the share of land below 2
 /// degrees after averaging to about 90 m.
 pub fn slopes(z: &[f32], n: usize, pitch: f64) -> (f64, f64) {
     let grid = |by: usize| -> (Vec<f64>, usize) {
         let m = n / by;
         let mean = |k: usize| {
-            let v = (0..by * by).map(|c| z[(k / m * by + c / by) * n + k % m * by + c % by]);
+            let v = block(z, n, by, k);
             if v.clone().any(|v| v < 0.) {
                 f64::NAN
             } else {
@@ -273,7 +283,7 @@ pub fn slopes(z: &[f32], n: usize, pitch: f64) -> (f64, f64) {
         let (g, m) = grid(by);
         let h = 2. * pitch * by as f64;
         (0..m * m)
-            .filter(|k| (1..m - 1).contains(&(k % m)) && (1..m - 1).contains(&(k / m)))
+            .filter(|&k| inside(k, m, 1))
             .map(|k| ((g[k + 1] - g[k - 1]).powi(2) + (g[k + m] - g[k - m]).powi(2)).sqrt() / h)
             .filter(|s| s.is_finite())
             .collect()
@@ -290,13 +300,10 @@ pub fn relief(z: &[f32], n: usize, pitch: f64) -> f64 {
     let by = ((5e3 / pitch / 34.) as usize).max(1);
     let m = n / by;
     let r = (2.5e3 / pitch / by as f64 - 0.5).round() as i32;
-    let of = |k: usize, f: fn(f32, f32) -> f32, s: f32| {
-        (0..by * by)
-            .map(|c| z[(k / m * by + c / by) * n + k % m * by + c % by])
-            .fold(s, f)
+    let of = |f: fn(f32, f32) -> f32, s: f32| -> Vec<f32> {
+        (0..m * m).map(|k| block(z, n, by, k).fold(s, f)).collect()
     };
-    let hi: Vec<f32> = (0..m * m).map(|k| of(k, f32::max, f32::MIN)).collect();
-    let lo: Vec<f32> = (0..m * m).map(|k| of(k, f32::min, f32::MAX)).collect();
+    let (hi, lo) = (of(f32::max, f32::MIN), of(f32::min, f32::MAX));
     let disc: Vec<i32> = (-r..=r)
         .flat_map(|y| {
             (-r..=r)
@@ -306,12 +313,7 @@ pub fn relief(z: &[f32], n: usize, pitch: f64) -> f64 {
         .collect();
     let e = r as usize + 1;
     let mut v: Vec<f64> = (0..m * m)
-        .filter(|k| {
-            (e..m - e).contains(&(k % m))
-                && (e..m - e).contains(&(k / m))
-                && k % 3 == 0
-                && lo[*k] >= 0.
-        })
+        .filter(|&k| inside(k, m, e) && k % 3 == 0 && lo[k] >= 0.)
         .map(|k| {
             let at = |c: &i32| (k as i32 + c) as usize;
             let top = disc.iter().map(|c| hi[at(c)]).fold(f32::MIN, f32::max);
@@ -326,15 +328,10 @@ pub fn relief(z: &[f32], n: usize, pitch: f64) -> f64 {
 pub fn curvature(z: &[f32], n: usize, pitch: f64, by: usize) -> f64 {
     let m = n / by;
     let g: Vec<f64> = (0..m * m)
-        .map(|k| {
-            (0..by * by)
-                .map(|c| z[(k / m * by + c / by) * n + k % m * by + c % by] as f64)
-                .sum::<f64>()
-                / (by * by) as f64
-        })
+        .map(|k| block(z, n, by, k).map(f64::from).sum::<f64>() / (by * by) as f64)
         .collect();
     let mut v: Vec<f64> = (0..m * m)
-        .filter(|k| (1..m - 1).contains(&(k % m)) && (1..m - 1).contains(&(k / m)) && g[*k] > 0.)
+        .filter(|&k| inside(k, m, 1) && g[k] > 0.)
         .map(|k| {
             (g[k + 1] + g[k - 1] + g[k + m] + g[k - m] - 4. * g[k]) / (pitch * by as f64).powi(2)
         })

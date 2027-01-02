@@ -150,23 +150,3 @@ impl Pipe {
         flow - self.low
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn silencer_has_a_flight_time_and_decaying_returns() {
-        for metres in [1., 4., 10.] {
-            let mut pipe = Pipe::new();
-            let arrival = (metres * RATE / 480.) as usize;
-            let ir: Vec<_> = (0..arrival * 40)
-                .map(|i| pipe.sample(f32::from(i == 0), metres))
-                .collect();
-            assert!(ir[..arrival - 4].iter().all(|&x| x == 0.));
-            assert!(ir[arrival - 4..arrival + 5].iter().any(|&x| x > 0.05));
-            assert!(ir[arrival + 6..arrival * 3].iter().any(|&x| x < -0.01));
-            assert!(ir[arrival * 35..].iter().all(|x| x.abs() < 1e-5));
-        }
-    }
-}

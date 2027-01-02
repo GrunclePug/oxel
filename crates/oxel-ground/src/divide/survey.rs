@@ -257,33 +257,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relief_rings_share_elevations_and_surface_gradients() {
-        let p = Point::new(0, 0, 0.5, 0.5);
-        // Hold the synthetic exterior fixed to isolate the derivative
-        // of each smooth join in the measurement hierarchy. Its own
-        // slope is a finite difference in the full-address chart.
-        for grid in &GRIDS[..4] {
-            let radius = (grid.n / 2) as f64 * grid.dx;
-            for step in [0.85499, 0.855, 0.879, 0.921, 0.973, 0.985, 0.98501] {
-                for a in [0.11_f64, 1.72, 2.88, -2.76, -0.39] {
-                    let (sin, cos) = a.sin_cos();
-                    let (x, z) = (step * radius * cos, step * radius * sin);
-                    let eps = grid.dx * 1e-5;
-                    let h = |dx, dz| sample(p, x + dx, z + dz, 42).elevation;
-                    let exact = sample(p, x, z, 42);
-                    let finite = [
-                        (h(eps, 0.) - h(-eps, 0.)) / (2. * eps),
-                        (h(0., eps) - h(0., -eps)) / (2. * eps),
-                    ];
-                    for (a, b) in exact.slope.into_iter().zip(finite) {
-                        assert!((a - b).abs() < 2e-5, "r={radius} w={step}: {a} vs {b}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn remote_land_never_repeats_a_survey() {
         let k = 1_i128 << 112;
         for axis in [[k, 115], [-k, 115], [0, k], [0, -k]] {

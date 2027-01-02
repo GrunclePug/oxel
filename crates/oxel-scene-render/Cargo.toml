@@ -46,10 +46,6 @@ path = "tests/coat/mud_edges.rs"
 name = "coat_wet"
 path = "tests/coat/wet.rs"
 
-[[example]]
-name = "coat_look"
-path = "examples/coat/look.rs"
-
 # The simulation uses the platform's math and reads the clock, so it drops the
 # two determinism bans. Cargo cannot inherit the rest of the workspace's table.
 [lints.rust]

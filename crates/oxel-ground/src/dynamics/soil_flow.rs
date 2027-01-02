@@ -680,12 +680,4 @@ impl Dynamics {
             d.soil_steps += 1;
         }
     }
-    /// Cells that took part in the latest step.
-    #[cfg(test)]
-    pub(super) fn soil_cells(&self) -> usize {
-        self.soil.work[..self.soil.alert.busy.len()]
-            .iter()
-            .map(|p| p.cells.len())
-            .sum()
-    }
 }

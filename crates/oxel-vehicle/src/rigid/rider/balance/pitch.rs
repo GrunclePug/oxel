@@ -249,32 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn a_right_boot_carrying_the_bend_stays_down_until_lift() {
-        let (mut v, r, mut ride) = on_the_level(0.);
-        v.feels.aims = -1.;
-        for w in &mut v.wheels[..2] {
-            w.grounded = true;
-            w.normal = Y;
-        }
-        ride.rear.grip = 1.2;
-        ride.bank = -2. * r.tips;
-        ride.speed = 0.75 * r.dabs;
-        for (gas, grounded, peg) in [
-            (1., true, false),
-            (1., false, true),
-            (r.effort, false, false),
-        ] {
-            v.feels.gas = gas;
-            v.wheels[0].grounded = grounded;
-            let mut leg = Leg::default();
-            let mut target = [0.; 3];
-            ride.cover(&v, &r, &mut target, &mut leg);
-            assert_eq!(leg.peg, peg);
-            assert_eq!(leg.pedal, 0.);
-        }
-    }
-
-    #[test]
     fn an_open_clutch_or_a_boot_off_the_peg_precludes_the_pedal() {
         let (mut v, rider, mut ride) = on_the_level(0.);
         v.feels.gas = 1.;

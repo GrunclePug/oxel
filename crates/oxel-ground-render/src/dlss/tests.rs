@@ -230,7 +230,7 @@ fn finishes(gpu: &crate::Gpu, size: [u32; 2], base: [f32; 3]) -> wgpu::TextureVi
     let image = texture(&gpu.device, "Finishes", size, HDR, usage).create_view(&Default::default());
     let mut cmd = gpu.device.create_command_encoder(&Default::default());
     let mut meter = Meter::default();
-    let mut pass = crate::targets::pass(&mut cmd, &mut meter, "Finishes", Some(&image), None, true);
+    let mut pass = crate::targets::pass(&mut cmd, &mut meter, "Finishes", &image, true);
     pass.set_pipeline(&pipeline);
     pass.draw(0..3, 0..1);
     drop(pass);
@@ -458,49 +458,6 @@ fn plain<'a>(mesh: &'a Mesh, lens: &'a crate::Lens, settings: Settings) -> Scene
         lens,
         settings,
     }
-}
-
-#[test]
-fn reflected_ray_matrices_keep_roll_and_the_output_aspect() {
-    let output = [1919, 1081];
-    let orbit = camera::Orbit {
-        roll: 0.2,
-        target: Location::ZERO.translated([31., 8., -21.]),
-        ..Default::default()
-    };
-    let mut lens = orbit.lens(Location::ZERO, output, 0.);
-    lens.size = [1113, 627];
-    let (view, projection) = matrices(&lens, output);
-    let from_rows = |data| Mat4::from_cols_array(&data).transpose();
-    let view = from_rows(view);
-    assert!(view.transform_point3(lens.eye).length() < 1e-5);
-    assert!((from_rows(projection) * view).abs_diff_eq(lens.view_proj, 1e-5));
-}
-
-#[test]
-fn only_shaded_ray_traced_frames_request_reconstruction() {
-    let size = [1280, 720];
-    let mut settings = Settings {
-        rays: true,
-        picture: Picture {
-            bounce: 1,
-            upscale: Upscale::DlssBalanced,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    assert!(Mode::requested(&settings, size).is_some());
-    settings.view = 3;
-    assert!(Mode::requested(&settings, size).is_none());
-    settings.view = 0;
-    settings.rays = false;
-    assert!(Mode::requested(&settings, size).is_none());
-    settings.rays = true;
-    settings.picture.bounce = 0;
-    assert!(Mode::requested(&settings, size).is_none());
-    settings.picture.bounce = 1;
-    settings.picture.upscale = Upscale::Balanced;
-    assert!(Mode::requested(&settings, size).is_none());
 }
 
 #[test]

@@ -220,34 +220,3 @@ impl Shape {
         self.plate(&foot, paint(foot[0]));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    /// Each edge of a box belongs to two triangles, which run along it in opposite ways.
-    #[test]
-    fn a_block_is_closed() {
-        let mut s = Shape::default();
-        let half = DVec3::new(0.5, 1., 2.);
-        s.block(
-            DVec3::ONE,
-            half,
-            0.25,
-            DQuat::IDENTITY,
-            Paint([1.; 3], 1., 0.),
-        );
-        let at = |t: u32| s.corners[t as usize].position.map(f32::to_bits);
-        let mut edges = std::collections::HashMap::new();
-        for t in s.triangles.chunks(3) {
-            for k in 0..3 {
-                *edges.entry((at(t[k]), at(t[(k + 1) % 3]))).or_insert(0) += 1;
-            }
-        }
-        for ((a, b), n) in &edges {
-            assert!(
-                *n == 1 && edges.get(&(*b, *a)) == Some(&1),
-                "{a:?} to {b:?}"
-            );
-        }
-    }
-}

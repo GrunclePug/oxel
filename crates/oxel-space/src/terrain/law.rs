@@ -67,11 +67,7 @@ const NOISES: [(u64, f64, u32, f64); 7] = [
     (66, 1.5e5, 3, 0.4),  // tilt of flat beds
 ];
 
-/// Everything longer than `cut` metres.
-pub fn slow(seed: u64, p: V3, c: &Cause, cut: f64) -> [f32; SLOW] {
-    with(c, &noises(seed, p, cut))
-}
-/// The slow noises alone, which are most of the work.
+/// The slow noises longer than `cut` metres, which are most of the work.
 pub fn noises(seed: u64, p: V3, cut: f64) -> [f32; SLOW - CAUSES] {
     NOISES.map(|(salt, wave, octaves, gain)| {
         part(hash(seed, salt), p, wave, octaves, gain, cut..f64::MAX) as f32

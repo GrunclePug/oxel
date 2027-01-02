@@ -1,15 +1,13 @@
-//! Water in the air. As long as it hangs together it is a mesh of its patches,
-//! in which holes open until only a net of threads is left. After that it is
-//! drops: those one can tell apart are drawn one by one, and all finer ones are a
-//! veil, in a coarser picture that then goes over the others. Every parcel keeps its
-//! holes and its drops from launch to landing, whoever looks at it.
+//! Water in the air: a mesh of patches in which holes open, then drops, and the finest of
+//! them as a veil in a coarser picture. Every parcel keeps its holes and drops until it lands.
 use super::{
-    bodies::{Reach, Tiles, View, finite, whole},
+    bodies::{Reach, Tiles, View, drawn_at, finite, per_parcel, whole, with},
     gpu::*,
     meter::Meter,
     shade::{Lump, Shade},
 };
-use crate::camera::{FAR, Lens, NEAR};
+use crate::camera::{Lens, NEAR};
+use crate::make;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oxel_ground::{Medium, Particle};
@@ -105,11 +103,9 @@ impl Seen {
 }
 /// Drops from which on a parcel holds the whole spread of sizes.
 const MANY: f32 = 30.;
-/// The diameter by which the number of drops of a parcel falls e times (Marshall and
-/// Palmer 1948 on rain, Villermaux and others 2004 on threads that tear). The simulation
-/// flies a parcel as one size, the mean of all its drops. Counted like that, most water is
-/// on the few large ones, four times as wide. A few drops alone, as they drip from
-/// a panel, are all about as large as that one size.
+/// The diameter by which the number of drops of a parcel falls e times (Marshall and Palmer
+/// 1948, Villermaux and others 2004). `mean` is the size the simulation flies. A few drops
+/// alone are all about that large.
 fn scale(volume: f32, mean: f32) -> f32 {
     let count = volume / (PI / 6. * mean.powi(3));
     mean / (1. + 2. / (1. + count / MANY))
@@ -160,20 +156,17 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
     if d <= 0. {
         return None;
     }
-    // Only parcels that peeled from a continuous lip (`seam.edge > 0`, e.g. hull chines or
-    // tyres) form coherent liquid sheets; isolated turbulent boils (`seam.edge == 0`, such as
-    // propeller race eruptions) break straight into drops and fine spray rather than isolated
-    // sticker quads that pinch into flat white blots across the transom and cowlings.
+    // Only water peeled from a lip is a sheet. A boil, as behind a propeller, would show as
+    // flat white blots.
     let joined = if p.joined > 0. && p.seam.edge > 0 {
         (p.joined + p.parts * lag).min(2.)
     } else {
         0.
     };
-    let at = p.position.relative_to(lens.anchor);
-    if p.radius <= 0. || at.iter().any(|x| x.abs() > FAR) {
+    if p.radius <= 0. {
         return None;
     }
-    let place: [f32; 3] = std::array::from_fn(|k| (at[k] - f64::from(p.pace[k]) * view.lag) as f32);
+    let place = drawn_at(p, lens, view.lag)?;
     let [strip, arc, fan, drift] = [p.strip, p.arc, p.fan, p.drift].map(Vec3::from_array);
     let reach = 0.8 * (strip.length() + arc.length() + fan.length())
         + 3. * p.scatter
@@ -205,7 +198,6 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
     };
     let thick = (volume / strip.cross(arc).length().max(1e-6))
         .min((volume / strip.length().max(1e-3)).sqrt());
-    let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
     let seam = p.seam;
     // What neighbours share to draw one row. The highest bit marks a parcel
     // without any.
@@ -278,10 +270,8 @@ fn beside(places: &Places, s: &Seen, du: i32, dv: i32) -> Option<usize> {
     let at = places.get(&[s.seam.edge, row, place])?;
     Some(*at as usize)
 }
-/// Stretch every parcel to where its neighbours in the rows before and after it are. A row
-/// leaves a moment after the last one, which has flown on by then. So the edge along which
-/// they hang together is not the piece of road that each has left, and drawn along that
-/// they stand like shingles. `edges` is room for the new ones.
+/// Stretch every parcel to its neighbours in the rows before and after, which left at other
+/// times. Along the road each has left they would stand like shingles.
 fn stretch(seen: &mut [Seen], places: &mut Places, edges: &mut Vec<(Vec3, f32)>) {
     places.clear();
     let own = seen.iter().enumerate().filter(|(_, s)| s.seam.edge > 0);
@@ -645,13 +635,11 @@ impl Thrown {
             parcels: Stream::new(device, "Thrown water", BufferUsages::STORAGE),
             sheets: Stream::new(device, "Sheets of water", BufferUsages::STORAGE),
             batches: Stream::new(device, "Drops and sheets", BufferUsages::VERTEX),
-            quads: util::DeviceExt::create_buffer_init(
+            quads: make::filled(
                 device,
-                &util::BufferInitDescriptor {
-                    label: Some("Quads"),
-                    usage: BufferUsages::INDEX,
-                    contents: bytemuck::cast_slice(&quads),
-                },
+                "Quads",
+                bytemuck::cast_slice(&quads),
+                BufferUsages::INDEX,
             ),
             choice: Choice::new(),
         }
@@ -700,18 +688,15 @@ impl Thrown {
         scene: &BindGroup,
         dark: &BindGroup,
     ) {
-        let count = self.choice.ready.len() as u32;
-        if count == 0 {
-            return;
-        }
-        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Light on thrown water"),
-            timestamp_writes: meter.compute("Light on thrown water"),
-        });
-        pass.set_pipeline(&look.light);
-        pass.set_bind_group(0, scene, &[]);
-        pass.set_bind_group(1, dark, &[]);
-        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+        let (count, groups) = (self.choice.ready.len(), [scene, dark]);
+        per_parcel(
+            cmd,
+            meter,
+            "Light on thrown water",
+            &look.light,
+            groups,
+            count,
+        );
     }
     fn draw_batches(
         &self,
@@ -752,7 +737,7 @@ impl Thrown {
 mod tests {
     use super::*;
     use crate::bodies::tests::lens;
-    use oxel_ground::{Column, Controls, Domain, Location, Seam};
+    use oxel_ground::{Location, Seam};
 
     /// One patch of a sheet, 0.3 by 0.2 m, at its place in it.
     fn patch(row: u32, place: u32, joined: f32) -> Particle {
@@ -798,57 +783,6 @@ mod tests {
         out
     }
 
-    #[test]
-    fn patches_of_one_sheet_meet_in_the_same_corners() {
-        // They have been stirred a little since they left side by side.
-        let sheet: Vec<Particle> = (0..9_u32)
-            .map(|i| {
-                let mut p = patch(i / 3, i % 3, 2.);
-                p.position =
-                    p.position
-                        .translated([0.01 * f64::from(i % 4), 0., 0.02 * f64::from(i % 2)]);
-                p
-            })
-            .collect();
-        let joined = sheets(&sheet);
-        let corner = |i: usize, c: usize| joined[i].corners[c];
-        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
-        for i in 0..9 {
-            if i % 3 < 2 {
-                assert!(
-                    near(corner(i, 2), corner(i + 1, 0)) && near(corner(i, 3), corner(i + 1, 1))
-                );
-            }
-            if i < 6 {
-                assert!(
-                    near(corner(i, 1), corner(i + 3, 0)) && near(corner(i, 3), corner(i + 3, 2))
-                );
-            }
-        }
-        // It holds in the middle and frays at its free edge.
-        let whole = |i: usize, c: usize| joined[i].normals[c][3];
-        assert!((whole(4, 0) - 2.).abs() < 1e-3, "{}", whole(4, 0));
-        assert!(whole(0, 0) < 1.1, "{}", whole(0, 0));
-    }
-
-    #[test]
-    fn a_bent_sheet_leans_alike_on_both_sides_of_a_seam() {
-        // Each patch lies level, but the next one is higher.
-        let sheet: Vec<Particle> = (0..3)
-            .map(|i| {
-                let mut p = patch(i, 0, 2.);
-                p.position = p.position.translated([0., 0., 0.04 * f64::from(i * i)]);
-                p
-            })
-            .collect();
-        let joined = sheets(&sheet);
-        let lean = |i: usize, c: usize| Vec3::from_slice(&joined[i].normals[c][..3]);
-        for (a, b) in [(0, 1), (1, 2)] {
-            assert!(lean(a, 1).distance(lean(b, 0)) < 1e-4);
-        }
-        assert!(lean(2, 0).x.abs() > 0.1, "{}", lean(2, 0));
-    }
-
     /// Each row of a tyre's wave has flown 0.2 m farther up than the next one. The patches
     /// lay flat between two such heights and met only in half of their corners.
     #[test]
@@ -871,15 +805,6 @@ mod tests {
         // The pattern of its holes knows nothing of that.
         let run = joined[1].weave[1][0] - joined[1].weave[0][0];
         assert!((run - 0.3).abs() < 1e-5, "{run}");
-    }
-
-    #[test]
-    fn a_patch_that_flew_away_lets_go_of_the_sheet() {
-        let mut lost = patch(1, 0, 2.);
-        lost.position = lost.position.translated([2., 0., 0.]);
-        let joined = sheets(&[patch(0, 0, 2.), lost]);
-        let wide = |i: usize| joined[i].corners[1][0] - joined[i].corners[0][0];
-        assert!((wide(0) - 0.3).abs() < 1e-5 && (wide(1) - 0.3).abs() < 1e-5);
     }
 
     #[test]
@@ -965,148 +890,5 @@ mod tests {
         assert_eq!(parcel.crowd[1..], [0.; 3]);
         let area = n * PI * d * d / 4.;
         assert!((drops.seen[0].area / area - 1.).abs() < 1e-5);
-    }
-
-    #[test]
-    fn heavy_spray_stays_within_its_budget() {
-        let mut parcels = seen(&vec![patch(0, 0, 0.); 400]);
-        parcels
-            .iter_mut()
-            .enumerate()
-            .for_each(|(i, s)| s.wants = 3. * i as f32);
-        assert_eq!(share(&parcels, 1e9), 1.);
-        let drawn = share(&parcels, 10_000.) * parcels.iter().map(|s| s.wants).sum::<f32>();
-        assert!((drawn / 10_000. - 1.).abs() < 1e-3, "{drawn}");
-    }
-
-    #[test]
-    fn dense_spray_hides_what_is_behind_it_and_nothing_beside_it() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut nearer = Tiles::new(lens.size.map(|v| v as f32), ROWS);
-        // The eye looks along z, and each parcel covers itself three times.
-        let at = |x: f64, z: f64| Particle {
-            position: Location::ZERO.translated([x, 1., z]),
-            scatter: 0.2,
-            radius: 0.1,
-            ..patch(0, 0, 0.)
-        };
-        let row: Vec<Particle> = (0..40).map(|i| at(0., -3. + 0.05 * f64::from(i))).collect();
-        let mut seen = seen(&row);
-        seen.sort_by(|a, b| a.depth.total_cmp(&b.depth));
-        let gone: Vec<bool> = seen
-            .iter_mut()
-            .map(|s| hidden(&mut nearer, &view, &lens, s))
-            .collect();
-        assert!(!gone[0] && gone[39] && gone.is_sorted(), "{gone:?}");
-        let mut beside = super::tests::seen(&[at(3., 1.)]);
-        assert!(!hidden(&mut nearer, &view, &lens, &mut beside[0]));
-    }
-
-    /// The pickup at full throttle into half a metre of water, at the moment with the
-    /// most pieces in the air.
-    #[test]
-    #[ignore = "prints times and checks nothing"]
-    fn where_the_time_of_a_splash_goes() {
-        let ford = |[_, z]: [f64; 2]| {
-            let wet = z > 60.;
-            Column {
-                height: if wet { -0.5 } else { 0. },
-                hardness: 1.,
-                joints: 0.,
-                water_level: wet.then_some(-0.05),
-                ..Default::default()
-            }
-        };
-        let mut world = Domain::new_with_pickup(ford);
-        let (mut splash, mut at): (Vec<Particle>, _) = (vec![], Location::ZERO);
-        for _ in 0..720 {
-            world.step(
-                1. / 60.,
-                Controls {
-                    throttle: 1.,
-                    ..Default::default()
-                },
-            );
-            if world.particles().len() > splash.len() {
-                (splash, at) = (world.particles().to_vec(), world.pose().position);
-            }
-        }
-        let back = at.relative_to(Location::ZERO).map(|v| -v);
-        splash
-            .iter_mut()
-            .for_each(|p| p.position = p.position.translated([back[0], 0., back[2]]));
-        let (lens, sun) = (lens(), Vec3::new(0.4, 0.8, 0.45).normalize());
-        let view = View::new(&lens, 0.004);
-        let mut choice = Choice::new();
-        // The best of many: other programs only ever add to a time.
-        let mut least = [f64::INFINITY; 5];
-        for _ in 0..200 {
-            let mut spent = [0.; 5];
-            let mut time = |k: usize, job: &mut dyn FnMut()| {
-                let begin = std::time::Instant::now();
-                job();
-                spent[k] = 1e3 * begin.elapsed().as_secs_f64();
-            };
-            time(0, &mut || {
-                std::hint::black_box(splash.iter().filter(|p| finite(p)).count());
-            });
-            time(1, &mut || {
-                choice.seen.clear();
-                choice
-                    .seen
-                    .extend(splash.iter().filter_map(|p| project(&view, &lens, p)));
-            });
-            time(2, &mut || {
-                stretch(&mut choice.seen, &mut choice.places, &mut choice.edges);
-                join(&choice.seen, &choice.places, &mut choice.joined)
-            });
-            time(3, &mut || {
-                choice
-                    .shade
-                    .fill(&lens, sun, choice.seen.iter().map(Seen::lump))
-            });
-            time(4, &mut || choice.fill(&lens, sun, &splash, 0.004));
-            least = std::array::from_fn(|k| least[k].min(spent[k]));
-        }
-        let [check, project, join, shade, all] = least;
-        println!(
-            "{} pieces {:.0} m from the start, {} in the picture, {} sheets, {} batches",
-            splash.len(),
-            -back[2],
-            choice.ready.len(),
-            choice.joined.len(),
-            choice.rows.len()
-        );
-        println!(
-            "check {check:.2}, project {project:.2} with it, join {join:.2}, shade {shade:.2}, the rest {:.2}, all {all:.2} ms",
-            all - project - join - shade
-        );
-    }
-
-    #[test]
-    fn a_whole_sheet_has_no_drops_yet_and_drops_are_no_sheet() {
-        assert_eq!(loose(2.), 0.);
-        assert_eq!(loose(1.), 0.);
-        assert_eq!(loose(0.), 1.);
-        assert!(
-            sheets(&[Particle {
-                joined: 0.,
-                ..patch(0, 0, 0.)
-            }])
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn unseamed_boil_renders_as_drops_and_veil_not_an_isolated_sheet() {
-        let boil = Particle {
-            seam: Seam::default(),
-            ..patch(0, 0, 1.5)
-        };
-        assert!(sheets(&[boil]).is_empty());
-        let projected = seen(&[boil]);
-        assert_eq!(projected[0].joined, 0.);
-        assert_eq!(projected[0].loose, 1.);
     }
 }

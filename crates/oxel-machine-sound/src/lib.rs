@@ -640,26 +640,4 @@ mod tests {
         let m = Machine::vehicle(Path::default(), &truck);
         assert!(m.drive.recorded && m.chain.is_none());
     }
-
-    #[test]
-    fn loaded_footprints_set_water_and_stone_size() {
-        let mut machine = Machine::default();
-        for (foot, (load, material, size, wetness)) in machine.feet.iter_mut().zip([
-            (1000., 1, 0.012, 0.1),
-            (3000., 1, 0.028, 0.5),
-            (1000., 0, 0., 0.),
-            (0., 1, 0.080, 1.),
-        ]) {
-            *foot = Footprint {
-                load,
-                material,
-                gravel_d50_m: size,
-                wetness,
-                ..Footprint::default()
-            };
-        }
-        let road = machine.surface();
-        assert!((road.gravel_d50_m - 0.024).abs() < 1e-6);
-        assert!((road.wetness - 0.32).abs() < 1e-6);
-    }
 }

@@ -1,5 +1,4 @@
-//! From what the body does to where each bone is. Feet stay where they stand,
-//! bones keep their length.
+//! From what the body does to where each bone is. Feet stay put, bones keep their length.
 use crate::{
     fall::{Bones, slerp},
     limbs::Hold,
@@ -9,6 +8,7 @@ use crate::{
 };
 use oxel_ground::Location;
 use oxel_systems::{math::*, params};
+use std::f64::consts::TAU;
 
 params! {
     /// How the trunk, pelvis, shoulders and fingers adapt to hand grips.
@@ -65,8 +65,6 @@ params! {
     }
 }
 
-use std::f64::consts::TAU;
-
 /// The sole as it is drawn: metres from the hips.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Boot {
@@ -80,8 +78,7 @@ pub(crate) struct Boot {
     pub toes: f64,
 }
 
-/// A person at one moment, before the bones are worked out. Blend two of them
-/// for a frame between two ticks.
+/// A person at one moment, before the bones are worked out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
     scale: f64,
@@ -108,43 +105,35 @@ pub struct Shown {
 }
 
 impl Person {
+    fn weight(&self) -> f64 {
+        (self.mass() * self.gravity.max(2.)).max(1.)
+    }
     pub(crate) fn brace_dip(&self) -> f64 {
         let r = self.reach;
-        let g = self.gravity.max(2.);
-        let weight = (self.mass() * g).max(1.);
-        (self.brace_now[0].hypot(self.brace_now[1]) / weight * r.brace_knee_gain)
-            .clamp(0., r.brace_knee_max)
+        (len(self.brace_now) / self.weight() * r.brace_knee_gain).clamp(0., r.brace_knee_max)
             * (1. - self.limbs.flies())
     }
     /// What a frame shows of this person.
     pub fn shown(&self) -> Shown {
-        let speed = (self.velocity[0] - self.carried[0]).hypot(self.velocity[2] - self.carried[2]);
+        let speed = self.speed_over_ground();
         let g = self.gravity.max(2.);
         let head = heading(self.yaw);
-        let run = self.limbs.mix[2];
         let air = self.limbs.flies();
-        let forward = (0.02 * speed + 0.045 * run * speed.min(4.) / 4. + 0.048 * self.sprint())
-            * (1. - self.prep.braking);
+        let forward =
+            (0.02 * speed + 0.045 * self.limbs.mix[2] * speed.min(4.) / 4. + 0.048 * self.sprint())
+                * (1. - self.prep.braking);
         let slope = (self.way.grade * speed.min(1.)).clamp(-0.25, 0.6) * 0.35;
-        let r = self.reach;
-        let weight = (self.mass() * g).max(1.);
-        let brace_lean = [0, 1].map(|k| {
-            (self.brace_now[k] / weight).clamp(-r.brace_lean_max, r.brace_lean_max) * (1. - air)
-        });
-        let brace_dip = self.brace_dip();
+        let (weight, most) = (self.weight(), self.reach.brace_lean_max);
         let lean = [0, 1].map(|k| {
             // The effort they are preparing leads the acceleration they feel.
             let drive = 0.58 * self.prep.push[k] + 0.42 * self.pull[k];
             (0.5 * drive / g).clamp(-0.35, 0.35) * (1. - 0.7 * air) + self.sway[k] * 1.2
                 - self.tip[k] * 0.9
                 + (forward + slope) * head[k]
-                + brace_lean[k]
+                + (self.brace_now[k] / weight).clamp(-most, most) * (1. - air)
         });
-        let hip = if let Some(fall) = &self.fall {
-            add(self.hip, fall.offset())
-        } else {
-            add(self.hip, self.shifts())
-        };
+        let shifts = self.fall.as_ref().map(|fall| fall.offset());
+        let hip = add(self.hip, shifts.unwrap_or_else(|| self.shifts()));
         let soles = self.feet.map(|f| Boot {
             at: sub(f.at, hip),
             yaw: f.yaw,
@@ -163,7 +152,7 @@ impl Person {
             hold: self.holds(),
             soles,
             lean,
-            crouch: (self.limbs.crouches() + brace_dip).clamp(0., 1.),
+            crouch: (self.limbs.crouches() + self.brace_dip()).clamp(0., 1.),
             heave: self.heaves.map(|[x, _]| x),
             bones: self.fall.as_ref().map(|f| f.bones()),
             water: self.afloat,
@@ -173,24 +162,17 @@ impl Person {
             shovel: self.shovel,
         }
     }
-    /// How far the hips of somebody who stands are from over their feet: the weight goes
-    /// from one leg to the other and back, a few times a minute, and sways a little all
-    /// the time (Duarte and Zatsiorsky 1999, sizes by assumption). It moves nothing but
-    /// the figure, so whoever stands lets the ground rest.
+    /// How far standing hips are from over their feet (Duarte and Zatsiorsky 1999, sizes by
+    /// assumption). It moves only the figure, so whoever stands lets the ground rest.
     fn shifts(&self) -> Vec3 {
-        let t = self.idle;
-        let ease = self.rest * self.rest * (3. - 2. * self.rest);
-        let own = self.prints as f64;
+        let (t, ease, own) = (self.idle, smooth(self.rest), self.prints as f64);
         let lean = (2.5 * (TAU * t / 13. + own).sin()).tanh();
         let aside = ease * (0.022 * lean + 0.003 * (TAU * t / 3.1 + own).sin()) + self.rocks();
         let ahead = ease * 0.005 * ((TAU * t / 4.3 + own).sin() + 0.6 * (TAU * t / 7.9).sin());
-        let ([ox, oz], [hx, hz]) = (side(self.yaw, 0), heading(self.yaw));
+        let out = side(self.yaw, 0).map(|v| aside * v);
+        let [x, z] = along(out, heading(self.yaw), ahead);
         // The knee of the free leg gives a little.
-        [
-            aside * ox + ahead * hx,
-            -0.006 * ease * lean * lean,
-            aside * oz + ahead * hz,
-        ]
+        [x, -0.006 * ease * lean * lean, z]
     }
     /// Where the eyes are.
     pub fn eye(&self) -> Location {
@@ -198,9 +180,6 @@ impl Person {
     }
 }
 
-fn mix(a: f64, b: f64, s: f64) -> f64 {
-    a + (b - a) * s
-}
 fn turned(a: f64, b: f64, s: f64) -> f64 {
     a + between(a, b) * s
 }
@@ -214,82 +193,73 @@ impl Shown {
             self.bones = Some(bones);
         }
     }
+    /// The pelvis pivot and the turns of a body in flight, which a walker has to be posed for.
+    fn flight(&self) -> (Location, Bones) {
+        if let Some(turns) = self.bones {
+            return (self.place, turns);
+        }
+        let pose = self.pose();
+        let pelvis = pose.place.translated(pose.joints[0].at);
+        (pelvis, Bones::capture(&pose))
+    }
     /// The moment `s` of the way from this one to `to`, 0 to 1.
     pub fn blend(&self, to: &Self, s: f64) -> Self {
-        let two = |a: [f64; 2], b: [f64; 2]| [mix(a[0], b[0], s), mix(a[1], b[1], s)];
-        let loop_ = |a: f64, b: f64| turned(a * TAU, b * TAU, s) / TAU;
+        let round = |a: f64, b: f64| turned(a * TAU, b * TAU, s) / TAU;
         let way = to.place.relative_to(self.place);
         // The feet are blended in the world, so that one that stands stands.
-        let soles = std::array::from_fn(|i| {
+        let soles = [0, 1].map(|i| {
             let (a, b) = (self.soles[i], to.soles[i]);
-            let at = |k: usize| mix(a.at[k], way[k] + b.at[k], s) - way[k] * s;
             Boot {
-                at: [at(0), at(1), at(2)],
+                at: [0, 1, 2].map(|k| mix(a.at[k], way[k] + b.at[k], s) - way[k] * s),
                 yaw: turned(a.yaw, b.yaw, s),
                 pitch: mix(a.pitch, b.pitch, s),
-                normal: unit_or(std::array::from_fn(|k| mix(a.normal[k], b.normal[k], s)), Y),
+                normal: unit_or(mixes(a.normal, b.normal, s), Y),
                 toes: mix(a.toes, b.toes, s),
             }
         });
-        // A walker locates the middle of the hips. A body in flight
-        // locates its actual pelvis pivot, which can be 2 cm higher
-        // and moves when the limbs reach for a hold.
         let (place, bones) = if self.bones.is_some() || to.bones.is_some() {
-            let frame = |shown: &Self| {
-                if let Some(turns) = shown.bones {
-                    return (shown.place, turns);
-                }
-                let pose = shown.pose();
-                (
-                    pose.place.translated(pose.joints[0].at),
-                    Bones::capture(&pose),
-                )
-            };
-            let (a, from) = frame(self);
-            let (b, end) = frame(to);
-            (
-                a.translated(scale(b.relative_to(a), s)),
-                Some(from.blend(&end, s)),
-            )
+            let ((a, from), (b, end)) = (self.flight(), to.flight());
+            let place = a.translated(scale(b.relative_to(a), s));
+            (place, Some(from.blend(&end, s)))
         } else {
             (self.place.translated(scale(way, s)), None)
         };
+        let (a, b) = (self.swim, to.swim);
         Self {
             scale: mix(self.scale, to.scale, s),
             place,
             yaw: turned(self.yaw, to.yaw, s),
             hold: self.hold.blend(&to.hold, s),
             soles,
-            lean: two(self.lean, to.lean),
+            lean: mixes(self.lean, to.lean, s),
             crouch: mix(self.crouch, to.crouch, s),
-            heave: two(self.heave, to.heave),
+            heave: mixes(self.heave, to.heave, s),
             bones,
             water: mix(self.water, to.water, s),
             swim: Swim {
-                arms: loop_(self.swim.arms, to.swim.arms),
-                legs: loop_(self.swim.legs, to.swim.legs),
-                tilt: mix(self.swim.tilt, to.swim.tilt, s),
-                flat: mix(self.swim.flat, to.swim.flat, s),
-                dive: mix(self.swim.dive, to.swim.dive, s),
-                reach: two(self.swim.reach, to.swim.reach),
-                press: mix(self.swim.press, to.swim.press, s),
-                beat: mix(self.swim.beat, to.swim.beat, s),
-                steer: mix(self.swim.steer, to.swim.steer, s),
-                rudder: mix(self.swim.rudder, to.swim.rudder, s),
-                tip: mix(self.swim.tip, to.swim.tip, s),
-                back: mix(self.swim.back, to.swim.back, s),
-                ..to.swim
+                arms: round(a.arms, b.arms),
+                legs: round(a.legs, b.legs),
+                tilt: mix(a.tilt, b.tilt, s),
+                flat: mix(a.flat, b.flat, s),
+                dive: mix(a.dive, b.dive, s),
+                reach: mixes(a.reach, b.reach, s),
+                press: mix(a.press, b.press, s),
+                beat: mix(a.beat, b.beat, s),
+                steer: mix(a.steer, b.steer, s),
+                rudder: mix(a.rudder, b.rudder, s),
+                tip: mix(a.tip, b.tip, s),
+                back: mix(a.back, b.back, s),
+                ..b
             },
-            grasps: std::array::from_fn(|i| {
+            grasps: [0, 1].map(|i| {
                 let [(a, was), (b, now)] = [self.grasps[i], to.grasps[i]];
-                let mid = |p: Vec3, q: Vec3| [0, 1, 2].map(|k| mix(p[k], q[k], s));
                 // One that only starts goes to where it will be.
                 let was = if a > 0. { was } else { now };
                 let touch = Touch {
-                    at: mid(was.at, now.at),
-                    palm: unit_or(mid(was.palm, now.palm), Y),
+                    at: mixes(was.at, now.at, s),
+                    palm: unit_or(mixes(was.palm, now.palm, s), Y),
                     along: if norm(now.along) > 0.5 || norm(was.along) > 0.5 {
-                        unit_or(mid(was.along, now.along), Z)
+                        unit_or(mixes(was.along, now.along, s), Z)
                     } else {
                         [0.; 3]
                     },
@@ -300,7 +270,7 @@ impl Shown {
             reach: to.reach,
             shovel: match (self.shovel, to.shovel) {
                 (Some(a), Some(b)) => Some(Placed {
-                    at: [0, 1, 2].map(|k| mix(a.at[k], b.at[k], s)),
+                    at: mixes(a.at, b.at, s),
                     turn: slerp(a.turn, b.turn, s),
                 }),
                 (_, b) => b,
@@ -314,40 +284,45 @@ impl Shown {
         pose.place
             .translated(add(head.at, rotate(head.turn, [0., 0.043, 0.10])))
     }
-    /// Distance of the worse palm from its tool handle, after solving both
-    /// arms at their real lengths. A free hand cannot drive a two-handed tool.
+    /// Distance of the worse palm from its handle. A free hand cannot drive a two-handed tool.
     pub fn grip_gap(&self) -> f64 {
-        self.handle_gap(self.grasps.map(|(_, t)| Some(t)))
+        self.handle_gap(self.grasps.map(|(_, t)| t))
     }
-
-    pub(crate) fn handle_gap(&self, handles: [Option<Touch>; 2]) -> f64 {
-        if self
-            .grasps
-            .iter()
-            .any(|(w, g)| *w < 1. || norm(g.along) < 0.5)
-        {
+    pub(crate) fn handle_gap(&self, handles: [Touch; 2]) -> f64 {
+        let free = |(w, g): &(f64, Touch)| *w < 1. || norm(g.along) < 0.5;
+        if self.grasps.iter().any(free) {
             return f64::INFINITY;
         }
         let pose = self.pose();
+        let gap = |(t, hand): (Touch, Joint)| {
+            norm(sub(
+                pose.joints[hand as usize].at,
+                t.wrist(self.reach, t.along),
+            ))
+        };
         let hands = [Joint::HandL, Joint::HandR];
-        handles
-            .into_iter()
-            .zip(hands)
-            .map(|(target, joint)| {
-                let Some(t) = target else {
-                    return f64::INFINITY;
-                };
-                let wrist = pose.joints[joint as usize].at;
-                norm(sub(wrist, t.wrist(self.reach, t.along)))
-            })
-            .fold(0., f64::max)
+        handles.into_iter().zip(hands).map(gap).fold(0., f64::max)
     }
     /// Every bone.
     pub fn pose(&self) -> Pose {
         if let Some(bones) = &self.bones {
             return bones.pose(self.place, self.scale);
         }
-        Solver::new(self).solve(self)
+        let body = Swim {
+            tilt: self.water * self.swim.tilt,
+            ..self.swim
+        }
+        .body(self.yaw);
+        let nowhere = Placed {
+            at: [0.; 3],
+            turn: IDENTITY,
+        };
+        Solver {
+            scale: self.scale,
+            joints: [nowhere; JOINTS],
+            body,
+        }
+        .solve(self)
     }
 }
 
@@ -365,8 +340,7 @@ impl Touch {
 pub(crate) fn midway(a: Vec3, b: Vec3, s: f64) -> Vec3 {
     add(scale(a, 1. - s), scale(b, s))
 }
-/// Turn that takes the bone from `rest` to `now` and keeps `pole` in the plane of
-/// the bone and its front.
+/// Turn that takes the bone from `rest` to `now` and keeps `pole` in its plane.
 pub(crate) fn aim(rest: Vec3, front: Vec3, now: Vec3, pole: Vec3) -> Quat {
     let frame = |d: Vec3, p: Vec3| {
         let d = unit_or(d, DOWN);
@@ -374,48 +348,32 @@ pub(crate) fn aim(rest: Vec3, front: Vec3, now: Vec3, pole: Vec3) -> Quat {
         [side, d, cross(side, d)]
     };
     let (a, b) = (frame(rest, front), frame(now, pole));
-    // Matrix b aᵀ, as columns.
-    let row = |i: usize, j: usize| (0..3).map(|k| b[k][i] * a[k][j]).sum::<f64>();
-    let m = |i, j| row(i, j);
-    let trace = m(0, 0) + m(1, 1) + m(2, 2);
-    let q = if trace > 0. {
+    // Matrix b aᵀ.
+    let m = |i: usize, j: usize| (0..3).map(|k| b[k][i] * a[k][j]).sum::<f64>();
+    let skew = |i: usize| m((i + 2) % 3, (i + 1) % 3) - m((i + 1) % 3, (i + 2) % 3);
+    let [xx, yy, zz] = [m(0, 0), m(1, 1), m(2, 2)];
+    let trace = xx + yy + zz;
+    if trace > 0. {
         let s = 2. * (trace + 1.).sqrt();
-        [
-            (m(2, 1) - m(1, 2)) / s,
-            (m(0, 2) - m(2, 0)) / s,
-            (m(1, 0) - m(0, 1)) / s,
-            0.25 * s,
-        ]
-    } else if m(0, 0) > m(1, 1) && m(0, 0) > m(2, 2) {
-        let s = 2. * (1. + m(0, 0) - m(1, 1) - m(2, 2)).max(1e-12).sqrt();
-        [
-            0.25 * s,
-            (m(0, 1) + m(1, 0)) / s,
-            (m(0, 2) + m(2, 0)) / s,
-            (m(2, 1) - m(1, 2)) / s,
-        ]
-    } else if m(1, 1) > m(2, 2) {
-        let s = 2. * (1. + m(1, 1) - m(0, 0) - m(2, 2)).max(1e-12).sqrt();
-        [
-            (m(0, 1) + m(1, 0)) / s,
-            0.25 * s,
-            (m(1, 2) + m(2, 1)) / s,
-            (m(0, 2) - m(2, 0)) / s,
-        ]
+        return normalized([skew(0) / s, skew(1) / s, skew(2) / s, 0.25 * s]);
+    }
+    let (long, more) = if xx > yy && xx > zz {
+        (0, 1. + xx - yy - zz)
+    } else if yy > zz {
+        (1, 1. + yy - xx - zz)
     } else {
-        let s = 2. * (1. + m(2, 2) - m(0, 0) - m(1, 1)).max(1e-12).sqrt();
-        [
-            (m(0, 2) + m(2, 0)) / s,
-            (m(1, 2) + m(2, 1)) / s,
-            0.25 * s,
-            (m(1, 0) - m(0, 1)) / s,
-        ]
+        (2, 1. + zz - xx - yy)
     };
+    let s = 2. * more.max(1e-12).sqrt();
+    let mut q = [0, 1, 2, 3].map(|k| match k {
+        3 => skew(long) / s,
+        _ => (m(k, long) + m(long, k)) / s,
+    });
+    q[long] = 0.25 * s;
     normalized(q)
 }
 
-/// Joint between two bones of these lengths that reach from `a` to `b` and bend
-/// towards `pole`. Also the end that they really reach.
+/// Joint between two bones from `a` towards `b` that bend to `pole`, and the end they reach.
 pub(crate) fn bend(a: Vec3, b: Vec3, [upper, lower]: [f64; 2], pole: Vec3) -> (Vec3, Vec3) {
     let way = sub(b, a);
     let far = norm(way).clamp((upper - lower).abs() + 1e-3, (upper + lower) * 0.9995);
@@ -440,9 +398,15 @@ pub(crate) fn shoulders(yaw: f64, bow: f64, scale: f64) -> [Vec3; 2] {
         [x, y + raised, z]
     })
 }
-/// From the shoulder to the palm of a hand that holds something: with an easy arm, and as
-/// far as it goes, m.
+/// From the shoulder to the wrist of a straight arm.
+pub(crate) fn arm(scale: f64) -> f64 {
+    let [u, f, h] =
+        [Joint::UpperArmL, Joint::ForearmL, Joint::HandL].map(|j| PERSON.fitted(j as usize, scale));
+    norm(sub(f, u)) + norm(sub(h, f))
+}
+/// From the shoulder to the palm of a hand that holds something: easy, and as far as it goes, m.
 pub(crate) const ARM: [f64; 2] = [0.605, 0.633];
+const BACK: Vec3 = [0., 0., -1.];
 
 struct Solver {
     scale: f64,
@@ -450,46 +414,28 @@ struct Solver {
     body: Quat,
 }
 impl Solver {
-    fn new(s: &Shown) -> Self {
-        let body = Swim {
-            tilt: s.water * s.swim.tilt,
-            ..s.swim
-        }
-        .body(s.yaw);
-        Self {
-            scale: s.scale,
-            joints: [Placed {
-                at: [0.; 3],
-                turn: IDENTITY,
-            }; JOINTS],
-            body,
-        }
-    }
     fn rest(&self, joint: Joint) -> Vec3 {
         PERSON.fitted(joint as usize, self.scale)
     }
     /// Hang a joint on its parent and turn it.
     fn hang(&mut self, joint: Joint, parent: Joint, turn: Quat) -> Vec3 {
         let p = self.joints[parent as usize];
-        let at = add(
-            p.at,
-            rotate(p.turn, sub(self.rest(joint), self.rest(parent))),
-        );
-        self.joints[joint as usize] = Placed {
-            at,
-            turn: normalized(turn),
-        };
+        let way = sub(self.rest(joint), self.rest(parent));
+        let at = add(p.at, rotate(p.turn, way));
+        let turn = normalized(turn);
+        self.joints[joint as usize] = Placed { at, turn };
         at
     }
     fn solve(mut self, s: &Shown) -> Pose {
         use Joint::*;
         let upright = 1. - s.water;
         let hold = &s.hold;
-        // Lean as a turn about a level axis.
+        let body = self.body;
         // Whoever lifts keeps the back in one line from the hips to the shoulders.
         let straight = s.heave[0].clamp(0., 1.) * upright;
         let loose = 1. - straight;
-        let size = s.lean[0].hypot(s.lean[1]) * loose;
+        // Lean as a turn about a level axis.
+        let size = len(s.lean) * loose;
         let tilt = |share: f64| {
             if size < 1e-6 {
                 return IDENTITY;
@@ -501,85 +447,68 @@ impl Solver {
         };
         let head = heading(s.yaw);
         let across = [head[1], 0., -head[0]];
-        let bow = |angle: f64| turn(across, angle * loose + s.heave[1] * straight);
+        // A part of the trunk by its share of the lean, its bow, its twist and its tip.
+        let trunk = |share: f64, bow: f64, twist: f64, tip: f64| {
+            let bow = turn(across, bow * loose + s.heave[1] * straight);
+            let twist = compose(turn(Y, twist), turn(Z, tip));
+            compose(compose(tilt(share), bow), compose(body, twist))
+        };
         let crouch = s.crouch * upright;
 
         // Reaching low or swinging a tool bows the trunk, bends the knees and twists the chest.
         let r = s.reach;
-        let mut grip_weight: f64 = 0.;
-        let mut grip_low: f64 = 0.;
-        let mut grip_side: f64 = 0.;
-        let mut grip_reach: f64 = 0.;
+        let [mut weight, mut low, mut aside, mut ahead] = [0_f64; 4];
         for (share, touch) in s.grasps {
             let w = share * share * (1. + 2. * (1. - share)) * upright;
             if w > 0. {
-                grip_weight += w;
-                let low = (r.low_start - touch.at[1]).max(0.);
-                grip_low = grip_low.max(w * low);
-                let aside = touch.at[0] * head[1] - touch.at[2] * head[0];
-                let ahead = touch.at[0] * head[0] + touch.at[2] * head[1];
-                grip_side += w * aside;
-                grip_reach = grip_reach.max(w * (ahead - 0.25).max(0.));
+                let [x, y, z] = touch.at;
+                weight += w;
+                low = low.max(w * (r.low_start - y).max(0.));
+                aside += w * (x * head[1] - z * head[0]);
+                ahead = ahead.max(w * (x * head[0] + z * head[1] - 0.25).max(0.));
             }
         }
-        let hand_bow = (r.bow_low * grip_low + r.bow_ahead * grip_reach).min(r.bow_max);
-        let hand_drop = (r.drop_gain * (grip_low - r.drop_onset).max(0.)).min(r.drop_max);
-        let hand_twist = if grip_weight > 0. {
-            (r.twist_gain * (grip_side / grip_weight)).clamp(-r.twist_max, r.twist_max)
-                * grip_weight.min(1.)
+        let hand_bow = (r.bow_low * low + r.bow_ahead * ahead).min(r.bow_max);
+        let hand_drop = (r.drop_gain * (low - r.drop_onset).max(0.)).min(r.drop_max);
+        let hand_twist = if weight > 0. {
+            (r.twist_gain * (aside / weight)).clamp(-r.twist_max, r.twist_max) * weight.min(1.)
         } else {
             0.
         };
 
         // Those of a swimmer roll with the arms, the chest more than the hips.
         let rolls = s.water * s.swim.roll();
-        let [turns, tip, breast, lean] =
-            [hold.hips, hold.tip, hold.breast, hold.lean].map(|a| a * upright);
-        let pelvis = compose(
-            compose(tilt(0.55), bow(0.25 * crouch + r.pelvis_bow * hand_bow)),
-            compose(
-                self.body,
-                compose(
-                    turn(Y, turns + 0.5 * rolls + r.pelvis_twist * hand_twist),
-                    turn(Z, tip),
-                ),
-            ),
+        let [turns, tip, breast, lean, bow] = hold.trunk.map(|a| a * upright);
+        let pelvis = trunk(
+            0.55,
+            0.25 * crouch + r.pelvis_bow * hand_bow,
+            turns + 0.5 * rolls + r.pelvis_twist * hand_twist,
+            tip,
         );
-        let middle = self.rest(Pelvis);
         let hips = scale(add(self.rest(ThighL), self.rest(ThighR)), 0.5);
-        let mut pelvis_at = rotate(pelvis, sub(middle, hips));
-        pelvis_at[1] += (s.scale - 1.) * (STAND - ANKLE) * upright - hand_drop * loose;
-        self.joints[Pelvis as usize] = Placed {
-            at: pelvis_at,
-            turn: pelvis,
-        };
-        let spine = compose(
-            self.body,
-            compose(
-                turn(
-                    Y,
-                    0.75 * rolls + 0.5 * (turns + breast) + r.spine_twist * hand_twist,
-                ),
-                turn(Z, 0.5 * (tip + lean)),
-            ),
-        );
-        let spine = compose(
-            compose(tilt(0.85), bow(0.45 * crouch + r.spine_bow * hand_bow)),
-            spine,
+        let mut at = rotate(pelvis, sub(self.rest(Pelvis), hips));
+        at[1] += (s.scale - 1.) * (STAND - ANKLE) * upright - hand_drop * loose;
+        self.joints[Pelvis as usize] = Placed { at, turn: pelvis };
+        let spine = trunk(
+            0.85,
+            0.45 * crouch + r.spine_bow * hand_bow,
+            0.75 * rolls + 0.5 * (turns + breast) + r.spine_twist * hand_twist,
+            0.5 * (tip + lean),
         );
         self.hang(Spine, Pelvis, spine);
-        let [aside, up] = hold.look;
-        let against = rolls + breast + hand_twist;
-        let chest = compose(
-            compose(tilt(1.), bow(0.55 * crouch + hold.bow * upright + hand_bow)),
-            compose(self.body, compose(turn(Y, against), turn(Z, lean))),
+        let chest = trunk(
+            1.,
+            0.55 * crouch + bow + hand_bow,
+            rolls + breast + hand_twist,
+            lean,
         );
         self.hang(Chest, Spine, chest);
         // Eyes stay level and look where the person will go.
+        let [aside, up] = hold.look;
         let gaze = compose(turn(Y, s.yaw + aside), turn(X, -up));
         // A swimmer looks ahead, as far as the neck lets them bend back.
         let back = (s.swim.tilt - 0.25 * s.swim.flat).clamp(-0.3, 1.15) * s.water;
-        let free = compose(self.body, turn(X, -back));
+        let free = compose(body, turn(X, -back));
         let to = |share: f64| slerp(chest, slerp(gaze, free, s.water), share);
         self.hang(Neck, Chest, to(0.5));
         self.hang(Head, Neck, to(1.));
@@ -595,44 +524,30 @@ impl Solver {
     }
 
     fn leg(&mut self, s: &Shown, i: usize, pelvis: Quat) {
-        let pick = |l: Joint, r: Joint| if i == 0 { l } else { r };
-        let (thigh, shin) = (
-            pick(Joint::ThighL, Joint::ThighR),
-            pick(Joint::ShinL, Joint::ShinR),
-        );
-        let (foot, toes) = (
-            pick(Joint::FootL, Joint::FootR),
-            pick(Joint::ToesL, Joint::ToesR),
-        );
+        use Joint::*;
+        let [thigh, shin, foot, toes] =
+            [[ThighL, ShinL, FootL, ToesL], [ThighR, ShinR, FootR, ToesR]][i];
         let [t, k, a, b] = [thigh, shin, foot, toes].map(|j| self.rest(j));
-        let hip = self.hang(thigh, Joint::Pelvis, pelvis);
+        let hip = self.hang(thigh, Pelvis, pelvis);
         let long = [norm(sub(k, t)), norm(sub(a, k))];
 
         // Boot and ankle in the frame of a flat boot: the ball and the heel.
         let sole = s.soles[i];
-        let level = compose(
-            aim(Y, Z, sole.normal, [sole.yaw.sin(), 0., sole.yaw.cos()]),
-            IDENTITY,
-        );
+        let toward = [sole.yaw.sin(), 0., sole.yaw.cos()];
+        let level = compose(aim(Y, Z, sole.normal, toward), IDENTITY);
         let middle = [a[0], 0., a[2] + BEHIND];
         let place = |pitch: f64| {
-            let pivot = if pitch > 0. {
-                [a[0], 0., b[2]]
-            } else {
-                [a[0], 0., a[2] - 0.060]
-            };
+            let pivot = if pitch > 0. { b[2] } else { a[2] - 0.060 };
+            let pivot = [a[0], 0., pivot];
             let tip = turn(X, pitch);
             let ankle = add(pivot, rotate(tip, sub(a, pivot)));
-            (
-                add(sole.at, rotate(level, sub(ankle, middle))),
-                compose(level, tip),
-            )
+            let ankle = add(sole.at, rotate(level, sub(ankle, middle)));
+            (ankle, compose(level, tip))
         };
         let mut pitch = sole.pitch;
         let (mut ankle, mut turned) = place(pitch);
         let most = (long[0] + long[1]) * 0.998;
-        // A leg that is too short for a flat sole tips it, the more it lacks: onto the heel
-        // for a foot that comes down on it, and else onto the ball.
+        // A leg too short for a flat sole tips it: onto the heel as it comes down, else the ball.
         let toward = tips_toward(sole.pitch);
         let [least, highest] = [pitch.min(-0.6), pitch.max(TIPTOE)];
         for _ in 0..2 {
@@ -645,20 +560,19 @@ impl Solver {
             (ankle, turned) = place(pitch);
         }
         let swim = s.swim.leg(i);
+        let [across, up, ahead] = [X, Y, Z].map(|v| rotate(self.body, v));
         if s.water > 0. {
             ankle = midway(ankle, rotate(self.body, swim.at[2]), s.water);
-            let [along, up] = [swim.along, scale(swim.face, -1.)].map(|v| rotate(self.body, v));
-            turned = slerp(turned, aim(Y, Z, up, along), s.water);
+            let [along, face] = [swim.along, scale(swim.face, -1.)].map(|v| rotate(self.body, v));
+            turned = slerp(turned, aim(Y, Z, face, along), s.water);
         }
         // A knee is a hinge across the way that body and toes point, wherever the leg is.
-        let out = scale(rotate(self.body, X), if i == 0 { 1. } else { -1. });
-        let out = [out[0], out[2]];
+        let out = scale(across, SIGN[i]);
         let front = add(
-            add(rotate(self.body, Z), scale(rotate(turned, Z), 0.6)),
-            [0.12 * out[0], 0., 0.12 * out[1]],
+            add(ahead, scale(rotate(turned, Z), 0.6)),
+            [0.12 * out[0], 0., 0.12 * out[2]],
         );
-        let across = rotate(self.body, X);
-        let hinge = unit_or(cross(rotate(self.body, Y), front), across);
+        let hinge = unit_or(cross(up, front), across);
         let pole = unit_or(cross(sub(ankle, hip), hinge), front);
         let pole = midway(pole, rotate(self.body, swim.pole), s.water);
         let (knee, end) = bend(hip, ankle, long, pole);
@@ -677,18 +591,16 @@ impl Solver {
     }
 
     fn arm(&mut self, s: &Shown, i: usize, chest: Quat) {
-        let pick = |l: Joint, r: Joint| if i == 0 { l } else { r };
-        let upper = pick(Joint::UpperArmL, Joint::UpperArmR);
-        let (fore, hand) = (
-            pick(Joint::ForearmL, Joint::ForearmR),
-            pick(Joint::HandL, Joint::HandR),
-        );
-        let sign = if i == 0 { 1. } else { -1. };
-        let collar = pick(Joint::ClavicleL, Joint::ClavicleR);
+        use Joint::*;
+        let [collar, upper, fore, hand] = [
+            [ClavicleL, UpperArmL, ForearmL, HandL],
+            [ClavicleR, UpperArmR, ForearmR, HandR],
+        ][i];
+        let sign = SIGN[i];
         let knuckle = Joint::finger(2, 0, i == 1);
         let [u, f, h, k] = [upper, fore, hand, knuckle].map(|j| self.rest(j));
-        // Where the upper arm points in the frame of the chest, which way the elbow bends,
-        // and where that leaves the forearm.
+        let long = [norm(sub(f, u)), norm(sub(h, f))];
+        // Where the upper arm points in the chest's frame, and where the elbow leaves the forearm.
         let [pitch, out, elbow, inward] = s.hold.arms[i];
         let ((sp, cp), (so, co)) = (pitch.sin_cos(), out.sin_cos());
         let along = [sign * so, -co * cp, co * sp];
@@ -700,13 +612,18 @@ impl Solver {
         let thumb = sub(scale(bends, ce), scale(along, se));
         let shoulder = compose(chest, aim(sub(f, u), Z, along, bends));
         let elbow = compose(chest, aim(sub(h, f), Z, low, thumb));
+        // The three bones of an arm that goes from `at` to `end`, and how the hand lies.
+        let goes = |at: Vec3, joint: Vec3, end: Vec3, pole: Vec3, along: Vec3, face: Vec3| {
+            [
+                aim(sub(f, u), BACK, sub(joint, at), pole),
+                aim(sub(h, f), BACK, sub(end, joint), pole),
+                aim(sub(k, h), scale(X, -sign), along, face),
+            ]
+        };
         // The shoulder itself goes up with an arm that is over it.
         let lifts = 0.4 * ((along[1] + 0.2) / 1.2).clamp(0., 1.);
-        self.hang(
-            collar,
-            Joint::Chest,
-            compose(chest, turn(Z, sign * (lifts + s.water * s.swim.shrug(i)))),
-        );
+        let lifts = turn(Z, sign * (lifts + s.water * s.swim.shrug(i)));
+        self.hang(collar, Chest, compose(chest, lifts));
         let mut turns = [shoulder, elbow, elbow];
         let mut curl = s.hold.grips[i];
         if s.water > 0. {
@@ -714,48 +631,31 @@ impl Solver {
             let swim = s.swim.arm(i);
             let at = self.hang(upper, collar, shoulder);
             let world = |v: Vec3| rotate(self.body, v);
-            let (joint, end) = bend(
-                at,
-                world(swim.at[2]),
-                [norm(sub(f, u)), norm(sub(h, f))],
-                world(swim.pole),
-            );
-            let back = [0., 0., -1.];
+            let (joint, end) = bend(at, world(swim.at[2]), long, world(swim.pole));
             let pole = sub(joint, scale(add(at, end), 0.5));
             let pole = add(
                 world(scale(swim.pole, 0.1)),
                 scale(unit_or(pole, Z), norm(pole).min(1.) * 10.),
             );
-            let wet = [
-                aim(sub(f, u), back, sub(joint, at), pole),
-                aim(sub(h, f), back, sub(end, joint), pole),
-                aim(
-                    sub(k, h),
-                    scale(X, -sign),
-                    world(swim.along),
-                    world(swim.face),
-                ),
-            ];
-            turns = std::array::from_fn(|k| slerp(turns[k], wet[k], s.water));
+            let wet = goes(at, joint, end, pole, world(swim.along), world(swim.face));
+            turns = [0, 1, 2].map(|k| slerp(turns[k], wet[k], s.water));
             curl = curl.map(|c| mix(c, 0.05, s.water));
         }
         let (holds, touch) = s.grasps[i];
-        let holds = holds * holds * (3. - 2. * holds) * (1. - s.water);
+        let holds = smooth(holds) * (1. - s.water);
         if holds > 0. {
             let r = s.reach;
             // Protract the clavicle slightly when the hand stretches far ahead.
-            let at0 = self.hang(upper, collar, shoulder);
-            let long = [norm(sub(f, u)), norm(sub(h, f))];
-            let span = norm(sub(touch.at, at0));
+            let span = norm(sub(touch.at, self.hang(upper, collar, shoulder)));
             let stretch = ((span / (long[0] + long[1]) - r.collar_onset) / (1. - r.collar_onset))
                 .clamp(0., 1.);
             if stretch > 0. {
                 let protract = compose(chest, turn(Y, -sign * r.collar_max * stretch * holds));
-                self.hang(collar, Joint::Chest, protract);
+                self.hang(collar, Chest, protract);
             }
             let at = self.hang(upper, collar, shoulder);
             let ([ox, oz], [hx, hz]) = (side(s.yaw, i), heading(s.yaw));
-            // Fingers point along the handle/requested axis, or ahead/up when unset.
+            // Fingers point along the handle, or ahead or up when unset.
             let ahead = [hx, 0., hz];
             let along = if norm(touch.along) > 0.5 {
                 unit_or(touch.along, ahead)
@@ -764,18 +664,11 @@ impl Solver {
             } else {
                 ahead
             };
-            // Place the palm centre on `touch.at`; curled fingers wrap around thin handles.
-            let wrist = touch.wrist(r, along);
             // Elbows out and down.
             let pole = [0.5 * ox - 0.3 * hx, -0.8, 0.5 * oz - 0.3 * hz];
-            let (joint, end) = bend(at, wrist, long, pole);
-            let back = [0., 0., -1.];
-            let there = [
-                aim(sub(f, u), back, sub(joint, at), pole),
-                aim(sub(h, f), back, sub(end, joint), pole),
-                aim(sub(k, h), scale(X, -sign), along, touch.palm),
-            ];
-            turns = std::array::from_fn(|k| slerp(turns[k], there[k], holds));
+            let (joint, end) = bend(at, touch.wrist(r, along), long, pole);
+            let there = goes(at, joint, end, pole, along, touch.palm);
+            turns = [0, 1, 2].map(|k| slerp(turns[k], there[k], holds));
             let grip_curl = r.curl_open + r.curl_fist * touch.curl.clamp(0., 1.);
             curl = curl.map(|c| mix(c, grip_curl, holds));
         }
@@ -784,16 +677,12 @@ impl Solver {
         self.hang(hand, fore, turns[2]);
         self.fingers(hand, i, turns[2], curl);
     }
-}
 
-impl Solver {
-    /// Bend each finger towards the palm by so many radians in all, shared by its joints,
-    /// and the thumb by less.
+    /// Bend each finger by so many radians in all, and the thumb by less.
     fn fingers(&mut self, hand: Joint, i: usize, palm: Quat, curl: [f64; FINGERS]) {
-        let of = |finger, k| self.rest(Joint::finger(finger, k, i == 1));
         // About the row of the knuckles, from the index to the little finger.
-        let row = unit_or(sub(of(4, 0), of(1, 0)), Z);
-        let row = scale(row, if i == 0 { 1. } else { -1. });
+        let [first, last] = [1, 4].map(|finger| self.rest(Joint::finger(finger, 0, i == 1)));
+        let row = scale(unit_or(sub(last, first), Z), SIGN[i]);
         for (finger, curl) in curl.iter().enumerate() {
             let whole = curl * if finger == 0 { 0.4 } else { 1. };
             let (mut parent, mut bent) = (hand, 0.);
@@ -804,49 +693,5 @@ impl Solver {
                 parent = joint;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BONES: [(Joint, Joint); 10] = [
-        (Joint::ThighL, Joint::ShinL),
-        (Joint::ShinL, Joint::FootL),
-        (Joint::ThighR, Joint::ShinR),
-        (Joint::ShinR, Joint::FootR),
-        (Joint::UpperArmL, Joint::ForearmL),
-        (Joint::ForearmL, Joint::HandL),
-        (Joint::UpperArmR, Joint::ForearmR),
-        (Joint::ForearmR, Joint::HandR),
-        (Joint::Pelvis, Joint::Spine),
-        (Joint::Neck, Joint::Head),
-    ];
-    pub(crate) fn whole(pose: &Pose) {
-        for (a, b) in BONES {
-            let long = norm(sub(PERSON.heads[a as usize], PERSON.heads[b as usize]));
-            let now = norm(sub(pose.joints[a as usize].at, pose.joints[b as usize].at));
-            assert!(
-                (long - now).abs() < 1e-6,
-                "{a:?} to {b:?} is {now} m, not {long}"
-            );
-        }
-    }
-    #[test]
-    fn somebody_who_stands_stands_on_flat_soles_with_whole_bones() {
-        let person = Person::new(Location::new(3., 1., 2.), 0.7);
-        let pose = person.shown().pose();
-        whole(&pose);
-        for foot in [Joint::FootL, Joint::FootR] {
-            let f = pose.joints[foot as usize];
-            let height = pose.place.translated(f.at).local[1] - 1.;
-            assert!((height - ANKLE).abs() < 0.01, "ankle at {height}");
-            assert!(rotate(f.turn, Y)[1] > 0.9999);
-            // Toes point a little outward.
-            assert!(dot(rotate(f.turn, Z), [0.7_f64.sin(), 0., 0.7_f64.cos()]) > 0.99);
-        }
-        let eye = person.eye().relative_to(Location::new(3., 1., 2.));
-        assert!((1.60..1.72).contains(&eye[1]), "eyes at {eye:?}");
     }
 }

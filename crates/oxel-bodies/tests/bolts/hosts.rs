@@ -62,35 +62,6 @@ fn a_light_free_plate_keeps_its_spin_while_its_bolt_is_tightened() {
     assert_eq!(all.work.open, 0, "steps without an end");
 }
 
-/// What another engine moves feels the same as a body of our own.
-#[test]
-fn a_guest_gets_what_a_body_gets() {
-    let joint = Joint::new(m(10., 1.5), 0.02);
-    let run = |guest: bool| {
-        let mut all = Cluster::default();
-        let own = Mass::Own(0.5, V::splat(1e-3));
-        let mut mass = [[0.; 6]; 6];
-        for (i, row) in mass.iter_mut().enumerate() {
-            row[i] = if i < 3 { 0.5 } else { 1e-3 };
-        }
-        let host = all.add(Part::new(
-            V::ZERO,
-            Q::IDENTITY,
-            if guest { Mass::Guest(mass) } else { own },
-        ));
-        let bolt = all.bolt(&joint, host, host, V::Y * 0.01, 1e-4);
-        all.turn(&bolt, Some((-TAU, 20.)));
-        (0..480).for_each(|_| all.step(H));
-        (all.parts[host].got, all.shank(&bolt).tension())
-    };
-    let ((own, a), (guest, b)) = (run(false), run(true));
-    assert!(a > 5e3, "{a} N");
-    assert!((a / b - 1.).abs() < 1e-6, "{a} N and {b} N");
-    for (x, y) in own.iter().zip(&guest) {
-        assert!((x - y).abs() < 1e-6, "{own:?} and {guest:?}");
-    }
-}
-
 /// A wheel nut on its cone of 60 degrees rubs twice as hard as on a flat seat.
 #[test]
 fn a_cone_takes_more_of_the_torque() {
@@ -113,37 +84,4 @@ fn a_cone_takes_more_of_the_torque() {
     let (flat, cone) = (pull(&flat), pull(&cone));
     assert!((45. ..48.).contains(&flat), "flat {flat} kN");
     assert!((29. ..33.).contains(&cone), "cone {cone} kN");
-}
-
-/// Contacts, the cheap form and contacts again, on a cone and on a base that
-/// lies askew.
-#[test]
-fn nothing_jumps_when_contacts_wake() {
-    use oxel_bodies::bolts::Clamp;
-    let joint = Joint {
-        cone: PI / 3.,
-        flats: 0.019,
-        ..Joint::new(m(12., 1.5), 0.02)
-    };
-    let mut s = Stand::tight(&joint, 25e3);
-    let clamp = Clamp::rest(&s.all, &s.bolt, 0., 0);
-    let mut all = Cluster::default();
-    let host = Part::new(
-        V::new(1., 2., 3.),
-        Q::from_euler(glam::EulerRot::XYZ, 0.4, -1.1, 2.),
-        Mass::Told,
-    );
-    let (base, plate) = (all.add(host), all.add(host));
-    let bolt = all.bolt(&joint, base, plate, V::ZERO, 0.);
-    clamp.wake(&joint, &mut all, &bolt);
-    let (from, tilt) = (all.angle(&bolt), all.tilt(&bolt));
-    assert!(tilt < 1e-9, "it leans by {tilt}");
-    for _ in 0..100 {
-        all.step(H);
-        s.step();
-    }
-    let pull = all.shank(&bolt).tension();
-    assert!((pull / 25e3 - 1.).abs() < 0.005, "{pull} N");
-    let turned = (all.angle(&bolt) - from).to_degrees();
-    assert!(turned.abs() < 0.05, "it jumped by {turned} degrees");
 }

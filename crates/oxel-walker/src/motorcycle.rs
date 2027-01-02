@@ -1,8 +1,10 @@
-//! Beside a motorcycle. Whoever picks one up walks round to the saddle, squats with a
-//! straight back to the lower grip and the rail behind the saddle, drives up with the legs
-//! and walks in under it. The hands pull on the bike and the boots give the ground what the
-//! hands got. The same grip pushes it along and lets it down onto its stand.
-use crate::{Intent, Person, Touch, person::STAND, pose::shoulders};
+//! Beside a motorcycle: round to the saddle, squat, drive up with the legs and walk in under it.
+//! The hands pull on the bike and the boots give the ground what the hands got.
+use crate::{
+    Intent, Person, Touch,
+    person::{STAND, lasts, mix, nears, smooth},
+    pose::shoulders,
+};
 use glam::{DQuat, DVec3};
 use oxel_ground::{Location, Vehicle, VehicleControls};
 use oxel_systems::{params, params::unit};
@@ -141,11 +143,7 @@ impl Parting {
             return;
         }
         self.wants += dt;
-        self.still = if bike.speed() < Self::SLOW {
-            self.still + dt
-        } else {
-            0.
-        };
+        self.still = lasts(self.still, bike.speed() < Self::SLOW, dt);
     }
 
     /// They can get off it now, with their hands on it if its stand does not bear it yet.
@@ -164,8 +162,7 @@ struct Goes {
     way: f64,
     /// So much time is left for it, s.
     time: f64,
-    /// How far they still roll it straight on, m. Without this they turn it until the ground is
-    /// level across it.
+    /// How far they still roll it straight on, m, before they turn it level.
     on: Option<f64>,
 }
 
@@ -191,8 +188,7 @@ pub struct Hold {
     unheld: bool,
     /// They got off it and want nothing else of it.
     parts: bool,
-    /// Where they roll it so that its stand holds, and whether they have turned it round
-    /// already.
+    /// Where they roll it so that its stand holds, and whether it is turned round already.
     turns: Option<Goes>,
     turned: bool,
     /// How often they have rolled it on to other ground.
@@ -209,8 +205,7 @@ pub struct Hold {
     eased: f64,
     /// The stand was out since they began to park it.
     out: bool,
-    /// How the hill lies as far as they have seen it: the level part of its normal, in the axes
-    /// of the world.
+    /// How the hill lies as far as they have seen it: the level part of its normal, world axes.
     hill: Option<[f64; 2]>,
     /// Why they let go, and for how long that is still to be read, s.
     says: Option<(Why, f64)>,
@@ -290,10 +285,14 @@ const TIPS: f64 = 0.4;
 /// What moves on its stand faster than this rolls off it, m/s.
 const ROLLS: f64 = 0.25;
 
-/// The level part of the normal of the ground under its tyres. It points down the slope.
-fn falls_to(bike: &Vehicle) -> Option<[f64; 2]> {
+/// The sum of the normals of the ground under its tyres.
+fn normals(bike: &Vehicle) -> DVec3 {
     let tyres = bike.wheels[..2].iter().filter(|w| w.grounded);
-    let n: DVec3 = tyres.map(|w| DVec3::from(w.normal)).sum();
+    tyres.map(|w| DVec3::from(w.normal)).sum()
+}
+/// The level part of that, which points down the slope.
+fn falls_to(bike: &Vehicle) -> Option<[f64; 2]> {
+    let n = normals(bike);
     (n.y > 0.1).then_some([n.x / n.y, n.z / n.y])
 }
 
@@ -309,16 +308,31 @@ const SQUAT_BOW: f64 = 1.1;
 /// What is steeper than this under a tyre is no ground but the side of a kerb or a wall, rad.
 const STEEPEST: f64 = 0.6;
 
-/// How hard tyres that bear `rests` N may be pushed sideways, N: least and most, on ground that
-/// falls so steeply to the other side.
+/// Least and most sideways push in N that tyres bearing `rests` N stand on a slope this steep.
 fn tyres_hold(steep: f64, trusts: f64, rests: f64) -> [f64; 2] {
     let steep = steep.clamp(-STEEPEST, STEEPEST);
     [-1., 1.].map(|s| rests * (steep + s * trusts.atan()).tan())
 }
 
-fn smooth(t: f64) -> f64 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
+/// Pull of both hands, N, which goes to the boots, so high over the hips.
+fn pull(
+    who: &mut Person,
+    bike: &mut Vehicle,
+    grips: [DVec3; 2],
+    force: DVec3,
+    above: f64,
+    dt: f64,
+) {
+    let (j, origin) = (force * dt, DVec3::from(bike.position));
+    for grip in grips {
+        bike.apply_impulse_at_point((0.5 * j).to_array(), (grip + origin).to_array());
+    }
+    who.brace = [force.x, force.z];
+    let rest = who.brace((-j).to_array(), dt);
+    who.shove(rest, above);
+}
+fn flat(v: DVec3) -> DVec3 {
+    DVec3::new(v.x, 0., v.z)
 }
 
 /// The bike as it lies or stands there, seen from above. All from its middle.
@@ -345,11 +359,10 @@ impl Lies {
         let [low, high] = bike.build.body.shell[0].map(DVec3::from);
         // Upside down its left is on the other side.
         let corners = [[1., low.y], [1., high.y], [-1., low.y], [-1., high.y]];
-        let corner = corners
-            .map(|[s, y]| turn * DVec3::new(high.x * s, y, 0.))
-            .into_iter()
-            .max_by(|a, b| a.dot(out).total_cmp(&b.dot(out)))
-            .expect("it has four corners");
+        let corners = corners.map(|[s, y]| turn * DVec3::new(high.x * s, y, 0.));
+        let corner = corners.into_iter();
+        let corner = corner.max_by(|a, b| a.dot(out).total_cmp(&b.dot(out)));
+        let corner = corner.expect("it has four corners");
         let spin = DVec3::from(bike.angular_velocity);
         let drift = DVec3::from(bike.velocity) + spin.cross(corner);
         let mut spans = [[f64::MAX, f64::MIN]; 2];
@@ -389,7 +402,7 @@ impl Lies {
                 bike.handholds(side).map(DVec3::from)
             },
             edge: corner.dot(out),
-            drift: drift - DVec3::Y * drift.y,
+            drift: flat(drift),
             spans,
         }
     }
@@ -399,8 +412,8 @@ impl Lies {
         let along = 0.5 * (self.grips[0] + self.grips[1]).dot(self.ahead);
         self.out * off + self.ahead * (along - how.behind * pushes)
     }
-    /// Across a slope one grip is lower than the other. How far along it both arms reach
-    /// equally far, for shoulders that are at `ends` in the squat, and what they lack there, m.
+    /// How far along a slope both arms reach equally far for shoulders at `ends`, and what they
+    /// lack, m.
     fn even(&self, ends: [DVec3; 2], scale: f64) -> (f64, f64) {
         let far = |s: f64| {
             let gap = |i: usize| ends[i] + self.ahead * s - self.grips[i];
@@ -414,8 +427,7 @@ impl Lies {
         let s = 0.5 * (a + b);
         (s, (far(s) - crate::pose::ARM[0] * scale).max(0.))
     }
-    /// The next point on the way to `goal` round the bike, and how far it is in all. `round`
-    /// is the end to go by, or 0 for whichever is nearer.
+    /// The next point towards `goal` round the bike, the whole way. `round`: the end to pass, or 0.
     fn way(&self, from: DVec3, goal: DVec3, round: f64, wide: f64) -> (DVec3, f64, f64) {
         let flat = |v: DVec3| [v.dot(self.out), v.dot(self.ahead)];
         let [[left, right], ends] = self.spans;
@@ -445,8 +457,7 @@ impl Lies {
         let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
         let at = |[x, z]: [f64; 2]| self.out * x + self.ahead * z;
         let (from, goal) = ([x, z], [gx, gz]);
-        // Somebody who brushes the end of the bar tips a bike off its stand. They go along
-        // beside one that stands and step up to it there.
+        // Brushing the bar tips a bike off its stand: go along beside it and step up there.
         let beside = [(right + BAR + crate::solid::GIRTH).max(gx), gz];
         let along = self.lean.abs() < 0.5 && (z - gz).abs() > 0.25;
         if along && !crosses(from, beside) {
@@ -455,29 +466,21 @@ impl Lies {
         if !crosses(from, goal) {
             return (at(goal), far(from, goal), round);
         }
-        if [x, z]
-            .iter()
-            .zip(&block)
-            .all(|(v, [lo, hi])| lo < v && v < hi)
-        {
+        let inside = |(v, [lo, hi]): (&f64, &[f64; 2])| lo < v && v < hi;
+        if [x, z].iter().zip(&block).all(inside) {
             // They stand over it. Off it first, by the nearest edge.
             let [[a, b], [c, d]] = block;
             let edges = [[a - 0.05, z], [b + 0.05, z], [x, c - 0.05], [x, d + 0.05]];
             let long = |p: [f64; 2]| far(from, p) + 0.5 * far(p, goal);
-            let edge = edges
-                .into_iter()
-                .min_by(|p, q| long(*p).total_cmp(&long(*q)));
+            let edge = edges.into_iter();
+            let edge = edge.min_by(|p, q| long(*p).total_cmp(&long(*q)));
             let edge = edge.expect("it has four edges");
             // All the way, or they take the long way round for no way at all and turn back.
             let (_, rest, end) = self.way(at(edge), at(goal), round, wide);
             return (at(edge), far(from, edge) + rest, end);
         }
         let by = |end: f64| {
-            let z = if end > 0. {
-                ends[1] + wide
-            } else {
-                ends[0] - wide
-            };
+            let z = ends[usize::from(end > 0.)] + end * wide;
             let last = [beside[0].max(gx + 0.3), z];
             let first = [left - wide, z];
             if crosses(from, last) {
@@ -495,8 +498,7 @@ impl Lies {
     }
 }
 
-/// The least bow of a straight back that brings both hands to the grips, rad, and what is
-/// left of the arms then, m. Grips are from the hips.
+/// The least bow of a straight back that brings both hands to the grips, rad, and spare reach, m.
 fn bows(grips: [DVec3; 2], yaw: f64, scale: f64) -> (f64, f64) {
     let far = |bow: f64| {
         let ends = shoulders(yaw, bow, scale).map(DVec3::from);
@@ -504,10 +506,10 @@ fn bows(grips: [DVec3; 2], yaw: f64, scale: f64) -> (f64, f64) {
     };
     let [easy, whole] = crate::pose::ARM.map(|v| v * scale);
     let (mut bow, mut least) = (LEAST_BOW, far(LEAST_BOW));
-    let mut k = 0;
-    while least > easy && k < 60 {
-        k += 1;
-        let next = LEAST_BOW + 0.02 * f64::from(k);
+    for next in (1..=60).map(|k| LEAST_BOW + 0.02 * f64::from(k)) {
+        if least <= easy {
+            break;
+        }
         let there = far(next);
         if there < least {
             (bow, least) = (next, there);
@@ -528,21 +530,18 @@ impl Hold {
         self.stage != Stage::Away
     }
 
-    /// The side on which they get off, 1 for its left: below one that tips over, uphill where
-    /// the ground falls across it, and beside the stand elsewhere.
+    /// The side to get off, 1 for left: below a tipping one, uphill on a slope, else the stand's.
     pub fn off(&self, bike: &Vehicle) -> f64 {
         let lean = bike.lean()[0];
+        let uphill = if self.slopes(bike)[0] > 0.03 { -1. } else { 1. };
         if lean.abs() > TIPS {
             lean.signum()
-        } else if self.slopes(bike)[0] > 0.03 {
-            -1.
         } else {
-            1.
+            uphill
         }
     }
 
-    /// They got off it to that side, with both hands on the bar and the rail until it stands by
-    /// itself. Where the stand does not hold they lay it down.
+    /// They got off to that side and hold it until it stands. Without a hold they lay it down.
     pub fn steps_off(&mut self, bike: &Vehicle, side: f64) {
         *self = Self {
             stage: if bike.stand_load() > 0. {
@@ -574,8 +573,7 @@ impl Hold {
         self.says.filter(|(_, left)| *left > 0.).map(|(why, _)| why)
     }
 
-    /// Whether it lies where nobody can pick it up: under this much water, or where they have
-    /// tried in vain.
+    /// Whether it lies where nobody can pick it up: in deep water, or after trying in vain.
     pub fn lost(&self, bike: &Vehicle, water: f64) -> bool {
         bike.needs_lift() && (self.beaten || water > Leads::default().wades)
     }
@@ -601,8 +599,7 @@ impl Hold {
         self.read(dt);
     }
 
-    /// Somebody rides it, so nothing of this is left but the line that they still read and the
-    /// hill that they see.
+    /// Somebody rides it: only the line that they read and the hill that they see stay.
     pub fn ridden(&mut self, bike: &Vehicle, dt: f64) {
         *self = Self {
             says: self.says,
@@ -670,9 +667,8 @@ impl Hold {
         }
     }
 
-    /// One tick before the bike and the walker step. The walker goes to it, takes hold and
-    /// works with both feet on the ground. `take` is the key, `input` what the player wants
-    /// of a bike that they hold. Places are from `here`, forces in N.
+    /// One tick before the bike and the walker step. `take` is the key, `input` what the player
+    /// wants of a held bike. Places are from `here`, forces in N.
     pub fn guide(
         &mut self,
         who: &mut Person,
@@ -711,11 +707,8 @@ impl Hold {
         }
         if self.flipped && bike.up()[1] > FLIPPED + 0.1 {
             // Over the edge it goes by itself. They stand back until it lies.
-            self.calm = if bike.lean()[1].abs() < 0.3 && bike.speed() < 0.3 {
-                self.calm + dt
-            } else {
-                0.
-            };
+            let rests = bike.lean()[1].abs() < 0.3 && bike.speed() < 0.3;
+            self.calm = lasts(self.calm, rests, dt);
             if self.calm > 0.3 {
                 (self.flipped, self.side) = (false, bike.lean()[0].signum());
                 self.turn_to(Stage::Walks);
@@ -726,19 +719,13 @@ impl Hold {
         let input = self.turns_round(bike, input, how.pushes, dt);
         let lies = Lies::new(bike, self.side, self.flipped);
         let scale = who.stature.scale();
-        let pushes = if self.stage != Stage::Holds || self.lifted || bike.fallen || input.brake {
-            0.
-        } else {
-            input.throttle.clamp(-1., 1.)
-        };
+        let stays = self.stage != Stage::Holds || self.lifted || bike.fallen || input.brake;
+        let throttle = input.throttle.clamp(-1., 1.);
+        let pushes = if stays { 0. } else { throttle };
         // Hands low down call for a squat. The knees straighten as the grips come up.
         let grips = lies.grips.map(|g| g - hips);
-        let floor = 0.5
-            * who
-                .soles()
-                .map(|s| s.at.relative_to(who.hips())[1])
-                .iter()
-                .sum::<f64>();
+        let soles = who.soles().map(|s| s.at.relative_to(who.hips())[1]);
+        let floor = 0.5 * soles.iter().sum::<f64>();
         let hands = 0.5 * (grips[0].y + grips[1].y) - floor;
         let low = ((how.hangs * scale - hands) / (how.hangs * scale - LOWEST)).clamp(0., 1.);
         let face = lies.out.x.atan2(lies.out.z) + std::f64::consts::PI;
@@ -757,8 +744,9 @@ impl Hold {
             self.walk(who, bike, &lies, [hips, goal], face, dt);
             return;
         }
+        let taken = smooth(self.since / (0.7 * how.grasps));
         let goes = if self.stage == Stage::Takes {
-            smooth(self.since / (0.7 * how.grasps))
+            taken
         } else {
             1.
         };
@@ -766,27 +754,19 @@ impl Hold {
         let (bow, slack) = bows(grips, who.yaw(), scale);
         who.heave = Some([(STAND - how.squats) * deep, bow * goes]);
         // In the squat both boots stay where they are. Then they walk in under it.
-        let mut gap = goal - hips;
-        gap.y = 0.;
+        let mut gap = flat(goal - hips);
         let ends = shoulders(who.yaw(), bow, scale).map(DVec3::from);
-        // Where the arms still do not reach that far they step up to it, or the bike stays where
-        // it is.
+        // Where the arms do not reach that far they step up, or the bike stays.
         let bent = self.stage == Stage::Takes && self.since > how.grasps;
-        let short = if bent || self.stage == Stage::Parks {
-            (0.02 - slack).max(0.)
-        } else {
-            0.
-        };
-        let mut reach = grips[0] + grips[1] - ends[0] - ends[1];
-        reach.y = 0.;
+        let short = (0.02 - slack).max(0.) * f64::from(bent || self.stage == Stage::Parks);
+        let reach = flat(grips[0] + grips[1] - ends[0] - ends[1]);
         gap += reach.normalize_or_zero() * 6. * short;
         let squats = short == 0. && gap.length() < 0.3;
-        let steps = 1. - smooth((deep - 0.45) / 0.3) * f64::from(u8::from(squats));
+        let steps = 1. - smooth((deep - 0.45) / 0.3) * f64::from(squats);
         let walking = ((how.goes * gap + lies.drift) * steps).clamp_length_max(how.steps);
         who.intent = Intent {
             go: [walking.x, walking.z].map(|v| v / who.build.walk),
-            // Square to the bike to lift it. To push, they turn halfway
-            // into the way they go: nobody keeps up with a sidestep.
+            // Square to the bike to lift, halfway into the way to push: nobody keeps up sideways.
             face: Some(face + self.side * 0.5 * FRAC_PI_2 * pushes.max(0.)),
             gaze: -0.4 * deep,
             ..Default::default()
@@ -795,9 +775,8 @@ impl Hold {
             return;
         }
         who.hands = std::array::from_fn(|i| Some(self.touch(&lies, grips[i], ends[i], i)));
-        // The lower grip comes to them when the bar is at its stop. Up there it points ahead.
-        // The stand wants it straight.
-        let lays = f64::from(u8::from(self.stage != Stage::Parks));
+        // The lower grip comes to them with the bar at its stop. The stand wants it straight.
+        let lays = f64::from(self.stage != Stage::Parks);
         let turned = smooth((lies.lean.abs() - 0.3) / 0.3) * self.side * lays;
         let steer = (input.steer * how.steers).clamp(-1., 1.) * (1. - turned.abs());
         // Before they let go of it they see what the gear holds without the brake.
@@ -826,12 +805,8 @@ impl Hold {
         let strong = [rider.leg, rider.paddles];
         self.work(who, bike, &lies, strong, [hips, gap], [slack, pushes], dt);
     }
-}
-
-impl Hold {
-    /// What they want of it, or what it takes to roll it round until the slope hardly falls to
-    /// either side of it any more. It always rolls down: back with the nose coming up the
-    /// slope, or ahead with the nose going down.
+    /// What they want of it, or what rolls it round until the slope hardly falls across it: always
+    /// down, back with the nose uphill or ahead with the nose going down.
     fn turns_round(
         &mut self,
         bike: &Vehicle,
@@ -845,8 +820,7 @@ impl Hold {
             return input;
         };
         goes.time -= dt;
-        // First it has to stand upright in their hands. Until then the tyres hardly bear and
-        // what moves is not the way that it goes.
+        // First it has to stand upright in their hands: until then the tyres hardly bear.
         let upright = bike.lean()[0].abs() < UPRIGHT;
         let there = upright
             && match &mut goes.on {
@@ -856,8 +830,7 @@ impl Hold {
                     *left -= goes.way * (x * s + z * c) * dt;
                     *left < 0.
                 }
-                // With the nose down the weight is nearer to the front tyre, where the stand
-                // holds less.
+                // Nose down, the front tyre bears more and the stand holds less.
                 None if goes.way > 0. && falls > 0. => falls < 0.1 * LEVEL,
                 None => falls.abs() < LEVEL,
             };
@@ -880,60 +853,44 @@ impl Hold {
         }
     }
 
-    /// What lies right under a tyre is a rut or a heap as often as the slope of the hill. They
-    /// go by the last stretch of the way. Whoever lifts it from the ground sees it only once
-    /// both tyres bear.
+    /// Go by the last stretch of the way, as what is under a tyre may be a rut or a heap.
     fn looks(&mut self, bike: &Vehicle, dt: f64) {
         if let Some(now) = falls_to(bike) {
             let lifts = self.lifted && !self.parts && bike.lean()[0].abs() > UPRIGHT;
             let was = self.hill.filter(|_| !lifts).unwrap_or(now);
-            let share = -(-bike.speed() * dt / LOOKS).exp_m1();
-            self.hill = Some(std::array::from_fn(|i| was[i] + (now[i] - was[i]) * share));
+            let share = nears(bike.speed() * dt, LOOKS);
+            self.hill = Some([0, 1].map(|i| mix(was[i], now[i], share)));
         }
     }
 
-    /// How steeply the hill falls to its left the way it stands now, and how steeply it rises
-    /// ahead, rad.
+    /// How steeply the hill falls to its left and rises ahead the way it stands now, rad.
     fn slopes(&self, bike: &Vehicle) -> [f64; 2] {
         slopes(bike, self.hill.unwrap_or_default())
     }
 
-    /// Whether they have to turn it round before they park it, and can.
-    fn can_turn(&mut self, bike: &Vehicle, across: f64, how: &Leads) -> bool {
+    /// Whether to roll it down to where the stand may hold: round, if the hill falls `across` it,
+    /// or `on` a bit from a hole or soft ground.
+    fn can_roll(&mut self, bike: &Vehicle, across: f64, on: Option<f64>, how: &Leads) -> bool {
         let [falls, rises] = self.slopes(bike);
-        let can = !self.turned && falls.abs() > across && falls.hypot(rises) < how.steep;
-        if can {
-            self.turns = Some(Goes {
-                way: if rises >= 0. { -1. } else { 1. },
-                time: ROUND,
-                on: None,
-            });
-            (self.turned, self.lifted) = (true, false);
-            self.says = Some((Why::TurnsIt, READS));
+        let fresh = match on {
+            None => !self.turned && falls.abs() > across,
+            Some(_) => self.rolled < SPOTS,
+        };
+        if !fresh || falls.hypot(rises) >= how.steep {
+            return false;
         }
-        can
+        self.turns = Some(Goes {
+            way: if rises >= 0. { -1. } else { 1. },
+            time: ROUND,
+            on,
+        });
+        self.lifted = false;
+        self.turned |= on.is_none();
+        self.rolled += u8::from(on.is_some());
+        let why = on.map_or(Why::TurnsIt, |_| Why::RollsOn);
+        self.says = Some((why, READS));
+        true
     }
-
-    /// Whether the stand may hold a bit further on. A boot or a wheel has dug a hole here, or the
-    /// ground is soft.
-    fn can_roll_on(&mut self, bike: &Vehicle, how: &Leads) -> bool {
-        let [falls, rises] = self.slopes(bike);
-        let can = self.rolled < SPOTS && falls.hypot(rises) < how.steep;
-        if can {
-            self.turns = Some(Goes {
-                way: if rises >= 0. { -1. } else { 1. },
-                time: ROUND,
-                on: Some(FRESH),
-            });
-            self.rolled += 1;
-            self.lifted = false;
-            self.says = Some((Why::RollsOn, READS));
-        }
-        can
-    }
-}
-
-impl Hold {
     /// The key was pressed.
     fn press(&mut self, bike: &mut Vehicle, hips: DVec3, away: f64, how: &Leads) {
         let lean = bike.lean()[0];
@@ -942,15 +899,12 @@ impl Hold {
         match self.stage {
             Stage::Away if away > how.from => {}
             Stage::Away => {
-                let left = DVec3::new(bike.yaw().cos(), 0., -bike.yaw().sin());
+                let (s, c) = bike.yaw().sin_cos();
+                let aside = hips.dot(DVec3::new(c, 0., -s));
+                let side = if lies && !flipped { lean } else { aside };
                 *self = Self {
                     stage: Stage::Walks,
-                    side: if lies && !flipped {
-                        lean
-                    } else {
-                        hips.dot(left)
-                    }
-                    .signum(),
+                    side: side.signum(),
                     lifted: lies,
                     flipped,
                     ..Self::default()
@@ -1005,8 +959,7 @@ impl Hold {
         let how = who.leads;
         let (next, left, round) = lies.way(hips, goal, self.round, how.clears);
         self.round = round;
-        let mut gap = next - hips;
-        gap.y = 0.;
+        let gap = flat(next - hips);
         let near = left < 0.6;
         let most = if near { how.steps } else { who.build.walk };
         let turned = (who.yaw() - face).cos();
@@ -1064,11 +1017,10 @@ impl Hold {
         }
         let how = who.leads;
         let up = DVec3::Y;
+        let strength = leg.min(how.lifts * who.mass() * who.gravity);
         if self.flipped {
-            // Against the engine that is up there now and up with the near edge of the frame,
-            // until it falls over to the far side.
+            // Up with the near edge of the frame until it falls over to the far side.
             let eager = smooth(self.since / how.strains);
-            let strength = leg.min(how.lifts * who.mass() * who.gravity);
             let rises = DVec3::from(bike.angular_velocity).dot(lies.out.cross(up));
             let eager = eager * (1. - rises / how.follows).clamp(0., 1.);
             let lift = strength * eager;
@@ -1076,14 +1028,9 @@ impl Hold {
             // No harder than what still lies on the ground holds, or it slides away.
             let holds = 0.8 * how.trusts * (bike.mass() * bike.gravity - lift).max(0.);
             let force = (how.force * eager).min(brace).min(holds);
-            let j = (up * lift - lies.out * force) * dt;
-            let origin = DVec3::from(bike.position);
-            for grip in lies.grips {
-                bike.apply_impulse_at_point((0.5 * j).to_array(), (grip + origin).to_array());
-            }
-            who.brace = [-lies.out.x * force, -lies.out.z * force];
-            let rest = who.brace((-j).to_array(), dt);
-            who.shove(rest, lies.grips[0].y - hips.y);
+            let above = lies.grips[0].y - hips.y;
+            let force = DVec3::new(-lies.out.x * force, lift, -lies.out.z * force);
+            pull(who, bike, lies.grips, force, above, dt);
             if self.stuck(bike.up()[1].abs(), 0.02, &how, dt) {
                 self.again(bike, &how, Why::TooMuch);
             }
@@ -1091,11 +1038,9 @@ impl Hold {
         }
         let left = lies.out * self.side;
         bike.side_stand(self.stage == Stage::Parks);
-        // About the line of tyre contacts, the effort needed to pick up
-        // the weight changes with both the bank and the hand position.
+        // About the line of tyre contacts, what it takes changes with the bank and the hands.
         let origin = DVec3::from(bike.position);
-        // While it lies on its side a tyre can be clear of the
-        // ground. Locate the rolling line of the unloaded rubber there.
+        // While it lies on its side a tyre can be clear of the ground.
         let foot = |i: usize| {
             let w = &bike.wheels[i];
             if w.grounded {
@@ -1111,11 +1056,10 @@ impl Hold {
         let reach = centre - bottom;
         let towards = self.wants(bike, lies, &how);
         let over = lies.lean - towards;
-        // Heavy at first, and quicker once it is past the middle. Never faster than the arms
-        // can follow. Down it goes evenly.
-        let up_from = f64::from(u8::from(self.stage != Stage::Lowers));
+        // Heavy at first, quicker past the middle, never faster than the arms. Down goes evenly.
+        let up_from = f64::from(self.stage != Stage::Lowers);
         let deep = smooth((lies.lean.abs() - 0.5) / 0.6) * up_from;
-        let fast = how.follows + (how.heaves - how.follows) * deep;
+        let fast = mix(how.follows, how.heaves, deep);
         let follows = (slack / how.gives).clamp(0., 1.);
         let rate = (how.rights * over).clamp(-fast, fast) * follows;
         let mass = bike.mass();
@@ -1138,44 +1082,28 @@ impl Hold {
         let across = reach.dot(left);
         let force = lift / (across * across + reach.y * reach.y).max(0.2);
         // What presses the boots down lets them push harder along the ground.
-        let strength = leg.min(how.lifts * who.mass() * who.gravity);
         let strength = strength * smooth(self.since / how.strains + 0.1);
         let bears = (force * across).clamp(0., strength);
         let brace = 0.95 * (who.withstands(dt) / dt + who.footing()[0] * bears);
         let aside = (-force * reach.y).clamp(-brace, brace);
-        // It must not slip away from under their hands. On a slope the tyres hold more to one
-        // side than to the other.
-        let normal: DVec3 = bike.wheels[..2]
-            .iter()
-            .filter(|w| w.grounded)
-            .map(|w| DVec3::from(w.normal))
-            .sum();
+        // It must not slip from under their hands. On a slope the tyres hold unevenly.
+        let normal = normals(bike);
         let steep = (-normal.dot(left)).atan2(normal.y.max(0.1));
         let rests = (mass * bike.gravity - bears).max(0.);
         let [low, high] = tyres_hold(steep, how.trusts, rests);
         let aside = aside.clamp(low, high);
         // Where the boots hold less than that, the arms lift the more.
-        let press = if across.abs() > 0.3 {
-            ((lift + aside * reach.y) / across).clamp(0., strength)
-        } else {
-            bears
-        };
+        let lifts = ((lift + aside * reach.y) / across).clamp(0., strength);
+        let press = if across.abs() > 0.3 { lifts } else { bears };
         let speed = lies.ahead.dot(DVec3::from(bike.velocity));
         let stride = (pushes * how.pushes - speed) * mass * how.eager;
-        // Arms push no further than they reach. A walker whom the bike
-        // leaves behind pushes less and less, until both go as fast.
+        // A walker whom the bike leaves behind pushes less, until both go as fast.
         let lag = gap.dot(lies.ahead) * stride.signum();
         let push = stride.clamp(-paddles, paddles) * (1. - lag / how.lag).clamp(0., 1.);
         let push = push.clamp(-how.force, how.force) * left_over;
         let along = (left * aside + lies.ahead * push).clamp_length_max(brace);
         let effort = along + up * press;
-        let j = effort * dt;
-        for grip in lies.grips {
-            bike.apply_impulse_at_point((0.5 * j).to_array(), (grip + origin).to_array());
-        }
-        who.brace = [effort.x, effort.z];
-        let rest = who.brace((-j).to_array(), dt);
-        who.shove(rest, centre.y - hips.y);
+        pull(who, bike, lies.grips, effort, centre.y - hips.y, dt);
         self.judge(who, bike, [lies.lean, lies.fall, over], pushes, dt);
     }
 
@@ -1195,11 +1123,7 @@ impl Hold {
         match self.stage {
             Stage::Holds => {
                 let steady = over.abs() < how.steadies && fall.abs() < 0.25;
-                self.calm = if steady && !bike.chassis_grounded {
-                    self.calm + dt
-                } else {
-                    0.
-                };
+                self.calm = lasts(self.calm, steady && !bike.chassis_grounded, dt);
                 self.beaten &= self.calm == 0.;
                 if pushes != 0. && self.calm > 0. {
                     self.unheld = false;
@@ -1207,7 +1131,7 @@ impl Hold {
                         (self.turned, self.rolled) = (false, 0);
                     }
                 } else if self.lifted && self.calm > 0.35 {
-                    if self.can_turn(bike, how.across, &how) {
+                    if self.can_roll(bike, how.across, None, &how) {
                         return;
                     }
                     self.lifted = false;
@@ -1217,8 +1141,7 @@ impl Hold {
                         self.again(bike, &how, Why::TooMuch);
                     }
                 } else if self.lifted && self.calm == 0. && self.stuck(over.abs(), 0.03, &how, dt) {
-                    // On a ridge or in a rut it finds no rest in their hands. The stand may
-                    // hold it all the same.
+                    // On a ridge or in a rut it finds no rest, but the stand may hold.
                     self.lifted = false;
                     self.turn_to(Stage::Parks);
                 }
@@ -1242,17 +1165,10 @@ impl Hold {
                 } else {
                     self.calm += dt;
                 }
-                self.waits = if self.eased < 1. || rests {
-                    0.
-                } else {
-                    self.waits + dt
-                };
+                self.waits = lasts(self.waits, self.eased == 1. && !rests, dt);
                 // With the nose down only the gear holds it, and in dirt that creeps.
-                let down = if self.slopes(bike)[1] < -how.across {
-                    4.
-                } else {
-                    1.
-                };
+                let creeps = self.slopes(bike)[1] < -how.across;
+                let down = if creeps { 4. } else { 1. };
                 if self.calm > how.watches * down {
                     bike.lead_bars(None);
                     *self = Self::default();
@@ -1262,20 +1178,21 @@ impl Hold {
                     || lean > how.leans
                     || self.eased == 1. && bike.speed() > ROLLS
                 {
-                    // Over a ditch, in mud or on too steep a slope no stand bears. They take
-                    // it back and turn it round, or keep hold of it.
-                    if self.can_turn(bike, 1.5 * LEVEL, &how) || self.can_roll_on(bike, &how) {
+                    // Where no stand bears they take it back and turn it round, or keep hold.
+                    if self.can_roll(bike, 1.5 * LEVEL, None, &how)
+                        || self.can_roll(bike, 0., Some(FRESH), &how)
+                    {
                         self.turn_to(Stage::Holds);
                         return;
                     }
                     self.unheld = true;
-                    if self.parts {
-                        self.turn_to(Stage::Lowers);
-                        self.says = Some((Why::LaysDown, READS));
+                    let (stage, why) = if self.parts {
+                        (Stage::Lowers, Why::LaysDown)
                     } else {
-                        self.turn_to(Stage::Holds);
-                        self.says = Some((Why::NoStand, READS));
-                    }
+                        (Stage::Holds, Why::NoStand)
+                    };
+                    self.turn_to(stage);
+                    self.says = Some((why, READS));
                 }
             }
             // It lies, or the arms reach no lower. The last bit it falls.
@@ -1290,8 +1207,7 @@ impl Hold {
     }
 }
 
-/// World position and turn of one hand. The palm faces forward and
-/// the curled fingers point down in the local grip frame.
+/// World place and turn of one hand: palm forward, curled fingers down in the grip frame.
 pub type Grip = (Location, [f64; 4]);
 
 impl Hold {
@@ -1318,15 +1234,13 @@ impl crate::Shown {
     pub fn remote_grips(&mut self, hands: &[Grip; 2]) {
         self.grasps = hands.map(|(at, turn)| {
             let q = DQuat::from_array(turn);
-            (
-                1.,
-                Touch {
-                    at: at.relative_to(self.place),
-                    palm: (q * DVec3::Z).to_array(),
-                    along: (q * -DVec3::Y).to_array(),
-                    curl: 1.,
-                },
-            )
+            let touch = Touch {
+                at: at.relative_to(self.place),
+                palm: (q * DVec3::Z).to_array(),
+                along: (q * -DVec3::Y).to_array(),
+                curl: 1.,
+            };
+            (1., touch)
         });
     }
 }
@@ -1345,31 +1259,26 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
             feet[i] = feet[i].lerp(vec(sole), out[i]);
         }
     }
-    let shift = v.stance.as_deref().map_or(0., |s| s.shift);
-    let size = v.stance.as_deref().map_or(1., |s| s.person.scale());
-    let [across, ..] = v.stance.as_deref().map_or([0.; 3], |s| s.rider_offset());
+    let stance = v.stance.as_deref();
+    let stance = stance.map(|s| (s.shift, s.person.scale(), s.rider_offset()));
+    let (shift, size, [across, ..]) = stance.unwrap_or((0., 1., [0.; 3]));
     let (offset, folds) = v.hips();
     let speed = v.speed();
     let ways = v.build.rider.map_or_else(Default::default, |r| r.ways);
     let how = &ways.seat;
-    // The hands follow the real bar, even for the brief press
-    // away from the bend. The eyes and shoulders lead into it.
+    // The hands follow the real bar, the eyes and shoulders lead into the bend.
     let lead = v.feels.aims;
     let free = (1. - steer.abs() / v.build.steering.lock).max(0.);
     crate::seat::Seat {
         hips: hips + vec(offset),
-        // They duck from the wind, keep their head up in a bend, and follow
-        // bars that they turn far, or one of them would be out of reach.
-        // When sliding a hip off the saddle at a stop, counter-lean the
-        // shoulders back over the bars so both hands stay on the grips.
+        // They duck from the wind, keep the head up in a bend, and follow bars that turn far.
         leans: [
             how.stoops
                 + how.ducks * speed.min(how.fast)
                 + how.follows * steer.abs()
                 + folds
                 + (1. - size).max(0.) * how.reaches,
-            // The measured weight shift includes the hips. Keep the
-            // remaining upper-body reach within the span of the bars.
+            // The measured weight shift includes the hips.
             how.leads * free * lead - how.turns * steer
                 + (across - shift) / (ways.trunk.high * size),
         ],
@@ -1383,8 +1292,7 @@ pub fn astride(v: &Vehicle) -> crate::seat::Seat {
     }
 }
 
-/// A tyre against the side of a kerb turned the least push into more than the most, and that
-/// ended the game.
+/// A kerb beside a tyre can turn the least push into more than the most.
 #[test]
 fn whatever_a_tyre_stands_against_the_hands_have_a_push_to_choose() {
     for k in -157..=157 {

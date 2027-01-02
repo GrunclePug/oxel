@@ -206,14 +206,8 @@ impl Mirror {
             return;
         }
         {
-            let mut p = pass(
-                cmd,
-                meter,
-                "Sky in mirrors",
-                Some(self.image.level(0)),
-                None,
-                sweep.rows == SIDE,
-            );
+            let whole = sweep.rows == SIDE;
+            let mut p = pass(cmd, meter, "Sky in mirrors", self.image.level(0), whole);
             p.set_pipeline(&look.cloud_mirror);
             p.set_bind_group(0, &self.source, &[]);
             p.set_bind_group(3, cells, &[]);

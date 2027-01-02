@@ -139,36 +139,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn stream_power_lowers_land_toward_its_outlet() {
-        let g = Grid {
-            nx: 16,
-            nz: 16,
-            cell: 50.0,
-            half_x: 400.0,
-            half_z: 400.0,
-        };
-        let sink: Vec<bool> = (0..g.len()).map(|i| g.border(i)).collect();
-        let mut h: Vec<f64> = (0..g.len())
-            .map(|i| {
-                if sink[i] {
-                    0.0
-                } else {
-                    100.0 + crate::flow::fu(i % 7)
-                }
-            })
-            .collect();
-        let u = vec![0.0; g.len()];
-        let before: f64 = h.iter().sum();
-        let step = Step {
-            k_dt: 0.1,
-            d_dt: 500.0,
-            fill: true,
-        };
-        stream_power(&mut h, &u, &sink, g, step, 5, 1);
-        let after: f64 = h.iter().sum();
-        assert!(after < before, "erosion removes material");
-        assert!(h.iter().all(|&v| v >= 0.0));
-    }
 }

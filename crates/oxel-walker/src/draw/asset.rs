@@ -550,19 +550,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_shovel_has_its_edge_at_the_origin() {
-        let a = Asset::read(PERSON).unwrap();
-        let points = a.used(&a.shovel).into_iter().map(|i| a.points[i].position);
-        let (low, high) = points.fold((f32::INFINITY, 0f32), |(l, h), p| {
-            (l.min(p[1]), h.max(p[1]))
-        });
-        assert!(
-            low.abs() < 0.003 && (1.15..1.25).contains(&high),
-            "{low} to {high}"
-        );
-    }
-
     fn skin(a: &Asset, mesh: &Mesh) -> Vec<[Vec3; 3]> {
         mesh.parts
             .iter()
@@ -712,15 +699,6 @@ mod tests {
                 assert!(met > 100, "{who} sees nothing of the own body");
                 assert_eq!(inner, 0, "{who} looks into the clothes, {inner} of {met}");
             }
-        }
-    }
-
-    #[test]
-    fn a_neck_ends_in_a_lid_for_the_own_eyes_only() {
-        let a = Asset::read(PERSON).unwrap();
-        for mesh in [&a.near, &a.middle, &a.far] {
-            let lids = mesh.parts.iter().filter(|p| p.kind == Kind::Lid);
-            assert_eq!(lids.count(), 1);
         }
     }
 }

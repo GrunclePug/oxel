@@ -1,9 +1,0 @@
-[workspace]
-[package]
-name="compare"
-version="0.1.0"
-edition="2024"
-[dependencies]
-zarrs = { version = "=0.23.15", default-features = false, features = ["filesystem", "sharding", "crc32c"] }
-redb = "=5.0.1"
-tempfile = "3.27"

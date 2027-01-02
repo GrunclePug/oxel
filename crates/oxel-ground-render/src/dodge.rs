@@ -56,7 +56,7 @@ impl Dodge {
     /// `clouds` are those before the sky.
     pub fn new(
         device: &Device,
-        behind: &BindGroupLayout,
+        at: &crate::Layouts,
         size: [u32; 2],
         whole: &Layer,
         clouds: &TextureView,
@@ -74,9 +74,9 @@ impl Dodge {
         Self {
             groups: maps
                 .each_ref()
-                .map(|map| Layer::seen(device, behind, [map, &whole.z, clouds])),
-            lit: Layer::seen(device, behind, [&whole.view, &whole.z, clouds]),
-            shown: Layer::seen(device, behind, [&whole.view, &whole.z, &maps[0]]),
+                .map(|map| at.seen(device, [map, &whole.z, clouds])),
+            lit: at.seen(device, [&whole.view, &whole.z, clouds]),
+            shown: at.seen(device, [&whole.view, &whole.z, &maps[0]]),
             maps,
         }
     }
@@ -96,7 +96,7 @@ impl Dodge {
             ("Edges of areas, down", &look.down, second, 0),
         ];
         for (label, pipeline, behind, to) in steps {
-            let mut p = pass(cmd, meter, label, Some(&self.maps[to]), None, true);
+            let mut p = pass(cmd, meter, label, &self.maps[to], true);
             p.set_pipeline(pipeline);
             p.set_bind_group(0, scene, &[]);
             p.set_bind_group(1, behind, &[]);

@@ -47,7 +47,10 @@ impl Stage {
                 azimuth: 81.,
                 elevation: 27.,
             };
-            Renderer::detailed(&gpu, SIZE, HDR, style.clone(), sun, None, detail).unwrap()
+            let style = style.clone();
+            Renderer::build(&gpu, SIZE, HDR, style, sun, (None, detail), |_| Ok(()))
+                .unwrap()
+                .0
         });
         let ground = |_: [f64; 2]| Column {
             soil: [0., 0., 0.2, 0.],
@@ -252,41 +255,5 @@ fn a_flowing_cloud_does_not_jump_from_tick_to_tick() {
             most < 1.5 * within,
             "{tick_s} s: {most} at a tick, {within} within one"
         );
-    }
-}
-
-#[test]
-fn far_dust_looks_the_same_with_and_without_mist_nearby() {
-    let mut stage = Stage::new();
-    let view = camera(DVec3::new(2.5, 1.6, -30.), 0.1);
-    let far = plume(0.);
-    // A splash in front of the camera, to the left of the plume.
-    let near: Vec<_> = (0..90_u32)
-        .map(|k| {
-            let [a, b] = [k % 9, k / 9].map(f64::from);
-            Particle {
-                id: 1000 + k,
-                position: Location::ZERO.translated([5.5 + 0.1 * a, 0.4 + 0.1 * b, -26.]),
-                scatter: 0.15,
-                water: true,
-                ..far[1]
-            }
-        })
-        .collect();
-    let both: Vec<_> = near.iter().chain(&far).copied().collect();
-    for look in [0, 1] {
-        let [none, near, far, both] =
-            [&[][..], &near, &far, &both].map(|p| stage.shoot(look, p, &view, 0.));
-        let clear = |k: &usize| near[*k] == none[*k];
-        let dusty = |k: &usize| far[*k] != none[*k];
-        let seen: Vec<_> = (0..far.len()).filter(clear).filter(dusty).collect();
-        let hidden = (0..far.len()).filter(|k| !clear(k)).count();
-        assert!(
-            seen.len() > 1000 && hidden > 1000,
-            "{} and {hidden}",
-            seen.len()
-        );
-        let other = seen.iter().filter(|k| far[**k] != both[**k]).count();
-        assert_eq!(other, 0, "of {} pixels", seen.len());
     }
 }

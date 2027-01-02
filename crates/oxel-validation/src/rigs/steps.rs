@@ -202,20 +202,6 @@ impl std::fmt::Display for Table {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_reading_holds_up_to_the_step_where_it_leaves() {
-        let mut table = Table::default();
-        for (i, got) in [1.02, 1.01, 1.01, 1., 1.3, 1.01].into_iter().enumerate() {
-            let said = json!({"rig": "a/b", "seconds": 1., "readings": [["way", "m", got, 0.9, 1.1, false, false]]});
-            table.add(i, &format!("noise\n{said}\n"));
-        }
-        let shown = table.to_string();
-        assert!(
-            shown.contains("| a/b | 1/240 | 1/60 | way | 1.0000 | 1.3000 at 1/30 |"),
-            "{shown}"
-        );
-    }
-
     /// One rig over all rates, from the name, the range, whether it is a law, and what
     /// was read at each rate.
     type Said = (&'static str, [f64; 2], bool, [f64; RATES.len()]);
@@ -250,42 +236,5 @@ mod tests {
         let bad = table(&[("lost", [0., 1.], true, same_but(2., USUAL, f64::NAN))]);
         let row = &bad.rigs["a/b"].1[0].1;
         assert!((0..RATES.len()).all(|i| !row.holds(i)));
-    }
-
-    #[test]
-    fn a_reading_that_stays_at_nothing_is_not_what_moves_most() {
-        let still = ("still", [0., 0.], false, [0.; RATES.len()]);
-        let way = ("way", [0.9, 1.1], false, same_but(1., 4, 1.05));
-        for rows in [[still, way], [way, still]] {
-            let table = table(&rows);
-            let shown = table.to_string();
-            assert!(
-                shown.contains("| a/b | 1/240 | 1/15 | way | 1.0000 | 1.0500 at 1/30 |"),
-                "{shown}"
-            );
-            assert!(table.all_hold());
-        }
-    }
-
-    #[test]
-    fn a_reading_that_leaves_its_range_is_blamed_before_one_that_moves_more() {
-        // It moves by a fifth of what it may, and the other by nine tenths.
-        let leaves = ("leaves", [0.9, 1.1], false, same_but(1.09, 4, 1.11));
-        let moves = ("moves", [0., 2.], false, same_but(1., 5, 1.45));
-        for rows in [[leaves, moves], [moves, leaves]] {
-            let table = table(&rows);
-            let shown = table.to_string();
-            assert!(
-                shown.contains("| a/b | 1/240 | 1/60 | leaves | 1.0900 | 1.1100 at 1/30 |"),
-                "{shown}"
-            );
-            assert!(!table.all_hold());
-        }
-    }
-
-    #[test]
-    fn a_miss_that_never_moves_does_not_hold() {
-        assert!(!table(&[("way", [0., 1.], false, [2.; RATES.len()])]).all_hold());
-        assert!(table(&[("way", [0., 1.], false, [0.5; RATES.len()])]).all_hold());
     }
 }

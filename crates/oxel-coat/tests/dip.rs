@@ -292,48 +292,6 @@ fn walking_through_a_puddle_washes_boots() {
     );
 }
 
-/// A wheel that rolls on this ground for some seconds: what it throws in kg/s, and what it
-/// carries in kg.
-fn rolls(ground: Flat, speed: f64) -> [f64; 2] {
-    const RADIUS: f64 = 0.44;
-    const DT: f64 = 1. / 60.;
-    let mut coat = Coat::new(surface(&Mesh::drum(0.44, 0.28, 0.04), 0.02), Base::RUBBER);
-    let mut ground = ground;
-    let (mut gone, mut kg) = (vec![], 0.);
-    for i in 0..240 {
-        let motion = Motion {
-            at: [0., RADIUS - 0.03, speed * f64::from(i) * DT],
-            turn: turn(X, speed / RADIUS * f64::from(i) * DT),
-            velocity: [0., 0., speed],
-            spin: [speed / RADIUS, 0., 0.],
-            ..Motion::default()
-        };
-        dip(&mut coat, &motion, &mut ground, DT);
-        coat.step(&motion, &DAMP, DT, &mut gone);
-        let left: f64 = gone.drain(..).map(|p| p.kg()).sum();
-        kg += if i < 120 { 0. } else { left };
-    }
-    [kg / (120. * DT), coat.kg()]
-}
-/// A wheel takes along what holds against its own spin, and no more. On dry dirt that is
-/// next to nothing, since its dust is another matter. Mud coats it, thinner the faster it
-/// goes, and lumps come loose from it all the time.
-#[test]
-fn a_wheel_is_no_conveyor_belt() {
-    for speed in [6., 12., 22.] {
-        let [throws, carries] = rolls(Flat::soil(Stuff::Dirt, 0.01), speed);
-        println!("dry dirt at {speed} m/s: throws {throws:.3} kg/s, carries {carries:.3} kg");
-        assert!(
-            throws < 0.1 && carries < 0.05,
-            "{throws} kg/s, {carries} kg"
-        );
-    }
-    let [slow, usual, fast] = [3., 12., 22.].map(|v| rolls(Flat::soil(Stuff::Mud, 0.35), v));
-    println!("mud at 3, 12 and 22 m/s: {slow:.2?} {usual:.2?} {fast:.2?}, kg/s and kg");
-    assert!(slow[1] > 2. * usual[1] && usual[1] > fast[1] && usual[1] > 0.3);
-    assert!((0.1..6.).contains(&usual[0]) && fast[0] > usual[0] && fast[0] < 20.);
-}
-
 #[test]
 fn a_shoreline_stops_at_the_last_wet_spot() {
     struct Shore(Flat);

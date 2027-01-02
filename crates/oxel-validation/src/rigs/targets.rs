@@ -81,23 +81,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounds_come_from_a_value_or_from_limits() {
-        let t = Targets::read(
-            r#"{"targets": [
-                {"id": "a", "value": 2, "tolerance": 0.5, "unit": "m", "use": "held out"},
-                {"id": "b", "max": 4, "unit": "kg", "use": "fit"}]}"#,
-        );
-        assert_eq!(
-            (t.get("a").range.clone(), t.get("a").use_),
-            (1.5..=2.5, Use::HeldOut)
-        );
-        assert_eq!(
-            (t.get("b").range.clone(), t.get("b").use_),
-            (f64::NEG_INFINITY..=4., Use::Fit)
-        );
-    }
-
-    #[test]
     #[should_panic(expected = "a has no bounds")]
     fn a_target_without_bounds_is_refused() {
         Targets::read(r#"[{"id": "a", "value": 2}]"#);

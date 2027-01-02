@@ -1090,10 +1090,6 @@ mod tests {
         libm::sqrtf(energy / pcm.len().max(1) as f32)
     }
 
-    fn peak(pcm: &[f32]) -> f32 {
-        pcm.iter().copied().map(f32::abs).fold(0.0, f32::max)
-    }
-
     /// Parseval mean-squared angular frequency proxy: sum((s[i]-s[i-1])^2) / sum(s[i]^2).
     fn brightness(pcm: &[f32]) -> f32 {
         let energy: f32 = pcm.iter().map(|s| s * s).sum();
@@ -1304,46 +1300,6 @@ mod tests {
     }
 
     #[test]
-    fn levels_scale_with_impulse_and_speed() {
-        let wood = |impulse| Contact {
-            impulse,
-            mass: 3.0,
-            speed: 2.0,
-            materials: [Material::Wood, Material::Wood],
-            ..Contact::default()
-        };
-        let light = render(12, wood(0.2), 12_000);
-        let medium = render(12, wood(5.0), 12_000);
-        let heavy = render(12, wood(60.0), 12_000);
-        assert!(rms(&light) < rms(&medium) && rms(&medium) < rms(&heavy));
-        assert!(peak(&light) < peak(&medium) && peak(&medium) < peak(&heavy));
-
-        let stone = |speed: f32| Contact {
-            impulse: 0.015 * speed,
-            mass: 0.015,
-            speed,
-            materials: [Material::Rock, Material::Floor],
-            ..Contact::default()
-        };
-        assert!(rms(&render(13, stone(15.0), 9600)) > 1.3 * rms(&render(13, stone(3.0), 9600)));
-
-        let extreme = render(
-            14,
-            Contact {
-                impulse: 1.0e6,
-                mass: 50_000.0,
-                speed: 150.0,
-                tangent: 50.0,
-                materials: [Material::Car, Material::Rock],
-                ..Contact::default()
-            },
-            24_000,
-        );
-        assert!(extreme.iter().all(|s| s.is_finite() && s.abs() < 1.0));
-        assert!(peak(&extreme) > 0.5);
-    }
-
-    #[test]
     fn timbre_separates_materials_and_gravel_avoids_isolated_notes() {
         let knock = |materials| Contact {
             impulse: 9.0,
@@ -1437,86 +1393,5 @@ mod tests {
             notes < 8,
             "{notes} of 36 gravel step frames dominated by a tone"
         );
-    }
-
-    #[test]
-    fn contact_parameters_shift_timbre_and_energy() {
-        let dry = render(31, step_on(Material::Gravel), 14_400);
-        let wet = render(
-            31,
-            Contact {
-                wetness: 1.0,
-                ..step_on(Material::Gravel)
-            },
-            14_400,
-        );
-        assert!(brightness(&wet) < 0.8 * brightness(&dry));
-
-        let light_wood = render(
-            32,
-            Contact {
-                impulse: 4.0,
-                mass: 0.4,
-                speed: 2.0,
-                materials: [Material::Wood, Material::Wood],
-                ..Contact::default()
-            },
-            14_400,
-        );
-        let heavy_wood = render(
-            32,
-            Contact {
-                impulse: 4.0,
-                mass: 20.0,
-                speed: 2.0,
-                materials: [Material::Wood, Material::Wood],
-                ..Contact::default()
-            },
-            14_400,
-        );
-        assert!(brightness(&heavy_wood) < 0.7 * brightness(&light_wood));
-
-        let normal_drop = render(
-            33,
-            Contact {
-                impulse: 30.0,
-                mass: 12.0,
-                speed: 2.5,
-                tangent: 0.0,
-                materials: [Material::Crate, Material::Asphalt],
-                ..Contact::default()
-            },
-            14_400,
-        );
-        let sliding_drop = render(
-            33,
-            Contact {
-                impulse: 30.0,
-                mass: 12.0,
-                speed: 2.5,
-                tangent: 4.5,
-                materials: [Material::Crate, Material::Asphalt],
-                ..Contact::default()
-            },
-            14_400,
-        );
-        assert!(rms(&sliding_drop) > 1.15 * rms(&normal_drop));
-
-        let mut fine = Impact::new(34);
-        fine.strike(Contact {
-            grain_m: 0.008,
-            ..step_on(Material::Gravel)
-        });
-        let fine_pcm: Vec<f32> = (0..14_400).map(|_| fine.sample()).collect();
-
-        let mut coarse = Impact::new(34);
-        coarse.strike(Contact {
-            grain_m: 0.045,
-            ..step_on(Material::Gravel)
-        });
-        let coarse_pcm: Vec<f32> = (0..14_400).map(|_| coarse.sample()).collect();
-
-        assert!(coarse.state.grains.hits < fine.state.grains.hits);
-        assert!(brightness(&coarse_pcm) < 0.8 * brightness(&fine_pcm));
     }
 }

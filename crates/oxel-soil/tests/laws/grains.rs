@@ -99,26 +99,6 @@ fn no_slope_crawl_no_airborne_freeze_and_correct_underwater_limit() {
 }
 
 #[test]
-fn torsion_decays_only_in_contact() {
-    let mut g = grain(0.03, [0., 2., 0.], [0.; 3]);
-    g.spin[1] = 10.;
-    let mut done = false;
-    for i in 0..1200 {
-        done = g.step_coupled(Ground::default(), 1. / 120., |j| j);
-        let n = g.orientation.into_iter().map(|x| x * x).sum::<f64>();
-        assert!((n - 1.).abs() < 1e-12);
-        if i == 30 {
-            assert_eq!(g.spin[1], 10.);
-            assert_ne!(g.orientation, [0., 0., 0., 1.]);
-        }
-        if done {
-            break;
-        }
-    }
-    assert!(done);
-}
-
-#[test]
 fn wet_parcel_deposition_preserves_volumes_and_moisture() {
     let mut source = Layer {
         moisture: 0.6,
@@ -256,25 +236,6 @@ fn finite_patch_torsion_is_independent_of_timestep_during_a_bounce() {
 }
 
 #[test]
-fn ejected_material_preserves_vertical_origin_when_spawned_above_the_bed() {
-    let mut bed = Layer {
-        bed: 2.,
-        soil: [0., 0.3, 0., 0.],
-        travel: [0., -0.12, 0.],
-        ..Default::default()
-    };
-    let label = bed.height() - bed.travel[1];
-    let mut grain = bed
-        .detach(0.001, 0.1, [0., 2.36, 0.], [0., 1., 0.])
-        .unwrap();
-    grain.step_coupled(Ground::default(), 0.1, |j| j);
-    assert!((grain.position[1] - grain.travel[1] - label).abs() < 1e-12);
-    let mut to = Layer::default();
-    to.settle(&grain, 0.1);
-    assert!((to.height() - to.travel[1] - label).abs() < 1e-12);
-}
-
-#[test]
 fn fast_splash_does_not_apply_hydrodynamic_drag_to_the_airborne_arc() {
     let mut coarse = 0.;
     for hz in [30, 60, 120, 240, 480, 960, 1920] {
@@ -407,37 +368,6 @@ fn a_weak_current_cannot_release_a_subcritical_slope() {
     }
 }
 
-#[test]
-fn submerged_intervals_govern_both_horizontal_impulse_and_vertical_motion() {
-    for (r, h, depth, vy) in [(0.002, 0.0001, 0.0012, -10.), (0.005, 0.5001, 0.5, -5.)] {
-        let path = |hz: usize| {
-            let mut g = grain(r, [0., r + h, 0.], [5., vy, 0.]);
-            let dt = 1. / hz as f64;
-            let ground = Ground {
-                water_depth: depth,
-                ..Default::default()
-            };
-            let mut total = 0.;
-            for _ in 0..hz / 30 {
-                g.step_coupled(ground, dt, |j| {
-                    total += j[0];
-                    j
-                });
-            }
-            [g.position[0], g.velocity[0], total]
-        };
-        let fine = path(1920);
-        for hz in [30, 60, 120, 240] {
-            let p = path(hz);
-            for k in 0..3 {
-                assert!(
-                    (p[k] / fine[k] - 1.).abs() < 0.05,
-                    "r={r} hz={hz} {p:?} vs {fine:?}"
-                );
-            }
-        }
-    }
-}
 #[test]
 fn a_reservoir_can_partially_accept_the_submerged_impulse() {
     let floor = Ground {

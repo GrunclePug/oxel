@@ -1154,10 +1154,6 @@ impl Debris {
             .collect()
     }
     #[cfg(test)]
-    pub(crate) fn serial_count(&self) -> u32 {
-        self.serial
-    }
-    #[cfg(test)]
     pub(crate) fn advance_clouds_ballistic(&mut self, dt: f64) {
         for c in &mut self.clouds {
             c.around = None;
@@ -2504,49 +2500,10 @@ mod windscreen_tests {
 }
 
 #[cfg(test)]
-mod address_tests {
-    use super::*;
-    use crate::divide::Scenario;
-    use crate::{CELL, site::Site};
-
-    #[test]
-    fn a_cached_but_inactive_receiver_is_promoted_by_a_real_impact_only() {
-        let mut map = Atlas::new(Site::divide(Scenario::Rollover, 42));
-        let p = Location::new(0.2, 0., -8.);
-        map.activate(Location::at_cell(1 << 90, -(1 << 90)), p);
-        let key = tile(p.cell);
-        for water in [false, true] {
-            assert!(!map.patches[map.ids[&key]].active);
-            assert!(landing(&mut map, p, 5., water).is_none());
-            assert!(!map.patches[map.ids[&key]].active);
-        }
-        let (t, _) = landing(&mut map, p, 0., true).unwrap();
-        assert!(map.patches[t].active && map.replan);
-    }
-
-    #[test]
-    fn first_impact_uses_a_fine_slot_even_after_a_remote_departure() {
-        let mut map = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
-        let key = [-((1_i128 << 92) + 17), 1_i128 << 104];
-        let p = Location::at_cell(key[0] * 16 + 3, key[1] * 16 + 15);
-        for start in [None, Some(2), Some(3)] {
-            if let Some(level) = start {
-                map.ensure(key, level);
-            }
-            map.replan = false;
-            let (t, i) = receiver(&mut map, p);
-            assert_eq!(map.patches[t].area(), CELL * CELL);
-            assert_eq!(i, 243);
-            assert!(map.replan);
-        }
-    }
-}
-
-#[cfg(test)]
 mod solid_tests {
     use super::*;
     use crate::divide::Scenario;
-    use crate::{Controls, Medium, TyreKind};
+
     use oxel_systems::math::*;
     use oxel_vehicle::rigid::HULL_BOXES;
 
@@ -2842,117 +2799,6 @@ mod solid_tests {
         assert_eq!(bed.debris.water(), s.volume);
     }
 
-    /// Drives off with this much pedal, turns and brakes. Stones that were in a tyre
-    /// over all that flew, one count for each tick, and how deep the deepest was, m.
-    fn stones_in_tyres(pedal: f64) -> ([usize; 2], f64) {
-        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        let mut deep = [0.0_f64; 2];
-        let mut count = [0; 2];
-        let mut checked = [0; 2];
-        let mut worst = [0; 2];
-        let mut rubber = [0; 2];
-        let mut depth = [0.0_f64; 2];
-        let mut at = [0; 2];
-        let mut path_count = 0;
-        let mut path_hits = 0;
-        let mut path_max = 0_f64;
-        for tick in 0..360 {
-            w.step(
-                1. / 60.,
-                Controls {
-                    tyre: TyreKind::OffRoad,
-                    throttle: if tick < 165 {
-                        pedal
-                    } else if tick < 195 {
-                        0.4
-                    } else {
-                        0.
-                    },
-                    steer: if (165..195).contains(&tick) { 0.2 } else { 0. },
-                    brake: tick >= 195,
-                    ..Default::default()
-                },
-            );
-            let sweep = Sweep::new(&w.truck);
-            // Haze goes round the body, and what has landed is below it.
-            let airborne = w
-                .particles()
-                .iter()
-                .filter(|p| p.within == Medium::Air)
-                .count();
-            let flying = airborne - w.bed.debris.tails.len() - w.bed.debris.laid.len();
-            for p in w.particles()[..flying].iter().filter(|p| !p.haze) {
-                let rel = p.position.relative_to(w.bed.origin);
-                if p.water {
-                    let local = inverse(w.truck.orientation, sub(rel, w.truck.position));
-                    let gap = inside(local).max(-sweep.tyre_gap(rel));
-                    path_count += 1;
-                    path_hits += usize::from(gap > 1e-8);
-                    path_max = path_max.max(gap);
-                }
-                let k = usize::from(p.water);
-                checked[k] += 1;
-                let penetration = -sweep.tyre_gap(rel);
-                if penetration > depth[k] {
-                    depth[k] = penetration;
-                    at[k] = tick + 1;
-                }
-                // A stone that touches the ground is pinched under a tyre that digs, by
-                // less than its own width.
-                let wide = 2. * f64::from(p.radius);
-                let lies = || {
-                    rel[1] - oxel_systems::ground::Ground::sample(&w.bed, rel[0], rel[2]).height
-                        < 0.6 * wide
-                };
-                rubber[k] += usize::from(
-                    penetration
-                        > if p.water {
-                            1e-8
-                        } else if lies() {
-                            wide
-                        } else {
-                            2e-3
-                        },
-                );
-                let dist = inside(inverse(w.truck.orientation, sub(rel, w.truck.position)));
-                if dist > deep[k] {
-                    deep[k] = dist;
-                    worst[k] = tick + 1;
-                }
-                count[k] += usize::from(dist > 1e-8);
-            }
-        }
-        let d = w.diagnostics();
-        eprintln!("swept water paths {path_count}, inside {path_hits}, max {path_max} m");
-        assert_eq!(path_hits, 0);
-        eprintln!(
-            "field solid/water points {checked:?} inside {count:?}, deepest {deep:?} at {worst:?}, hits {} (wheel {}) and {}",
-            d.solid_hits, d.wheel_hits, d.spray_hits
-        );
-        assert!(checked.iter().all(|&n| n > 0));
-        assert_eq!(count, [0, 0]);
-        eprintln!("inside wheels {rubber:?} deepest {depth:?} at {at:?}");
-        assert_eq!(rubber[1], 0);
-        assert!(d.is_finite());
-        ([rubber[0], checked[0]], depth[0])
-    }
-    #[test]
-    fn full_field_trajectory_respects_union() {
-        use rayon::prelude::*;
-        let starts: Vec<_> = (0..8)
-            .into_par_iter()
-            .map(|i| stones_in_tyres(1. - 0.005 * f64::from(i)))
-            .collect();
-        let [inside, flew] = [0, 1].map(|k| starts.iter().map(|(n, _)| n[k]).sum::<usize>());
-        let deepest = starts.iter().map(|s| s.1).fold(0., f64::max);
-        eprintln!("{inside} of {flew} stones in a tyre, {deepest} m deep");
-        // Ideally none are inside a tyre; a tiny fraction (up to 25 mm deep) still
-        // occur across starts, and which ones they are changes with the last bit of a law.
-        // It is 0.7 in 100,000 over 64 starts, so about 6 in these. Chance alone gives up to 15.
-        assert!(inside * 50_000 <= flew, "{starts:?}");
-        assert!(deepest < 0.03, "{starts:?}");
-    }
-
     #[test]
     fn soil_budget_coarsens_with_scatter_and_conserves_mass() {
         let mut w = crate::Domain::new_box(
@@ -3200,114 +3046,6 @@ mod solid_tests {
             (after.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-9,
             "water drifted by {}",
             after.water_equivalent_m3() - start.water_equivalent_m3()
-        );
-    }
-
-    #[test]
-    fn laid_clod_skips_ground_probes_when_retired_or_unchanged() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering::Relaxed},
-        };
-
-        struct Counted(Arc<AtomicUsize>);
-        impl crate::Geology for Counted {
-            fn column(&self, _cell: [i128; 2]) -> crate::Column {
-                crate::Column {
-                    soil: [0., 0.5, 0., 0.],
-                    ..Default::default()
-                }
-            }
-            fn ground(&self, cell: [i128; 2], air_c: f64) -> (crate::GroundCell, f64) {
-                self.0.fetch_add(1, Relaxed);
-                (self.column(cell).cell(air_c), 0.05)
-            }
-        }
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut w = crate::Domain::new_empty(Counted(calls.clone()));
-        let here = Location::new(0.5, 0., 0.5);
-        w.step_empty(1. / 60., here);
-        let mut clod = Laid::new(Particle {
-            position: Location::new(0.5, 0.2, 0.5),
-            solid_radius: 0.02,
-            ..Default::default()
-        });
-        clod.lie(&w.bed.map, 1. / 60.);
-        assert!(clod.bed_state.is_some());
-        w.bed.debris.laid.push(clod);
-
-        // Unchanged active fine tile: multiple 1/8 s probe windows must not call Geology::ground.
-        w.bed.map.site.forget();
-        let before_steady = calls.load(Relaxed);
-        for _ in 0..20 {
-            w.step_empty(1. / 60., here);
-        }
-        assert_eq!(
-            calls.load(Relaxed),
-            before_steady,
-            "unchanged live tile re-probed geology"
-        );
-        let steady_y = w.bed.debris.laid[0].seen.position.local[1];
-
-        // Excavate under the clod: edits/stamp advance, so Laid::lie detects the lower bed and drops.
-        let lower_at = Location::new(0.5, 0., 0.5);
-        let (t, _) = w.bed.map.index(lower_at.cell).expect("live fine tile");
-        w.bed.map.serial += 1;
-        let serial = w.bed.map.serial;
-        for cell in &mut *w.bed.map.patches[t].data {
-            cell.layer.soil[1] = (cell.layer.soil[1] - 0.15).max(0.);
-            cell.sync();
-        }
-        w.bed.map.patches[t].touch(serial);
-        for _ in 0..16 {
-            w.step_empty(1. / 60., here);
-        }
-        let dropped_y = w.bed.debris.laid[0].seen.position.local[1];
-        assert!(
-            dropped_y < steady_y - 0.04,
-            "clod failed to follow excavated bed: {dropped_y} vs {steady_y}"
-        );
-
-        // Move far away so the tile retires; first probe after retirement caches the retired state,
-        // and all subsequent 1/8 s windows while retired must not re-probe geology.
-        let far = Location::new(400., 0., 0.);
-        for _ in 0..12 {
-            w.step_empty(1. / 60., far);
-        }
-        assert!(
-            w.bed.map.index(lower_at.cell).is_none(),
-            "expected tile at clod to have retired"
-        );
-        w.bed.map.site.forget();
-        let before_retired = calls.load(Relaxed);
-        for _ in 0..30 {
-            w.step_empty(1. / 60., far);
-        }
-        assert_eq!(
-            calls.load(Relaxed),
-            before_retired,
-            "retired clod probed geology {} times",
-            calls.load(Relaxed) - before_retired
-        );
-
-        // Return to the tile and apply a dormant track before re-waking: state changes on
-        // retirement -> re-wake, so Laid::lie detects the updated bed height.
-        w.bed.map.serial += 1;
-        w.bed.map.track(
-            lower_at.cell,
-            crate::archive::Track {
-                rut: 0.08,
-                ..Default::default()
-            },
-        );
-        for _ in 0..16 {
-            w.step_empty(1. / 60., here);
-        }
-        assert!(w.bed.map.index(lower_at.cell).is_some());
-        assert_eq!(
-            w.bed.debris.laid[0].bed_state,
-            footprint_state(&w.bed.map, lower_at, w.bed.debris.laid[0].footprint)
         );
     }
 

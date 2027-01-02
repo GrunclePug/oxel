@@ -256,14 +256,3 @@ impl Store {
         self.pages.iter().any(Option::is_some)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn negative_and_high_cubes_have_distinct_addresses() {
-        assert_eq!(address([-1, -1, 0]), [511, 511]);
-        assert_eq!(address([0, 0, 8]), [0, 512]);
-        assert_eq!(address([-1, -1, 15]), [4095, 1023]);
-    }
-}

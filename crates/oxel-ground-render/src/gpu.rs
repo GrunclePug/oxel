@@ -3,13 +3,15 @@
 use anyhow::{Context, Result};
 use std::{
     sync::{
-        Arc, Condvar, Mutex, PoisonError, Weak,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::available_parallelism,
     time::{Duration, Instant},
 };
 use wgpu::*;
+
+use crate::make::{self, Raster, UNIFORM, buffer_entry};
 
 mod cache;
 pub use cache::{PipelineBuild, PipelineWatch};
@@ -44,33 +46,22 @@ pub const MIRROR: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Written into the motion target when a pixel has no known place in the last frame.
 pub const MOTION_UNKNOWN: f32 = 1e30;
 /// Colour targets of the optional 1-sample G-buffer pass: lit colour, motion, normal, base colour + roughness, mirror weight + mode.
-pub const GBUFFER_TARGETS: [Option<ColorTargetState>; 5] = [
-    Some(ColorTargetState {
-        format: HDR,
-        blend: None,
-        write_mask: ColorWrites::ALL,
-    }),
-    Some(ColorTargetState {
-        format: MOTION,
-        blend: None,
-        write_mask: ColorWrites::ALL,
-    }),
-    Some(ColorTargetState {
-        format: GBUFFER,
-        blend: None,
-        write_mask: ColorWrites::ALL,
-    }),
-    Some(ColorTargetState {
-        format: GBUFFER,
-        blend: None,
-        write_mask: ColorWrites::ALL,
-    }),
-    Some(ColorTargetState {
-        format: MIRROR,
-        blend: None,
-        write_mask: ColorWrites::ALL,
-    }),
-];
+pub const GBUFFER_TARGETS: [Option<ColorTargetState>; 5] = {
+    const fn whole(format: TextureFormat) -> Option<ColorTargetState> {
+        Some(ColorTargetState {
+            format,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })
+    }
+    [
+        whole(HDR),
+        whole(MOTION),
+        whole(GBUFFER),
+        whole(GBUFFER),
+        whole(MIRROR),
+    ]
+};
 /// Whether a motion vector from the [`MOTION`] target is known (not [`MOTION_UNKNOWN`]).
 pub fn motion_known(v: [f32; 2]) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[0].abs() < 1e20 && v[1].abs() < 1e20
@@ -82,16 +73,14 @@ pub(crate) const FLOAT: TextureSampleType = TextureSampleType::Float { filterabl
 
 /// Creates the surface and device from the same instance, including any
 /// Vulkan extensions registered for reconstruction at application startup.
-#[cfg_attr(not(feature = "dlss"), derive(Default))]
 pub struct Driver {
-    instance: Instance,
-    #[cfg(feature = "dlss")]
+    pub instance: Instance,
     dlss: bool,
 }
 
-#[cfg(feature = "dlss")]
 impl Default for Driver {
     fn default() -> Self {
+        #[cfg(feature = "dlss")]
         if let Some(instance) = crate::dlss::instance() {
             return Self {
                 instance,
@@ -107,17 +96,12 @@ impl Driver {
     pub fn native() -> Self {
         Self {
             instance: Instance::default(),
-            #[cfg(feature = "dlss")]
             dlss: false,
         }
     }
 
-    pub fn instance(&self) -> &Instance {
-        &self.instance
-    }
-
     pub fn open(&self, surface: Option<&Surface<'_>>) -> Result<Gpu> {
-        Gpu::open(&self.instance, surface, Some(self))
+        Gpu::open(&self.instance, surface, self.dlss)
     }
 }
 
@@ -154,6 +138,10 @@ pub struct Compiling {
     done: AtomicU32,
     since: Mutex<Instant>,
 }
+/// What is behind a lock, also after a panic of somebody who held it.
+pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
 impl Compiling {
     fn on(cores: usize) -> Arc<Self> {
         Arc::new(Self {
@@ -167,7 +155,7 @@ impl Compiling {
     /// So many more are to come. The time counts from the first one on that had to wait
     /// for no other.
     pub fn expect(&self, count: u32) {
-        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut since = held(&self.since);
         let asked = self.asked.fetch_add(count, Ordering::Relaxed);
         if self.done.load(Ordering::Relaxed) >= asked {
             *since = Instant::now();
@@ -176,7 +164,7 @@ impl Compiling {
     /// How many are done of how many, and for how long that has been going on.
     pub fn now(&self) -> (u32, u32, Duration) {
         let asked = self.asked.load(Ordering::Relaxed);
-        let since = *self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        let since = *held(&self.since);
         let done = self.done.load(Ordering::Relaxed).min(asked);
         (done, asked, since.elapsed())
     }
@@ -186,34 +174,26 @@ impl Compiling {
         struct Core<'a>(&'a Compiling);
         impl Drop for Core<'_> {
             fn drop(&mut self) {
-                *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                *held(&self.0.free) += 1;
                 self.0.freed.notify_one();
                 self.0.done.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
         *self
             .freed
-            .wait_while(free, |free| *free == 0)
+            .wait_while(held(&self.free), |free| *free == 0)
             .unwrap_or_else(PoisonError::into_inner) -= 1;
         let _core = Core(self);
         make()
     }
 }
-fn cores() -> usize {
-    available_parallelism().map_or(1, usize::from)
-}
 
 impl Gpu {
     pub fn new(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Self> {
-        Self::open(instance, surface, None)
+        Self::open(instance, surface, false)
     }
 
-    fn open(
-        instance: &Instance,
-        surface: Option<&Surface<'_>>,
-        _driver: Option<&Driver>,
-    ) -> Result<Self> {
+    fn open(instance: &Instance, surface: Option<&Surface<'_>>, dlss: bool) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
             power_preference: PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -231,35 +211,33 @@ impl Gpu {
             ..Default::default()
         };
         let open = |rays: bool| {
+            // Measurements use the first two, and deep prints are cheaper with the third.
             let mut wanted = Features::TIMESTAMP_QUERY
                 | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-                | Features::SHADER_EARLY_DEPTH_TEST;
-            wanted |= Features::INDIRECT_FIRST_INSTANCE | Features::PIPELINE_CACHE;
-            wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
+                | Features::SHADER_EARLY_DEPTH_TEST
+                | Features::INDIRECT_FIRST_INSTANCE
+                | Features::PIPELINE_CACHE;
             // Adjacent window pixels may share a ground sample.
-            wanted.set(Features::SUBGROUP, rays);
-            DeviceDescriptor {
+            wanted.set(Features::EXPERIMENTAL_RAY_QUERY | Features::SUBGROUP, rays);
+            let plain = DeviceDescriptor {
                 label: Some("Terrain"),
-                // Measurements use the first, and deep prints are cheaper with the second.
-                // All only where they exist.
                 required_features: adapter.features() & wanted,
                 // WebGPU promises 16. Vulkan, Metal and Direct3D 12 have at least 31.
-                required_limits: if rays {
-                    Limits {
-                        max_sampled_textures_per_shader_stage: 29,
-                        max_storage_buffers_per_shader_stage: 10,
-                        ..limits.clone()
-                    }
-                    .using_minimum_supported_acceleration_structure_values()
-                } else {
-                    limits.clone()
-                },
-                experimental_features: if rays {
-                    oxel_experimental::ray_query_opt_in()
-                } else {
-                    ExperimentalFeatures::disabled()
-                },
+                required_limits: limits.clone(),
                 ..Default::default()
+            };
+            if !rays {
+                return plain;
+            }
+            DeviceDescriptor {
+                required_limits: Limits {
+                    max_sampled_textures_per_shader_stage: 29,
+                    max_storage_buffers_per_shader_stage: 10,
+                    ..limits.clone()
+                }
+                .using_minimum_supported_acceleration_structure_values(),
+                experimental_features: oxel_experimental::ray_query_opt_in(),
+                ..plain
             }
         };
         let request = |rays| pollster::block_on(adapter.request_device(&open(rays)));
@@ -267,16 +245,17 @@ impl Gpu {
             .features()
             .contains(Features::EXPERIMENTAL_RAY_QUERY);
         #[cfg(feature = "dlss")]
-        let (extended, dlss) = if can_trace && _driver.is_some_and(|d| d.dlss) {
+        let (extended, dlss) = if can_trace && dlss {
             crate::dlss::device(&adapter, &open(true))
         } else {
             (None, None)
         };
         #[cfg(not(feature = "dlss"))]
-        let extended = None;
+        let (extended, _) = (None, dlss);
         let traced = extended.or_else(|| can_trace.then(|| request(true).ok()).flatten());
         let rays = traced.is_some();
         let (device, queue) = traced.map_or_else(|| request(false), Ok)?;
+        let cores = available_parallelism().map_or(1, usize::from);
         Ok(Self {
             cache: cache::Binding::register(&device),
             #[cfg(feature = "dlss")]
@@ -290,20 +269,21 @@ impl Gpu {
             closing: Arc::default(),
             scans: Arc::default(),
             // The window and the rest of the machine go on meanwhile.
-            compiling: Compiling::on(cores().saturating_sub(2)),
-            aside: Compiling::on(cores() / 4),
+            compiling: Compiling::on(cores.saturating_sub(2)),
+            aside: Compiling::on(cores / 4),
         })
     }
     /// Whether this device can request NVIDIA Ray Reconstruction.
     pub fn supports_ray_reconstruction(&self) -> bool {
         #[cfg(feature = "dlss")]
-        {
-            self.dlss.is_some()
-        }
+        return self.dlss.is_some();
         #[cfg(not(feature = "dlss"))]
-        {
-            false
-        }
+        false
+    }
+    /// Whether the card can draw what it has picked itself.
+    pub(crate) fn indirect(&self) -> bool {
+        let features = self.device.features();
+        features.contains(Features::INDIRECT_FIRST_INSTANCE)
     }
     /// Counts the copies of it that are left. The driver crashes when a program ends while one of
     /// its threads still uses the card. A thread that outlives its maker needs a copy for that,
@@ -360,12 +340,12 @@ impl Gpu {
         let row_bytes = texture.width() * bytes_per_pixel;
         let height = texture.height();
         let pitch = row_bytes.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&BufferDescriptor {
-            label: Some("Frame readback"),
-            size: pitch as u64 * height as u64,
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let buffer = make::buffer(
+            &self.device,
+            "Frame readback",
+            pitch as u64 * height as u64,
+            BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
@@ -429,76 +409,34 @@ pub fn texture(
     format: TextureFormat,
     usage: TextureUsages,
 ) -> Texture {
-    device.create_texture(&TextureDescriptor {
-        label: Some(label),
-        size: Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-    })
+    make::image(device, label, [size[0], size[1], 1], [1, 1], format, usage)
 }
 
 pub fn uniform_entry(binding: u32) -> BindGroupLayoutEntry {
-    BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::VERTEX_FRAGMENT,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
+    buffer_entry(binding, ShaderStages::VERTEX_FRAGMENT, UNIFORM)
 }
 pub fn texture_entry(
     binding: u32,
     sample_type: TextureSampleType,
     view_dimension: TextureViewDimension,
 ) -> BindGroupLayoutEntry {
-    BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::FRAGMENT,
-        ty: BindingType::Texture {
-            sample_type,
-            view_dimension,
-            multisampled: false,
-        },
-        count: None,
-    }
+    let ty = BindingType::Texture {
+        sample_type,
+        view_dimension,
+        multisampled: false,
+    };
+    make::entry(binding, ShaderStages::FRAGMENT, ty)
 }
 pub fn sampler_entry(binding: u32, ty: SamplerBindingType) -> BindGroupLayoutEntry {
-    BindGroupLayoutEntry {
-        binding,
-        visibility: ShaderStages::FRAGMENT,
-        ty: BindingType::Sampler(ty),
-        count: None,
-    }
+    make::entry(binding, ShaderStages::FRAGMENT, BindingType::Sampler(ty))
 }
-pub fn group(
+pub fn group<const N: usize>(
     device: &Device,
     layout: &BindGroupLayout,
-    items: &[BindingResource<'_>],
+    items: &[BindingResource<'_>; N],
 ) -> BindGroup {
-    let entries: Vec<_> = items
-        .iter()
-        .enumerate()
-        .map(|(i, x)| BindGroupEntry {
-            binding: i as u32,
-            resource: x.clone(),
-        })
-        .collect();
-    device.create_bind_group(&BindGroupDescriptor {
-        label: None,
-        layout,
-        entries: &entries,
-    })
+    let entries: [_; N] = std::array::from_fn(|i| make::at(i as u32, items[i].clone()));
+    make::bound(device, None, layout, &entries)
 }
 
 pub struct Pipeline<'a> {
@@ -526,65 +464,29 @@ impl Pipeline<'_> {
         device: &Device,
         targets: &[(TextureFormat, Option<BlendState>)],
     ) -> RenderPipeline {
-        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some(self.label),
-            bind_group_layouts: self.layouts,
-            immediate_size: 0,
-        });
         let targets: Vec<_> = targets
             .iter()
-            .map(|&(format, blend)| {
-                Some(ColorTargetState {
-                    format,
-                    blend,
-                    write_mask: ColorWrites::ALL,
-                })
-            })
+            .map(|&(format, blend)| make::target(format, blend, ColorWrites::ALL))
             .collect();
-        let depth_stencil = self.depth.map(|compare| DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: Some(self.blend.is_none()),
-            depth_compare: Some(compare),
-            stencil: Default::default(),
-            bias: if self.fragment.is_none() {
-                DepthBiasState {
-                    constant: 2,
-                    slope_scale: 1.6,
-                    clamp: 0.,
-                }
-            } else {
-                Default::default()
-            },
-        });
-        Gpu::render_pipeline(
+        let compare = self.depth.unwrap_or(CompareFunction::Always);
+        let depth = make::depth(compare, self.blend.is_none(), self.fragment.is_none());
+        Raster {
+            module: self.shader,
+            label: self.label,
+            layouts: self.layouts,
+            vertex: self.vertex,
+            buffers: self.buffers,
+            fragment: self.fragment,
+            targets: &targets,
+            samples: self.samples,
+            compare,
+            writes: self.blend.is_none(),
+            cull: self.cull,
+        }
+        .over(
             device,
-            &RenderPipelineDescriptor {
-                label: Some(self.label),
-                layout: Some(&layout),
-                vertex: VertexState {
-                    module: self.shader,
-                    entry_point: Some(self.vertex),
-                    buffers: self.buffers,
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState {
-                    cull_mode: self.cull,
-                    ..Default::default()
-                },
-                depth_stencil,
-                multisample: MultisampleState {
-                    count: self.samples,
-                    ..Default::default()
-                },
-                fragment: self.fragment.map(|entry| FragmentState {
-                    module: self.shader,
-                    entry_point: Some(entry),
-                    targets: &targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            },
+            self.depth.map(|_| depth),
+            PrimitiveTopology::TriangleList,
         )
     }
 }
@@ -615,18 +517,12 @@ pub fn compute(
 }
 
 pub fn shader(device: &Device, label: &str, code: &[&str]) -> ShaderModule {
-    let joined;
-    let source = if let [source] = code {
-        *source
-    } else {
-        joined = code.join("\n");
-        &joined
-    };
+    let source = code.join("\n");
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: Some(label),
-        source: ShaderSource::Wgsl(source.into()),
+        source: ShaderSource::Wgsl(source.as_str().into()),
     });
-    cache::Binding::remember(device, &module, source);
+    cache::Binding::remember(device, &module, &source);
     module
 }
 
@@ -638,14 +534,8 @@ pub struct Stream {
 impl Stream {
     pub fn new(device: &Device, label: &'static str, usage: BufferUsages) -> Self {
         let usage = usage | BufferUsages::COPY_DST;
-        let buffer = device.create_buffer(&BufferDescriptor {
-            label: Some(label),
-            size: 256,
-            usage,
-            mapped_at_creation: false,
-        });
         Self {
-            buffer,
+            buffer: make::buffer(device, label, 256, usage),
             label,
             usage,
         }
@@ -654,12 +544,8 @@ impl Stream {
         if bytes as u64 <= self.buffer.size() {
             return false;
         }
-        self.buffer = device.create_buffer(&BufferDescriptor {
-            label: Some(self.label),
-            size: bytes.next_power_of_two() as u64,
-            usage: self.usage,
-            mapped_at_creation: false,
-        });
+        let size = bytes.next_power_of_two() as u64;
+        self.buffer = make::buffer(device, self.label, size, self.usage);
         true
     }
     pub fn write(&mut self, gpu: &Gpu, data: &[u8]) {

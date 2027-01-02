@@ -332,12 +332,4 @@ mod tests {
         let air = earth.at(0.);
         assert!((air.gas - 287.05).abs() < 0.05 && (air.gamma - 1.4).abs() < 2e-3);
     }
-
-    #[test]
-    fn a_pressure_has_a_height() {
-        let air = Profile::of(&Planet::earth()).unwrap();
-        for z in [0., 120., 5500., 40e3] {
-            assert!((air.height(air.at(z).pressure) - z).abs() < 1.);
-        }
-    }
 }

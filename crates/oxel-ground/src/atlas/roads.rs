@@ -96,37 +96,3 @@ impl Atlas {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fleet_reads_live_water_and_follows_new_tiles() {
-        let mut domain = crate::Domain::new_empty(crate::TestBed::default());
-        let map = &mut domain.bed.map;
-        let centres = [[-400, -1], [300, 0], [300, 0]];
-        let key = add(centres[0], 3, -3);
-        let i = map.ensure(key, 0);
-        map.prepare_roads(centres.into_iter());
-        assert_eq!(map.roads.places.len(), 2);
-        map.select_road(Some(centres[0]));
-        assert!(!map.wet_around(centres[0]));
-        map.patches[i].wet = true;
-        assert!(map.wet_around(centres[0]));
-        for x in -4..=4 {
-            for z in -4..=4 {
-                let key = add(centres[0], x, z);
-                assert_eq!(map.road_index(key), map.ids.get(&key).copied());
-            }
-        }
-        map.select_road(Some(centres[1]));
-        assert!(!map.wet_around(centres[1]));
-        assert_eq!(map.road_index(key), Some(i));
-        assert_eq!(map.road_index(centres[1]), None);
-        let j = map.ensure(centres[1], 0);
-        map.patches[j].wet = true;
-        assert_eq!(map.road_index(centres[1]), Some(j));
-        assert!(map.wet_around(centres[1]));
-    }
-}

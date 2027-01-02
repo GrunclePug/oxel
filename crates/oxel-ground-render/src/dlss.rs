@@ -3,7 +3,9 @@ mod guides;
 #[cfg(test)]
 mod tests;
 use crate::{
-    Gpu, HDR, Lens, Meter, Screen, Settings, Upscale, camera, gpu::texture, targets::Gbuffer,
+    Gpu, HDR, Lens, Meter, Screen, Settings, Upscale, camera,
+    gpu::texture,
+    targets::{Gbuffer, copy, pass},
 };
 use anyhow::{Result, ensure};
 use dlss_wgpu::{
@@ -228,14 +230,8 @@ impl Camera {
         let pipeline = runtime.guides(gpu)?.clone();
         let guides = guides::Guides::new(device, pipeline, size);
         let image = |name, size, usage| {
-            texture(
-                device,
-                name,
-                size,
-                HDR,
-                TextureUsages::TEXTURE_BINDING | usage,
-            )
-            .create_view(&Default::default())
+            let usage = TextureUsages::TEXTURE_BINDING | usage;
+            texture(device, name, size, HDR, usage).create_view(&Default::default())
         };
         let opaque = image("DLSS opaque light", size, TextureUsages::COPY_DST);
         let reconstructed = image(
@@ -296,11 +292,7 @@ impl Camera {
     }
 
     pub fn before_transparency(&self, cmd: &mut CommandEncoder, light: &Texture) {
-        cmd.copy_texture_to_texture(
-            light.as_image_copy(),
-            self.opaque.texture().as_image_copy(),
-            light.size(),
-        );
+        copy(cmd, light, self.opaque.texture());
     }
 
     fn render(
@@ -348,14 +340,8 @@ impl Camera {
         if self.first {
             // NGX writes through Vulkan, outside wgpu's initialization tracking.
             // Otherwise the first wgpu read clears the just-reconstructed image.
-            drop(crate::targets::pass(
-                cmd,
-                meter,
-                "Initialize DLSS output",
-                Some(&self.reconstructed),
-                None,
-                true,
-            ));
+            let label = "Initialize DLSS output";
+            drop(pass(cmd, meter, label, &self.reconstructed, true));
         }
         let end = meter.start_commands(gpu, cmd, "DLSS Ray Reconstruction");
         let commands = match self.rr.render(params, cmd, &gpu.adapter) {

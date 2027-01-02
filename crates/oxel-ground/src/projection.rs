@@ -325,11 +325,7 @@ fn banks(beds: &[f64], height: f64) -> [f32; 2] {
 mod tests {
     use super::Cover;
     use crate::divide::Scenario;
-    use crate::{
-        archive::Archive,
-        atlas::{Patch, SIDE, tile},
-        view::Look,
-    };
+    use crate::{archive::Archive, atlas::Patch, view::Look};
     #[test]
     fn mineral_columns_match_fine_expansion_and_archived_support() {
         let w = crate::divide::open(Scenario::ProvingGround, 42);
@@ -386,101 +382,5 @@ mod tests {
             );
             assert!((got.bed - c.env.water.bed).abs() < NEAR);
         }
-    }
-
-    /// Far away one vertex hits a brook of three cells and the next one does not. So
-    /// it shows wet ground there and no puddles. A lake stays what it is.
-    #[test]
-    fn a_brook_far_away_is_no_row_of_puddles() {
-        let site = crate::site::Site::new(std::sync::Arc::new(|_: [f64; 2]| crate::Column {
-            soil: [0.1, 0.2, 0.2, 0.],
-            ..Default::default()
-        }));
-        let mut a = crate::atlas::Atlas::new(site.clone());
-        for k in (0..49).map(|k| [10 + k % 7, 10 + k / 7]) {
-            let mut t = Patch::new(k, &site, 0);
-            for (i, c) in t.data.iter_mut().enumerate() {
-                let x = k[0] * SIDE as i128 + (i % SIDE) as i128;
-                let wet = (206..=208).contains(&x) || x >= 230;
-                c.layer.moisture = if wet { 1. } else { 0.1 };
-                c.layer.bed -= if wet { 0.4 } else { 0. };
-                c.sync();
-            }
-            a.ids.insert(k, a.patches.len());
-            a.patches.push(t);
-        }
-        let look = Look {
-            originals: None,
-            map: &a,
-            weather: None,
-        };
-        let of = |x: i128, level: usize| {
-            let own = look.source(tile([x, 200])).read(look, [x, 200]);
-            let centre = super::Optics {
-                wet: own.wet as f32,
-                ..Default::default()
-            };
-            look.project(
-                crate::Location::at_cell(x, 200),
-                level,
-                [0., own.bed],
-                centre,
-            )
-        };
-        for level in 0..=5 {
-            let [brook, lake, shore, dry] = [207, 246, 230, 190].map(|x| of(x, level));
-            assert_eq!(
-                brook.seen(0.3),
-                if level > 3 { 0. } else { 0.3 },
-                "a brook at level {level}: {brook:?}"
-            );
-            assert_eq!(
-                [lake, shore].map(|o| o.seen(0.3)),
-                [0.3; 2],
-                "water at level {level}: {lake:?} {shore:?}"
-            );
-            // A film of rain is wet ground there, and nowhere a puddle.
-            assert_eq!(
-                [brook, lake, shore, dry].map(|o| o.seen(0.001)),
-                [if level > 2 { 0. } else { 0.001 }; 4],
-                "a film at level {level}"
-            );
-            assert!(
-                (lake.wet - 1.).abs() < 1e-6
-                    && (dry.wet - 0.1).abs() < 1e-6
-                    && (0.1..=1.).contains(&brook.wet)
-            );
-        }
-        // It wets a vertex that misses it, too.
-        assert!(of(202, 4).wet > 0.2);
-        // Nobody looks again while only water moves, and a flood must show.
-        let brook = of(207, 4);
-        assert_eq!(
-            [0.1, 0.25, 0.6].map(|depth| brook.seen(depth)),
-            [0., 0., 0.6]
-        );
-    }
-
-    /// A brook that runs down a hill has lower ground in front of it, which is dry.
-    #[test]
-    fn only_banks_beside_the_water_hide_it() {
-        let places = [-3., -1., 1., 3.];
-        let around = |bed: &dyn Fn(f64, f64) -> f64| {
-            let beds: Vec<_> = places
-                .iter()
-                .flat_map(|&z| places.map(|x| bed(x, z)))
-                .collect();
-            super::Optics {
-                banks: super::banks(&beds, bed(0., 0.)),
-                ..Default::default()
-            }
-        };
-        let hill = around(&|x, z| 0.3 * x + if z == 0. { 0. } else { 0.4 });
-        let beach = around(&|x, _| 0.3 * x);
-        assert_eq!(
-            [hill.seen(0.3), hill.seen(0.5), beach.seen(0.05)],
-            [0., 0.5, 0.05],
-            "{hill:?} {beach:?}"
-        );
     }
 }

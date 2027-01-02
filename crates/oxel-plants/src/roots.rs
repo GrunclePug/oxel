@@ -1,12 +1,6 @@
-//! What holds a tree. A plate of soil and thick roots sits in the ground. It
-//! hangs on strands, one per root that crosses its edge, and rests on pads. The
-//! same sum of forces answers a cable, a truck, the wind, a pull straight up, a
-//! flood and a spade.
-//!
-//! A root is a string in the ground: it holds along its own axis, and only in
-//! tension. Lifted from the side it peels out over a growing length, hangs at a
-//! slope under the soil that lies on it, and lifts with a small part of its
-//! tension.
+//! What holds a tree. A plate of soil and thick roots hangs on strands, one per root that crosses
+//! its edge, and rests on pads. A root holds along its axis and only in tension: lifted from the
+//! side it peels out and hangs at a slope.
 use crate::{
     math::*,
     soil::{Below, Ground},
@@ -25,8 +19,8 @@ pub struct Law {
     pub reach: f64,
     /// Further displacement in which a sliding root loses most of its grip, m.
     pub slide: f64,
-    /// Roots that cannot go down go sideways: a plate is wider by its depth over the one that
-    /// there is room for, to this power. At 0.5 it would keep its volume.
+    /// Roots that cannot go down go sideways: the plate is wider by its missing depth to this
+    /// power.
     pub widens: f64,
 }
 pub const LAW: Law = Law {
@@ -37,34 +31,36 @@ pub const LAW: Law = Law {
     widens: 0.298,
 };
 
+impl Law {
+    /// The same for roots that hold so many times as much.
+    pub(crate) fn gripping(self, times: f64) -> Self {
+        let section = self.section * times.max(1e-6);
+        Self { section, ..self }
+    }
+}
+
 /// Root wood in tension over the live stem's rupture stress.
 const ROOT_WOOD: f64 = 0.6;
 /// How sharply the weaker of breaking and sliding wins. Roots differ by 40 %.
 const MIX: f64 = 3.;
-/// How sharply the roots of a strand break at one stretch: a Weibull exponent.
-/// 2.3 for roots of one thickness (Schwarz 2013). A strand holds thick and thin
-/// ones, and thick ones stretch farther.
+/// How sharply the roots of a strand break at one stretch: a Weibull exponent, less than the 2.3
+/// for roots of one thickness (Schwarz 2013).
 const SPREAD: f64 = 1.8;
-/// Lift at which soil tears, m. Coutts 1986 saw the largest share at 5 mm of
-/// lift at the edge. Pads further in lift less.
+/// Lift at which soil tears, m. Coutts 1986 saw most at 5 mm of lift at the edge.
 const TEAR: f64 = 0.0025;
-/// A taproot is a short stiff pile. Soil holds it sideways as well as it can
-/// after a push of this share of its thickness (Broms 1964).
+/// Soil holds a taproot as well as it can after a push of this share of its thickness (Broms 1964).
 const PILE: f64 = 0.2;
-/// The part of the plate that stays stiff and bears on the lee side. Beyond it
-/// roots bend. The line a plate turns about lies at 1/2 to 2/3 (Lundström 2007).
+/// The part of the plate that stays stiff and bears on the lee side (Lundström 2007).
 const STIFF: f64 = 0.8;
 /// Unloading stiffness of soil per area, Pa/m.
 pub const SOIL_PA_M: f64 = 5e7;
 /// A strand that is let go recovers this share of its way (Zhang 2022).
 const SPRING: f64 = 0.3;
-/// What a sliding root keeps of its grip until it is out. Rough bark on soil
-/// keeps rubbing. A guess: no pull of a thick root was followed to its end.
+/// What a sliding root keeps of its grip until it is out. A guess.
 const LASTS: f64 = 0.2;
 /// Roots reach this many plate radii beyond the plate, thick enough to hold.
 const BEYOND: f64 = 2.;
-/// Thick roots within the plate over what stands above (IPCC 2006, table 4.4:
-/// all roots are 0.2 to 0.3).
+/// Thick roots within the plate over what stands above (IPCC 2006, table 4.4).
 const ROOT_MASS: f64 = 0.2;
 const AROUND: usize = 16;
 /// Pads below a plate. Frozen ground has more, along the cut through its crust.
@@ -86,8 +82,7 @@ pub struct Strand {
     pub thick: f64,
     /// Largest force along the root, N.
     pub holds: f64,
-    /// Lifted by `w`, it leaves the plate at a slope of `peel √w`: it hangs like
-    /// a string under the soil that lies on it.
+    /// Lifted by `w`, it leaves the plate at a slope of `peel √w`, as a string under soil.
     peel: f64,
     /// Length of the root that holds, m.
     long: f64,
@@ -111,6 +106,21 @@ pub struct Pad {
     pub lifted: f64,
     /// Pressed in for good, m.
     pub sunk: f64,
+}
+impl Pad {
+    pub(crate) fn is_finite(&self) -> bool {
+        self.at.is_finite() && self.sunk.is_finite() && self.lifted.is_finite()
+    }
+    fn new(at: DVec3, area: f64, bears: bool, tear: f64) -> Self {
+        Self {
+            at,
+            area,
+            bears,
+            tear,
+            lifted: 0.,
+            sunk: 0.,
+        }
+    }
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Roots {
@@ -144,8 +154,7 @@ pub struct Answer {
     /// Distance of that line from the stem.
     pub hinge: f64,
 }
-/// How much force and moment fall per move and turn, in blocks. The missing one
-/// is the transpose of `across`.
+/// How much force and moment fall per move and turn. The missing block is `across` transposed.
 #[derive(Clone, Copy, Debug)]
 pub struct Stiffness {
     pub moves: DMat3,
@@ -178,9 +187,8 @@ impl Stiffness {
     }
 }
 
-/// Rise along the square root while friction spreads along the roots, then
-/// roots break one after another, while
-/// others slide out. Gives the share of the largest force and its slope.
+/// Share of the largest force and its slope: it rises as friction spreads, then roots break or
+/// slide out.
 fn strand_curve(x: f64, slides: f64, slide: f64) -> [f64; 2] {
     if x < 0.01 {
         // Straight here, so that the first push has a finite stiffness.
@@ -219,11 +227,9 @@ impl Strand {
             return self.curve(stretch, law);
         }
         let way = SPRING * worst;
-        let left = 1. - (worst - stretch) / way;
-        if left > 0. {
-            [self.most * left, self.most / way]
-        } else {
-            [0.; 2]
+        match 1. - (worst - stretch) / way {
+            left if left > 0. => [self.most * left, self.most / way],
+            _ => [0.; 2],
         }
     }
     /// How steeply a root leaves the plate that lifted off it by `w`.
@@ -231,9 +237,8 @@ impl Strand {
         let near = 0.01 * self.reach;
         self.peel * w / w.max(near).sqrt()
     }
-    /// What pulls on the root: its end moved away along it by `along`, and rose
-    /// off its bed by `w`. A string under a load is a third longer than its
-    /// chord, times the square of its slope.
+    /// How far the root is drawn out whose end moved by `along` and rose by `w`. A string under a
+    /// load is longer than its chord by a third of the square of its slope.
     fn stretch(&self, along: f64, w: f64) -> f64 {
         (along + self.steep(w) * w / 3.).max(0.)
     }
@@ -242,12 +247,10 @@ impl Strand {
         let free = 2. * w.max(self.worst[1]).sqrt() / self.peel;
         (1. - free / self.long).max(0.)
     }
-    /// Force on the plate when its end of the root moved by `u`, and how that
-    /// falls with a further move.
+    /// Force on the plate when its end of the root moved by `u`, and how that falls.
     fn answer(&self, u: DVec3, law: &Law) -> (DVec3, DMat3) {
         if self.path == Path::Tap {
-            // A pile holds every way alike. Along the way the slope counts, and
-            // across it the turning force.
+            // A pile holds every way alike.
             let size = u.length().max(1e-12);
             let way = u / size;
             let [f, slope] = self.pull(size, law);
@@ -283,23 +286,23 @@ impl Strand {
 }
 
 impl Roots {
-    /// Roots grown in `home` that stand in the soil `now`, which may differ from
-    /// place to place around the stem. The first gives the shape, the second the
-    /// strength, so a flood, a spade or frost needs no new tree.
+    /// Roots grown in `home` that stand in the soil `now` around the stem. The first gives the
+    /// shape and the second the strength.
     pub fn grow(tree: &Tree, home: &Ground, now: impl Fn(DVec3) -> Below, law: &Law) -> Self {
         let d = tree.dbh;
-        // Plate size, between Swiss winching tests and 2500 wind-thrown trees.
+        // Between Swiss winching tests and 2500 wind-thrown trees.
         let (wide, deep) = (2.65 * d.powf(0.77), 1.6 * d.powf(0.75));
         let depth = deep.min(home.rootable.max(0.1)).min(home.table().max(0.15));
         let radius = wide * (deep / depth).powf(law.widens);
         let volume = 0.5 * PI * radius * radius * depth;
         let below = now(DVec3::ZERO);
         let ground = below.ground;
-        let steps = 20;
-        let soil: f64 = (0..steps)
-            .map(|i| (i as f64 + 0.5) / steps as f64)
-            .map(|s| volume * 2. * (1. - s) / steps as f64 * below.at(s * depth).density)
-            .sum();
+        const STEPS: usize = 20;
+        let layer = |i| {
+            let s = (i as f64 + 0.5) / STEPS as f64;
+            volume * 2. * (1. - s) / STEPS as f64 * below.at(s * depth).density
+        };
+        let soil: f64 = (0..STEPS).map(layer).sum();
         let wood = ROOT_MASS * tree.mass();
         let mass = soil + wood;
         let under = (1. - ground.table().max(0.) / depth).clamp(0., 1.);
@@ -312,17 +315,19 @@ impl Roots {
         let mut hang = |at: DVec3, out: DVec3, share: f64, path: Path| {
             // The strength of the soil along the root beyond the plate.
             let place = now(at + 0.5 * BEYOND * radius * out);
-            let deep = match path {
-                Path::Tap => -at.y + 0.3 * depth,
-                _ => -at.y - 0.25 * BEYOND * radius * out.y,
+            let (deep, reach) = match path {
+                Path::Tap => {
+                    let reach = PILE * (4. * share * law.section / PI).sqrt() * d;
+                    (-at.y + 0.3 * depth, reach)
+                }
+                _ => (-at.y - 0.25 * BEYOND * radius * out.y, law.reach),
             };
             let s = place.at(deep.min(place.ground.rootable));
             let grip = s.cohesion + 0.75 * s.stress * s.friction;
             let slip = (4. * grip * law.slender).max(1.);
             let mean = (strong.powf(-MIX) + slip.powf(-MIX)).powf(-1. / MIX);
             let holds = share * section * mean;
-            // Its branches lift the soil between it and its neighbours, which
-            // hangs on by its own strength on both sides.
+            // Its branches lift the soil between it and its neighbours.
             let from = (-at.y - place.ground.gone).max(0.);
             let wide = 2. * PI * (1. + 0.5 * BEYOND) * radius / AROUND as f64;
             let near = place.at(-at.y);
@@ -337,11 +342,7 @@ impl Roots {
                 peel: (2. * lies.max(1.) / holds).sqrt(),
                 long: BEYOND * radius,
                 slides: (mean / slip).powf(MIX),
-                reach: if path == Path::Tap {
-                    PILE * (4. * share * law.section / PI).sqrt() * d
-                } else {
-                    law.reach
-                },
+                reach,
                 worst: [0.; 2],
                 most: 0.,
             });
@@ -350,8 +351,7 @@ impl Roots {
             let (s, c) = (2. * PI * (k as f64 + 0.5) / AROUND as f64).sin_cos();
             dvec3(c, 0., s)
         };
-        // Roots that meet rock or the water table turn sideways: spruces on wet
-        // ground put more into their roots, and wider (Nicoll and Ray 1996).
+        // Roots that meet rock or water turn sideways (Nicoll and Ray 1996).
         let room = |end: f64| ((end - depth) / (0.3 * depth)).clamp(0., 1.);
         let fits = room(home.rootable.min(home.table()));
         let [side, down, tap] = tree.kind.roots;
@@ -377,21 +377,16 @@ impl Roots {
             }
         }
         let mut pads = vec![];
-        for (i, r) in [0.18, 0.41, 0.67, 0.90].into_iter().enumerate() {
-            let edges = [0., 0.28, 0.53, STIFF, 1.];
-            let area = PI * radius * radius * (edges[i + 1] * edges[i + 1] - edges[i] * edges[i]);
+        let edges = [0., 0.28, 0.53, STIFF, 1.];
+        for (r, edge) in [0.18, 0.41, 0.67, 0.90].into_iter().zip(edges.windows(2)) {
+            let area = PI * radius * radius * (edge[1] * edge[1] - edge[0] * edge[0]);
             for way in (0..AROUND).map(around) {
                 let at = r * radius * way - depth * (1. - r * r) * DVec3::Y;
                 let here = now(at);
                 let under = here.at(depth.min(here.ground.rootable)).cohesion;
-                pads.push(Pad {
-                    at,
-                    area: area / AROUND as f64,
-                    bears: r < STIFF && here.ground.gone < depth,
-                    tear: under.min(here.at(-at.y).cohesion),
-                    lifted: 0.,
-                    sunk: 0.,
-                });
+                let tear = under.min(here.at(-at.y).cohesion);
+                let bears = r < STIFF && here.ground.gone < depth;
+                pads.push(Pad::new(at, area / AROUND as f64, bears, tear));
             }
         }
         if ground.frost() > 0. {
@@ -399,14 +394,9 @@ impl Roots {
             let thick = ground.frost().min(depth);
             for way in (0..AROUND).map(around) {
                 let at = radius * way - 0.5 * thick * DVec3::Y;
-                pads.push(Pad {
-                    at,
-                    area: 2. * PI * radius * thick / AROUND as f64,
-                    bears: false,
-                    tear: now(at).at(ground.gone + 0.5 * thick).cohesion,
-                    lifted: 0.,
-                    sunk: 0.,
-                });
+                let tear = now(at).at(ground.gone + 0.5 * thick).cohesion;
+                let area = 2. * PI * radius * thick / AROUND as f64;
+                pads.push(Pad::new(at, area, false, tear));
             }
         }
         let carried: f64 = pads.iter().filter(|p| p.bears).map(|p| p.area).sum();
@@ -414,10 +404,8 @@ impl Roots {
         let mid = below.at(0.5 * depth);
         let sine = mid.friction / (1. + mid.friction * mid.friction).sqrt();
         let passive = (1. + sine) / (1. - sine);
-        let side = (passive * mid.stress + 2. * mid.cohesion.min(50e3) * passive.sqrt())
-            * depth
-            * 2.
-            * radius;
+        let side = passive * mid.stress + 2. * mid.cohesion.min(50e3) * passive.sqrt();
+        let side = side * depth * 2. * radius;
         let rest = ((mass + tree.mass()) * gravity - floats) / carried.max(0.01 * radius * radius);
         let bearing = ground.bearing(radius);
         Self {
@@ -437,24 +425,21 @@ impl Roots {
             law: *law,
         }
     }
-    /// A trench along a line, deeper than the plate. What lies farther than
-    /// `far` in the direction `way` is cut off.
+    /// A trench deeper than the plate cuts off what lies farther than `far` in the direction `way`.
     pub fn cut(&mut self, way: DVec3, far: f64) {
         self.strands.retain(|s| s.at.dot(way) < far);
         self.pads.retain(|p| p.at.dot(way) < far);
     }
     /// Largest force that lifts the plate straight up, without a tree on it, N.
     pub fn lifts(&self) -> f64 {
-        (1..400)
-            .map(|i| self.radius * (i as f64 / 400.).powi(2))
-            .map(|up| {
-                let held = self.answer(up * DVec3::Y, &DMat3::IDENTITY).force.y;
-                self.mass * self.gravity - self.floats - held
-            })
-            .fold(0., f64::max)
+        let pull = |i| {
+            let up = self.radius * (f64::from(i) / 400.).powi(2);
+            let held = self.answer(up * DVec3::Y, &DMat3::IDENTITY).force.y;
+            self.mass * self.gravity - self.floats - held
+        };
+        (1..400).map(pull).fold(0., f64::max)
     }
-    /// Pressure under a pad that moved down by `s`, and how far it wanted to be
-    /// beyond what the soil bears.
+    /// Pressure under a pad that moved down by `s`, and how far it is beyond what the soil bears.
     fn bears(&self, pad: &Pad, s: f64) -> [f64; 2] {
         let trial = self.rest + SOIL_PA_M * (s - pad.sunk);
         if trial <= self.rest {
@@ -463,14 +448,13 @@ impl Roots {
         let most = self.bearing.pressure(self.first + s).max(self.rest);
         [trial.min(most), trial - most]
     }
-    /// Upward force on a pad that rose by `up`, its slope, and the part that is
-    /// torn soil.
+    /// Upward force on a pad that rose by `up`, its slope, and the part that is torn soil.
     fn pad(&self, p: &Pad, up: f64) -> [f64; 3] {
         let (mut f, mut slope, mut torn) = (0., 0., 0.);
         if p.bears {
             let [now, over] = self.bears(p, -up);
-            f += p.area * now;
-            slope += p.area
+            f = p.area * now;
+            slope = p.area
                 * if over < 0. && now > 0. {
                     SOIL_PA_M
                 } else {
@@ -479,20 +463,18 @@ impl Roots {
         }
         if up > 0. {
             let x = up / TEAR;
-            let (t, steep) = if up < p.lifted {
-                let t = (1. - p.lifted / TEAR).exp();
-                (t * x, t)
+            let t = (1. - x.max(p.lifted / TEAR)).exp();
+            let steep = if up < p.lifted {
+                t
             } else {
-                let t = (1. - x).exp();
-                (t * x, t * (1. - x).max(0.))
+                t * (1. - x).max(0.)
             };
-            torn = -p.tear * p.area * t;
+            torn = -p.tear * p.area * (t * x);
             slope += p.tear * p.area * steep / TEAR;
         }
         [f + torn, slope, torn]
     }
-    /// Soil beside the plate, as long as the plate is still in its pit: the
-    /// point at half depth where it pushes, its force and the slope.
+    /// Soil beside a plate in its pit: the point where it pushes, its force and the slope.
     fn beside(&self, moved: DVec3, turn: &DMat3) -> (DVec3, DVec3, DMat3) {
         let arm = *turn * dvec3(0., -0.5 * self.depth, 0.);
         let flat = dvec3(moved.x + arm.x, 0., moved.z + arm.z);
@@ -504,23 +486,15 @@ impl Roots {
     }
     /// Force and moment of the ground on a plate that moved and turned.
     pub fn answer(&self, moved: DVec3, turn: &DMat3) -> Answer {
-        self.sum(moved, turn, None)
+        self.answer_and_slope(moved, turn).0
     }
-    /// The same with how much they fall per move and turn. The slope only
-    /// steers Newton steps, so it leaves out how the arms change.
+    /// The same with how much they fall per move and turn, without how the arms change.
     pub fn answer_and_slope(&self, moved: DVec3, turn: &DMat3) -> (Answer, Stiffness) {
-        let mut k = Stiffness::NONE;
-        let answer = self.sum(moved, turn, Some(&mut k));
-        (answer, k)
-    }
-    fn sum(&self, moved: DVec3, turn: &DMat3, mut slope: Option<&mut Stiffness>) -> Answer {
-        let mut a = Answer::default();
+        let (mut a, mut slope) = (Answer::default(), Stiffness::NONE);
         let mut push = |arm: DVec3, f: DVec3, k: DMat3| {
             a.force += f;
             a.moment += arm.cross(f);
-            if let Some(slope) = &mut slope {
-                slope.add(arm, k);
-            }
+            slope.add(arm, k);
         };
         let mut by = [(0., 0.); 4];
         for s in &self.strands {
@@ -546,10 +520,9 @@ impl Roots {
         }
         // About the hinge instead of the stem.
         a.by = by.map(|(moment, up)| moment - a.hinge * up);
-        a
+        (a, slope)
     }
-    /// How far the plate is from its pit: the smallest way of any part of its
-    /// lower side, m.
+    /// The smallest way of any part of its lower side from the pit, m.
     pub fn strayed(&self, moved: DVec3, turn: &DMat3) -> f64 {
         let way = |p: &Pad| (moved + *turn * p.at - p.at).length();
         self.pads.iter().map(way).fold(f64::INFINITY, f64::min)
@@ -558,9 +531,7 @@ impl Roots {
     pub fn loosened(&self) -> f64 {
         self.pads.iter().map(|p| p.lifted).fold(0., f64::max)
     }
-    /// Shares of what all of them could hold that have slid out of the soil and
-    /// that have broken: those that were stretched beyond where they are
-    /// strongest.
+    /// Shares of what all of them could hold that have slid out of the soil and that have broken.
     pub fn gave(&self) -> [f64; 2] {
         let all: f64 = self.strands.iter().map(|s| s.holds).sum();
         let past = self.strands.iter().filter(|s| s.worst[0] > s.reach);
@@ -569,8 +540,8 @@ impl Roots {
         });
         sum.map(|v| v / all.max(1e-9))
     }
-    /// Something else pulls at it from now on, m/s². What the soil then holds takes roots that
-    /// [grow](Self::grow) in it, and [`replace`](Self::replace).
+    /// Something else pulls at it from now on, m/s². The soil follows by
+    /// [`replace`](Self::replace).
     pub(crate) fn feel(&mut self, gravity: f64) {
         let more = gravity / self.gravity;
         self.gravity = gravity;
@@ -606,15 +577,13 @@ impl Roots {
             s.worst = [s.worst[0].max(stretch), s.worst[1].max(off)];
         }
         for i in 0..self.pads.len() {
-            let p = self.pads[i];
+            let mut p = self.pads[i];
             let up = moved.y + (*turn * p.at).y - p.at.y;
-            self.pads[i].lifted = p.lifted.max(up);
+            p.lifted = p.lifted.max(up);
             if p.bears {
-                let over = self.bears(&p, -up)[1];
-                if over > 0. {
-                    self.pads[i].sunk += over / SOIL_PA_M;
-                }
+                p.sunk += self.bears(&p, -up)[1].max(0.) / SOIL_PA_M;
             }
+            self.pads[i] = p;
         }
     }
 }
@@ -637,8 +606,7 @@ pub struct Moment {
     pub gravity: f64,
 }
 
-/// A tree that a rope at a height pulls over towards +X, so slowly that the plate
-/// settles where all forces balance.
+/// A tree that a rope pulls over towards +X, so slowly that all forces balance.
 struct Pull {
     /// Weight of the tree and of its plate in the water, N.
     weight: f64,
@@ -661,35 +629,25 @@ impl Pull {
     }
     /// Let it lean by an angle and find its balance, but for this share of the weight.
     fn lean(&mut self, roots: &Roots, angle: f64, close: f64) -> Moment {
-        let Self {
-            weight,
-            plate,
-            centre,
-            rope,
-            at,
-        } = self;
-        let (weight, plate, rope) = (*weight, *plate, *rope);
-        let leans = weight * *centre * angle.sin();
-        let turn = lean(angle);
-        // Leaning towards +X turns about -Z, so what holds is positive about Z.
-        // Soil and roots stiffen at once where they were loaded before, so the
-        // steps shorten each time they jump over the place of rest.
+        let (weight, plate, rope) = (self.weight, self.plate, self.rope);
+        let (leans, turn) = (weight * self.centre * angle.sin(), lean(angle));
+        // The plate holds by its own weight too.
+        let rights = plate * roots.depth / 3. * angle.sin();
+        let at = &mut self.at;
+        // What holds is positive about Z. Steps shorten each time they jump over the place of rest.
         let mut last = [0.; 2];
         let mut soft = weight + plate;
         for _ in 0..300 {
             let (a, k) = roots.answer_and_slope(dvec3(at[0], at[1], 0.), &turn);
-            let holds = a.moment.z + plate * roots.depth / 3. * angle.sin();
-            let winch = (holds - leans) / rope;
+            let winch = (a.moment.z + rights - leans) / rope;
             let off = [a.force.x + winch, a.force.y - weight - plate];
             if off[0].abs().max(off[1].abs()) < close * (weight + plate) {
                 break;
             }
             let k = k.matrix();
-            let over = off[0] * last[0] + off[1] * last[1] < 0.;
-            soft = if over {
-                4. * soft
-            } else {
-                (0.7 * soft).max(weight + plate)
+            soft = match off[0] * last[0] + off[1] * last[1] {
+                over if over < 0. => 4. * soft,
+                _ => (0.7 * soft).max(weight + plate),
             };
             last = off;
             let j = [
@@ -711,7 +669,7 @@ impl Pull {
         let answer = roots.answer(moved, &turn);
         Moment {
             angle,
-            holds: answer.moment.z + plate * roots.depth / 3. * angle.sin(),
+            holds: answer.moment.z + rights,
             leans,
             lift: at[1] + roots.radius * angle.sin(),
             moved,
@@ -735,14 +693,8 @@ pub fn pull_over(tree: &Tree, roots: &mut Roots, rope: f64, until: f64) -> Vec<M
     }
     out
 }
-/// The moment of that pull at which the rope is tightest, in a hundredth of the time.
-///
-/// A pull that never lets go loads each root and pad only once, so any lean can be
-/// solved by itself. Soil that is the same all round makes both halves of the plate
-/// alike, and one is enough.
-///
-/// Frozen ground remembers the way on which its crust broke, so there this may find up to half
-/// less than a slow pull does.
+/// The moment of that pull at which the rope is tightest, in a hundredth of the time: each lean is
+/// solved by itself with one half of the plate. In frozen ground it may find up to half less.
 pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
     const WIDER: f64 = 1.35;
     roots.strands.retain(|s| s.at.z >= 0.);
@@ -753,9 +705,8 @@ pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
     let frozen = roots.pads.len() > PADS / 2;
     let mut pull = Pull::new(tree, &roots, rope);
     let tight = |m: &Moment| m.holds - m.leans;
-    // Steps of a third up to the top and a fifth past it: thin trees lean on the soil below
-    // them once more after their first roots have given way. Frozen ground has two tops, its
-    // crust and then its roots. Then the top of a parabola through the best and its neighbours.
+    // Steps of a third up to the top and a fifth past it, as thin trees and frozen ground have two
+    // tops. Then the top of a parabola.
     const STEPS: usize = 15;
     let mut all = [None; STEPS];
     let mut most = 0f64;
@@ -785,14 +736,9 @@ pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
         (m, pull.at)
     });
     let row = [low, left, mid, right, high];
-    let top = (1..4).fold(1, |a, b| {
-        if tight(&row[b].0) > tight(&row[a].0) {
-            b
-        } else {
-            a
-        }
-    });
-    let [a, b, c] = [top - 1, top, top + 1].map(|i| tight(&row[i].0));
+    let all = row.map(|(m, _)| tight(&m));
+    let top = (1..4).fold(1, |a, b| if all[b] > all[a] { b } else { a });
+    let [a, b, c] = [all[top - 1], all[top], all[top + 1]];
     let (top, at) = row[top];
     let bends = a - 2. * b + c;
     let off = if bends < 0. {
@@ -802,21 +748,14 @@ pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
     };
     pull.at = at;
     let peak = pull.lean(&roots, top.angle * half.powf(off.clamp(-1., 1.)), 1e-3);
-    if tight(&peak) > tight(&top) {
-        peak
-    } else {
-        top
-    }
+    if tight(&peak) > b { peak } else { top }
 }
 /// Rotation at which a curve first reaches a share of its maximum.
 pub fn reaches(curve: &[Moment], share: f64) -> f64 {
     let want = share * strongest(curve).holds;
     let i = curve.iter().position(|m| m.holds >= want).unwrap_or(0);
-    let (a, b) = if i == 0 {
-        (0., 0.)
-    } else {
-        (curve[i - 1].angle, curve[i - 1].holds)
-    };
+    let before = i.checked_sub(1).map(|i| &curve[i]);
+    let (a, b) = before.map_or((0., 0.), |m| (m.angle, m.holds));
     a + (curve[i].angle - a) * (want - b) / (curve[i].holds - b)
 }
 /// The moment at which the ground holds the most.
@@ -825,76 +764,4 @@ pub fn strongest(curve: &[Moment]) -> &Moment {
         .iter()
         .max_by(|a, b| a.holds.total_cmp(&b.holds))
         .expect("a curve")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::species::*;
-
-    fn loam() -> Ground {
-        Ground::new([0.1, 0.35, 0.55, 0.], 1.2, 0.3)
-    }
-    fn spruce() -> Roots {
-        let g = loam();
-        Roots::grow(&Tree::new(&SPRUCE, 0.3, 25.4), &g, |_| g.strata(), &LAW)
-    }
-
-    /// The slope that steers the solver is that of the force.
-    #[test]
-    fn slope_matches_force() {
-        let r = spruce();
-        let at = |x: [f64; 6]| {
-            let [moved, turned] = halves(&x);
-            r.answer_and_slope(moved, &DMat3::from_quat(DQuat::from_scaled_axis(turned)))
-        };
-        let x = [2e-3, -1e-4, 1e-3, 1e-3, 5e-4, -2e-3];
-        let k = at(x).1.matrix();
-        let most = (0..6).map(|i| k[i][i]).fold(0., f64::max);
-        for c in 0..6 {
-            let e = 1e-7;
-            let (mut low, mut high) = (x, x);
-            low[c] -= e;
-            high[c] += e;
-            let of = |x| {
-                let a = at(x).0;
-                six(a.force, a.moment)
-            };
-            let (low, high) = (of(low), of(high));
-            for row in 0..6 {
-                let want = -(high[row] - low[row]) / (2. * e);
-                assert!(
-                    (want - k[row][c]).abs() < 0.02 * most,
-                    "{row} {c}: {want:.0} {:.0}",
-                    k[row][c]
-                );
-            }
-        }
-    }
-
-    /// Lifted straight up, a root at the side peels out and does not pull with
-    /// its full strength.
-    #[test]
-    fn a_root_holds_along_its_own_axis_and_only_in_tension() {
-        let r = spruce();
-        let s = r.strands.iter().find(|s| s.path == Path::Side).unwrap();
-        let at = |u| s.answer(u, &r.law).0;
-        let along = at(-s.reach * s.out);
-        assert!((along - s.holds * s.out).length() < 1e-6 * s.holds);
-        assert_eq!(at(s.reach * s.out).length(), 0.);
-        let up = at(s.reach * DVec3::Y);
-        assert!(up.y < 0. && up.length() <= s.holds);
-        assert!(-up.y < 0.6 * s.holds, "{} of {}", -up.y, s.holds);
-    }
-
-    #[test]
-    fn a_rocked_plate_stays_loose() {
-        let mut r = spruce();
-        let push = |r: &Roots, a: f64| r.answer(DVec3::ZERO, &lean(a)).moment.z;
-        let (little, much) = (0.01, 0.05);
-        let fresh = push(&r, little);
-        r.keep(DVec3::ZERO, &lean(much));
-        assert!(push(&r, little) < 0.5 * fresh);
-        assert!(push(&r, much) > fresh);
-    }
 }

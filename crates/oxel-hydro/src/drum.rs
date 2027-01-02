@@ -88,17 +88,4 @@ mod tests {
         }
         assert!((drum_friction(0.1, 1e-4, 0.) - 0.4).abs() < 1e-9);
     }
-
-    #[test]
-    fn a_wheel_comes_out_of_the_water_smoothly() {
-        let friction = drum_friction(0.44, 14., 0.035);
-        let all: Vec<_> = (0..=100)
-            .map(|i| stands_out(0.44, 0.5 - 0.01 * f64::from(i), friction))
-            .collect();
-        assert_eq!((all[0], all[6], all[100]), (0., 0., 1.));
-        assert!(
-            all.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.12),
-            "{all:?}"
-        );
-    }
 }

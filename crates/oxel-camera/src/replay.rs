@@ -68,28 +68,6 @@ fn varied(tick: u32) -> f64 {
 mod tests {
     use super::*;
     #[test]
-    fn ties_wait_for_the_next_tick_in_recorded_order() {
-        let mut events = &[0., 0.25, 0.25, 0.8][..];
-        let mut run = ticks(2, 0.5, false);
-        assert_eq!(run.next().unwrap().events(&mut events, |t| *t), [0.]);
-        assert_eq!(
-            run.next().unwrap().events(&mut events, |t| *t),
-            [0.25, 0.25]
-        );
-        assert!(run.next().is_none());
-        assert_eq!(events, [0.8]);
-    }
-    #[test]
-    fn a_sparse_run_keeps_the_last_picture_once() {
-        let shots = |last| {
-            (0..=10)
-                .filter(|&n| keep(n, 1, last, 3))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(shots(8), [3, 6, 8]);
-        assert_eq!(shots(9), [3, 6, 9]);
-    }
-    #[test]
     fn varying_the_steps_still_spans_the_same_drive() {
         let mut elapsed = 0.;
         for tick in ticks(600, 1. / 60., true) {

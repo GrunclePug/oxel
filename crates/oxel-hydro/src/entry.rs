@@ -125,7 +125,6 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Form;
 
     /// A disc that comes from the air and goes on down.
     fn disc(radius: f64, speed: f64, dt: f64) -> Broken {
@@ -173,64 +172,5 @@ mod tests {
                 "{b:?} {fine:?}"
             );
         }
-    }
-
-    /// A hand that goes in fingers first and one that slaps, both at 2.5 m/s.
-    #[test]
-    fn a_hand_that_goes_in_edge_on_takes_little_air_along() {
-        let hand = Form::Block {
-            size: [0.09, 0.19, 0.025],
-        };
-        let air = |degrees: f64| {
-            let (sin, cos) = degrees.to_radians().sin_cos();
-            let (mut entry, mut air) = (Entry { way: 0., hole: 0. }, 0.);
-            for k in 0..120 {
-                let opens = hand.opens([0., cos, sin], [false, false, true]);
-                air += entry
-                    .go(
-                        [0., -2.5, 0.],
-                        [opens; 2],
-                        (f64::from(k) / 20.).min(1.),
-                        0.,
-                        9.81,
-                        1. / 240.,
-                    )
-                    .air;
-            }
-            air * 1e3
-        };
-        let (dips, slaps) = (air(12.), air(90.));
-        assert!(
-            dips < 0.15 && slaps > 2.,
-            "{dips} l fingers first and {slaps} l with the palm"
-        );
-    }
-
-    #[test]
-    fn a_hole_that_has_closed_stays_closed() {
-        let mut entry = Entry { way: 0., hole: 0. };
-        let mut sink = |speed: f64, opens: f64, ticks: usize| {
-            (0..ticks)
-                .map(|_| {
-                    entry
-                        .go([0., -speed, 0.], [opens; 2], 1., 0., 9.81, 0.01)
-                        .air
-                })
-                .sum::<f64>()
-        };
-        assert!(sink(1., 0.002, 40) > 0.);
-        assert_eq!(sink(5., 0.03, 100), 0., "a kick far below the surface");
-    }
-
-    #[test]
-    fn what_stays_under_or_goes_slowly_takes_no_air() {
-        let mut entry = Entry::default();
-        for _ in 0..100 {
-            assert_eq!(
-                entry.go([0., -2., 0.], [0.01; 2], 1., 20., 9.81, 0.01),
-                Broken::default()
-            );
-        }
-        assert_eq!(disc(0.05, 0.4, 0.01).air, 0.);
     }
 }

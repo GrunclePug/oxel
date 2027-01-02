@@ -4,7 +4,7 @@ use crate::terrain::law::{self, Ground};
 use crate::terrain::noise::{self, fbm, hash, ramp, unit, warp};
 use crate::terrain::sphere::*;
 use crate::terrain::store::{Progress, Step};
-use oxel_ground::sky::{Orbit, climate::Balance, planet::EARTH};
+use oxel_ground::sky::planet::EARTH;
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -15,7 +15,7 @@ use std::sync::atomic::{
 };
 
 /// Causes at one place, smooth enough to interpolate between cells.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct Cause {
     /// Surface that would stand here without any erosion since, in metres.
@@ -39,31 +39,10 @@ pub struct Cause {
 pub const CAUSES: usize = 9;
 impl Cause {
     pub fn array(self) -> [f32; CAUSES] {
-        [
-            self.top,
-            self.lift,
-            self.inland,
-            self.across,
-            self.fold,
-            self.beds,
-            self.rain,
-            self.warm,
-            self.swing,
-        ]
+        bytemuck::cast(self)
     }
     pub fn from(a: [f32; CAUSES]) -> Self {
-        let [top, lift, inland, across, fold, beds, rain, warm, swing] = a;
-        Self {
-            top,
-            lift,
-            inland,
-            across,
-            fold,
-            beds,
-            rain,
-            warm,
-            swing,
-        }
+        bytemuck::cast(a)
     }
 }
 
@@ -109,6 +88,15 @@ pub struct Flow {
     pub brim: f32,
     /// Where it drains: one of `DIRS`, or one of the constants below.
     pub to: u8,
+}
+impl Flow {
+    /// A node with nothing but its outlet.
+    pub fn to(to: u8) -> Self {
+        Self {
+            to,
+            ..Self::default()
+        }
+    }
 }
 impl Default for Flow {
     fn default() -> Self {
@@ -204,21 +192,19 @@ struct Border {
 
 impl Tectonics {
     fn new(seed: u64) -> Self {
-        let mut plates = Vec::new();
-        for (k, at) in spread(hash(seed, 1), 22).into_iter().enumerate() {
-            let h = hash(seed, 100 + k as u64);
-            // Seven large plates, then a tail of small ones (Bird 2003).
-            let weight = if k < 7 {
-                0.42 - 0.03 * k as f64
-            } else {
-                0.16 * unit(h) - 0.06
-            };
-            plates.push(Plate {
+        // Seven large plates, then a tail of small ones (Bird 2003).
+        let weight = |k: usize| match k {
+            0..7 => 0.42 - 0.03 * k as f64,
+            _ => 0.16 * unit(hash(seed, 100 + k as u64)) - 0.06,
+        };
+        let plates = spread(hash(seed, 1), 22).into_iter().enumerate();
+        let plates = plates
+            .map(|(k, at)| Plate {
                 seed: at,
-                weight,
+                weight: weight(k),
                 spin: [0.; 3],
-            });
-        }
+            })
+            .collect();
         // Continents: long blobs of old crust.
         let cores = spread(hash(seed, 7), 9)
             .into_iter()
@@ -431,25 +417,15 @@ pub fn blend<const N: usize>(
         (x.floor() as i32).clamp(0, top),
         (y.floor() as i32).clamp(0, top),
     );
-    let w = |t: f64| [0.5 * (1. - t) * (1. - t), 0.5 + t * (1. - t), 0.5 * t * t];
-    let (wx, wy) = (w(x - i as f64), w(y - j as f64));
+    let (wx, wy) = (weights(x - i as f64), weights(y - j as f64));
     let mut sum = [0.; N];
     let mut total = 0.;
     for (b, v) in wy.iter().enumerate() {
         for (a, u) in wx.iter().enumerate() {
-            let at = Id {
-                level,
-                face,
-                i: i + a as i32 - 1,
-                j: j + b as i32 - 1,
-            };
-            let k = if (0..=top).contains(&at.i) && (0..=top).contains(&at.j) {
-                at
-            } else {
-                match s.resolve(at) {
-                    Some((m, _)) => m,
-                    None => continue,
-                }
+            let at = Id::new(level, face, i + a as i32 - 1, j + b as i32 - 1);
+            // Behind a corner of the cube is nothing.
+            let Some((k, _)) = s.resolve(at) else {
+                continue;
             };
             let q = get(index(k));
             let w = (u * v) as f32;
@@ -462,27 +438,26 @@ pub fn blend<const N: usize>(
     sum.map(|v| v / total)
 }
 
+/// Of a quadratic B-spline.
+fn weights(t: f64) -> [f64; 3] {
+    [0.5 * (1. - t) * (1. - t), 0.5 + t * (1. - t), 0.5 * t * t]
+}
+
 /// The same for one value, and how much it rises for each cell along both axes.
 pub fn slant(s: &Sphere, level: u8, p: (u8, f64, f64), get: impl Fn(usize) -> f32) -> [f32; 3] {
     let (face, x, y) = p;
     let top = (1 << level) - 1;
     let [i, j] = [x, y].map(|v| (v.floor() as i32).clamp(0, top));
     let (x, y) = (x - f64::from(i), y - f64::from(j));
-    let own = Id { level, face, i, j };
+    let own = Id::new(level, face, i, j);
     let zero = get(index(own));
     // Behind a corner of the cube is nothing. It counts like the middle there.
     let near: [[f64; 3]; 3] = std::array::from_fn(|b| {
         std::array::from_fn(|a| {
-            let at = Id {
-                i: i + a as i32 - 1,
-                j: j + b as i32 - 1,
-                ..own
-            };
-            s.resolve(at)
+            s.resolve(own.off(a as i32 - 1, b as i32 - 1))
                 .map_or(0., |(m, _)| f64::from(get(index(m)) - zero))
         })
     });
-    let w = |t: f64| [0.5 * (1. - t) * (1. - t), 0.5 + t * (1. - t), 0.5 * t * t];
     let d = |t: f64| [t - 1., 1. - 2. * t, t];
     let sum = |u: [f64; 3], v: [f64; 3]| {
         near.iter()
@@ -491,9 +466,9 @@ pub fn slant(s: &Sphere, level: u8, p: (u8, f64, f64), get: impl Fn(usize) -> f3
             .sum::<f64>()
     };
     [
-        zero + sum(w(x), w(y)) as f32,
-        sum(d(x), w(y)) as f32,
-        sum(w(x), d(y)) as f32,
+        zero + sum(weights(x), weights(y)) as f32,
+        sum(d(x), weights(y)) as f32,
+        sum(weights(x), d(y)) as f32,
     ]
 }
 
@@ -551,15 +526,11 @@ impl Draft {
     }
     /// The same for somebody who shows how far it is.
     pub fn tell(seed: u64, level: u8, progress: &Progress) -> Self {
-        Self::under(seed, level, progress, EARTH, Balance::default())
-    }
-    /// Build in a different orbit, without reusing the Earth's disk cache.
-    pub fn under(seed: u64, level: u8, progress: &Progress, orbit: Orbit, air: Balance) -> Self {
         // On a thread of the pool. From outside, each of thousands of small steps
         // would have to be handed over and waited for.
-        rayon::scope(|_| Self::make(seed, level, progress, orbit, air))
+        rayon::scope(|_| Self::make(seed, level, progress))
     }
-    fn make(seed: u64, level: u8, progress: &Progress, orbit: Orbit, air: Balance) -> Self {
+    fn make(seed: u64, level: u8, progress: &Progress) -> Self {
         progress.set(Step::Plates, 0.);
         let mut t = Tectonics::new(seed);
         let plain = Sphere::new([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
@@ -585,7 +556,8 @@ impl Draft {
             noise: Vec::new(),
         };
         progress.set(Step::Climate, CLIMATE as f32);
-        crate::terrain::climate::rain(&mut g, &crate::terrain::climate::Belts::new(orbit, air));
+        let sky = crate::terrain::climate::Belts::new(EARTH, Default::default());
+        crate::terrain::climate::rain(&mut g, &sky);
         g.solve(progress);
         g
     }
@@ -652,11 +624,8 @@ impl Tectonics {
             })
             .collect();
         let pick = |f: &dyn Fn(&Border) -> bool| -> (Vec<(usize, V3)>, Vec<Border>) {
-            let v: Vec<_> = borders.iter().filter(|b| f(&b.1)).collect();
-            (
-                v.iter().map(|b| (b.0, b.1.at)).collect(),
-                v.iter().map(|b| b.1).collect(),
-            )
+            let picked = borders.iter().filter(|b| f(&b.1));
+            picked.map(|&(k, b)| ((k, b.at), b)).unzip()
         };
         let (at_closing, closing) = pick(&|b| b.closing > 1.);
         let (at_parting, parting) = pick(&|b| b.closing < -0.6);
@@ -1027,16 +996,7 @@ impl Draft {
             } else {
                 (0..ground.len())
                     .into_par_iter()
-                    .map(|k| {
-                        let id = id_of(level, k);
-                        flow[index(Id {
-                            level: level - 1,
-                            i: id.i / 2,
-                            j: id.j / 2,
-                            ..id
-                        })]
-                        .area
-                    })
+                    .map(|k| flow[index(id_of(level, k).parent())].area)
                     .collect()
             };
             let (before, all) = [FIRST..level, FIRST..self.level + 1]
@@ -1151,11 +1111,7 @@ impl Draft {
                 let reach = if high(g) { (reach + 1) / 2 } else { reach };
                 for j in -reach..=reach {
                     for i in -reach..=reach {
-                        if let Some((m, _)) = s.resolve(Id {
-                            i: id.i + i,
-                            j: id.j + j,
-                            ..id
-                        }) {
+                        if let Some((m, _)) = s.resolve(id.off(i, j)) {
                             let m = index(m);
                             if high(g) && !high(&ground[m]) || key(m) < key(k) {
                                 return false;
@@ -1177,6 +1133,9 @@ fn set(v: &AtomicU32, to: f32) {
 }
 /// Not reached yet.
 const VOID: u8 = 255;
+fn zeros<T: Default + Send>(n: usize) -> Vec<T> {
+    (0..n).into_par_iter().map(|_| T::default()).collect()
+}
 /// Catchments of more cells than this are worth a task of their own.
 const BRANCH: u32 = 1024;
 
@@ -1232,14 +1191,11 @@ impl<'a> Net<'a> {
             open: Vec::new(),
             slope: vec![law::Slope::default(); n],
             z: Vec::new(),
-            to: (0..n)
-                .into_par_iter()
-                .map(|_| AtomicU8::new(VOID))
-                .collect(),
-            from: (0..n).into_par_iter().map(|_| AtomicU8::new(0)).collect(),
-            wait: (0..n).into_par_iter().map(|_| AtomicU8::new(0)).collect(),
-            sum: (0..n).into_par_iter().map(|_| Default::default()).collect(),
-            mark: (0..n).into_par_iter().map(|_| AtomicU32::new(0)).collect(),
+            to: Vec::new(),
+            from: zeros(n),
+            wait: zeros(n),
+            sum: zeros(n),
+            mark: zeros(n),
             tick: 0,
             square: h * h,
             line: Metric::new(level, 0, 1 << level),
@@ -1290,11 +1246,10 @@ impl<'a> Net<'a> {
             .filter(|&k| !net.calm[k] || !net.around(k).all(|m| net.calm[m]))
             .map(|k| k as u32)
             .collect();
-        net.to.par_iter().enumerate().for_each(|(k, to)| {
-            if net.end[k] < f32::MAX {
-                to.store(if ground[k].deep() { DEEP } else { SINK }, Relaxed);
-            }
-        });
+        net.to = (0..n)
+            .into_par_iter()
+            .map(|k| AtomicU8::new(net.outlet(k)))
+            .collect();
         net.z = net
             .end
             .par_iter()
@@ -1317,6 +1272,15 @@ impl<'a> Net<'a> {
         (0..8).filter_map(move |d| self.near(k, d))
     }
 
+    /// Where a cell drains if no neighbour gives it a way out.
+    fn outlet(&self, k: usize) -> u8 {
+        match self.end[k] {
+            f32::MAX => VOID,
+            _ if self.ground[k].deep() => DEEP,
+            _ => SINK,
+        }
+    }
+
     /// Whether rivers can come down to this cell as it lies now.
     fn takes(&self, k: usize, z: f32) -> bool {
         !self.calm[k] || z < self.end[k]
@@ -1324,12 +1288,7 @@ impl<'a> Net<'a> {
 
     /// Height of a cell and where it drains to as its neighbours lie now.
     fn lowest(&self, k: usize) -> (f32, u8) {
-        let end = self.end[k];
-        let mut best = match end {
-            f32::MAX => (end, VOID),
-            _ if self.ground[k].deep() => (end, DEEP),
-            _ => (end, SINK),
-        };
+        let mut best = (self.end[k], self.outlet(k));
         let mut from = k;
         for d in 0..8 {
             let Some(m) = self.near(k, d) else { continue };
@@ -1355,13 +1314,7 @@ impl<'a> Net<'a> {
         }
         self.to.par_iter().enumerate().for_each(|(k, to)| {
             let id = id_of(self.level, k);
-            let up = Id {
-                level: self.level - 1,
-                i: id.i / 2,
-                j: id.j / 2,
-                ..id
-            };
-            let way = above[index(up)].to;
+            let way = above[index(id.parent())].to;
             if way >= 8 || to.load(Relaxed) != VOID {
                 return;
             }

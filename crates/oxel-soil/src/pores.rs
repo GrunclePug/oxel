@@ -129,27 +129,9 @@ impl Layer {
     pub fn least_friction(&self) -> f64 {
         weighted(self.fractions(), LOOSEST)
     }
-    /// Friction between its grains, dry or wet, at the slope where they start to
-    /// slide, 0 for what is not in it. Clay grains are smooth. Seen with the weight that its water carries,
-    /// 0.40 becomes the 0.18 of the soaked clay in the plate tests.
-    pub fn grain_friction(&self) -> [f64; 4] {
-        self.grain_friction_with(&PoreParams::default())
-    }
     /// Grain friction using caller-supplied pore parameters.
     pub fn grain_friction_with(&self, p: &PoreParams) -> [f64; 4] {
         static ANGLES: LazyLock<[f64; 4]> = LazyLock::new(|| LOOSEST.map(f64::atan));
-        self.rubs(&ANGLES, p)
-    }
-    /// The same for sand that slides already.
-    pub fn sliding_friction(&self) -> [f64; 4] {
-        self.sliding_friction_with(&PoreParams::default())
-    }
-    /// Sliding grain friction using caller-supplied pore parameters.
-    pub fn sliding_friction_with(&self, p: &PoreParams) -> [f64; 4] {
-        static ANGLES: LazyLock<[f64; 4]> = LazyLock::new(|| {
-            let [gravel, _, dirt, mud] = LOOSEST;
-            [gravel, super::FLOWING_SAND, dirt, mud].map(f64::atan)
-        });
         self.rubs(&ANGLES, p)
     }
     fn rubs(&self, angles: &[f64; 4], p: &PoreParams) -> [f64; 4] {

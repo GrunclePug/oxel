@@ -1,17 +1,14 @@
-//! What grows and lies on the ground, by the hundred thousand. The plants of a tile are made
-//! once and stay on the graphics card. That finds out by itself which of them show, how fine
-//! and how large, so a frame costs the processor next to nothing. They stand on the ground as
-//! it is drawn, and give way to whatever touches them.
+//! What grows and lies on the ground, by the hundred thousand. The plants of a tile stay on
+//! the graphics card, which picks what shows, so a frame costs the processor next to nothing.
 use crate::{
-    Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene, Style,
-    camera::Lens,
-    checked,
-    crowd::Pictures,
+    Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene, Style, checked,
+    crowd::{Pictures, sides},
     frame::Frame,
     gpu::{FLOAT, Stream, compute, group, sampler_entry, shader, texture_entry},
     ground::{self, Ground, Seen, View},
+    make::{self, READ, Raster, UNIFORM, WRITE, array_view, buffer_entry},
     meter::Meter,
-    targets::{CASCADES, Tables, pass},
+    targets::{CASCADES, Onto, Tables, pass},
 };
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -21,7 +18,7 @@ use oxel_ground::{
     systems::{params, params::unit},
 };
 use std::collections::HashMap;
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 params! {
     /// What grows and lies on the ground.
@@ -55,9 +52,7 @@ const BLOCK: u32 = 4;
 const BLOCKS: u32 = PRESS_SIDE / BLOCK;
 /// The same for the shaders. A bit answers also for so much around its block, m.
 fn blocks() -> String {
-    // Keep 0..0.75 m at the original scale for short grass and ruts,
-    // including their spring time and the averaging in the coarse map.
-    // The top quarter of the range opens smoothly out to 4 m for reeds.
+    // Up to 0.75 m heights are exact for grass and ruts, above they open out to 4 m for reeds.
     format!(
         "const BLOCK={BLOCK}.; const BLOCKS={BLOCKS}; const BLOCK_NEAR=1.5;
          const FREE=1.;
@@ -82,26 +77,6 @@ struct Maps {
     moved: [i32; 4],
 }
 const VISIBLE: ShaderStages = ShaderStages::VERTEX.union(ShaderStages::COMPUTE);
-fn uniform(binding: u32, visibility: ShaderStages, turns: bool) -> BindGroupLayoutEntry {
-    buffer(binding, visibility, BufferBindingType::Uniform, turns)
-}
-fn buffer(
-    binding: u32,
-    visibility: ShaderStages,
-    ty: BufferBindingType,
-    has_dynamic_offset: bool,
-) -> BindGroupLayoutEntry {
-    BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: BindingType::Buffer {
-            ty,
-            has_dynamic_offset,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
 fn picture(binding: u32, view: TextureViewDimension) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
         visibility: VISIBLE,
@@ -173,10 +148,11 @@ impl UnderPipelines {
         }
         .create(device);
         let only = ShaderStages::COMPUTE;
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Pressing plants"),
-            entries: &[
-                uniform(0, only, false),
+        let layout = make::layout(
+            device,
+            "Pressing plants",
+            &[
+                buffer_entry(0, only, UNIFORM),
                 picture(1, TextureViewDimension::D2Array),
                 BindGroupLayoutEntry {
                     visibility: only,
@@ -193,14 +169,9 @@ impl UnderPipelines {
                     },
                     count: None,
                 },
-                buffer(
-                    5,
-                    only,
-                    BufferBindingType::Storage { read_only: false },
-                    false,
-                ),
+                buffer_entry(5, only, WRITE),
             ],
-        });
+        );
         let press_shader = shader(
             device,
             "Pressing plants",
@@ -232,20 +203,8 @@ impl Under {
     ) -> Self {
         let device = &gpu.device;
         let make = |label, side, layers, format, usage| {
-            device.create_texture(&TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: layers,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: usage | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
+            let usage = usage | TextureUsages::TEXTURE_BINDING;
+            make::layered(device, label, [side, layers, 1], format, usage)
         };
         let drawn = TextureUsages::RENDER_ATTACHMENT;
         let ground = make(
@@ -267,10 +226,7 @@ impl Under {
             )
             .create_view(&Default::default())
         });
-        let ground_view = ground.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+        let ground_view = array_view(&ground);
         let layers = |of: &Texture| {
             [0, 1].map(|layer| {
                 of.create_view(&TextureViewDescriptor {
@@ -282,20 +238,16 @@ impl Under {
             })
         };
         let make_buffer = |label, size| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+            let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
+            make::buffer(device, label, size, usage)
         };
         let maps = make_buffer("Maps under plants", size_of::<Maps>() as u64);
-        let trodden = device.create_buffer(&BufferDescriptor {
-            label: Some("Trodden blocks"),
-            size: u64::from(BLOCKS).pow(2) / 8,
-            usage: BufferUsages::STORAGE | BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let trodden = make::buffer(
+            device,
+            "Trodden blocks",
+            u64::from(BLOCKS).pow(2) / 8,
+            BufferUsages::STORAGE | BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        );
         // As shaders see it, with the parameters of the picture behind.
         let whole = size_of::<Frame>() + crate::picture::Shown::new().bytes().len();
         let frames = [(); 2].map(|()| make_buffer("Frame below the ground", whole as u64));
@@ -316,7 +268,7 @@ impl Under {
         Self {
             groups: frames
                 .each_ref()
-                .map(|frame| tables.below(device, cascade, frame)),
+                .map(|frame| tables.below(device, cascade, frame, 0)),
             layers: layers(&ground),
             press: pipelines.press.clone(),
             ground: ground_view,
@@ -423,7 +375,7 @@ impl Under {
             .into_iter()
             .enumerate()
         {
-            let mut p = pass(cmd, meter, label, Some(&self.layers[k]), None, true);
+            let mut p = pass(cmd, meter, label, &self.layers[k], true);
             p.set_bind_group(0, &self.groups[k], &[]);
             p.set_pipeline(&self.lies);
             ground.draw(&mut p, &around.0[k]);
@@ -434,15 +386,13 @@ impl Under {
             return;
         }
         for (k, label) in ["Undersides", "Farther undersides"].into_iter().enumerate() {
-            let mut p = pass(cmd, meter, label, None, Some(&self.sides[k]), true);
+            let mut p = pass(cmd, meter, label, Onto::depth(&self.sides[k]), true);
             p.set_bind_group(0, &self.groups[k], &[]);
             touch(&mut p, k == 1);
         }
         cmd.clear_buffer(&self.trodden, 0, None);
-        let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Pressing plants"),
-            timestamp_writes: meter.compute("Pressing plants"),
-        });
+        let timed = meter.compute("Pressing plants");
+        let mut p = make::compute_pass(cmd, "Pressing plants", timed);
         p.set_pipeline(&self.press);
         p.set_bind_group(0, &self.presses[self.now], &[]);
         p.dispatch_workgroups(PRESS_SIDE / 8, PRESS_SIDE / 8, 2);
@@ -566,13 +516,21 @@ struct Shapes {
     indices: Buffer,
     kinds: Buffer,
     cuts: Buffer,
-    /// Kinds that are cut out of their pictures, and those that are not.
-    solid: Vec<bool>,
-    /// Bitmask of kinds that bend or press under bodies (anything other than solid/stone).
+    listed: Vec<Listed>,
+    /// Bitmask of kinds present that bend or press under bodies.
     pressable_mask: u64,
-    shades: Vec<bool>,
-    reflected: Vec<bool>,
-    count: Vec<usize>,
+}
+/// What the processor asks of a kind.
+struct Listed {
+    stands: Stands,
+    shades: bool,
+    cuts: usize,
+}
+impl Listed {
+    /// Not cut out of its picture.
+    fn solid(&self) -> bool {
+        matches!(self.stands, Stands::Solid | Stands::Stone | Stands::Blades)
+    }
 }
 #[derive(Clone)]
 struct Pipelines {
@@ -612,12 +570,8 @@ struct History {
 impl History {
     fn new(device: &Device, ground: &Texture) -> Self {
         let make = |label, size| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+            let usage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
+            make::buffer(device, label, size, usage)
         };
         Self {
             slots: make("Last draw of each plant", u64::from(ROOM) * 4),
@@ -658,10 +612,9 @@ pub struct Floor {
     chunks: Option<Stream>,
     look: Option<Pipelines>,
     groups: Option<Groups>,
-    /// Where the plants of each tile are, and what lies free between them.
-    tiles: HashMap<[i128; 2], [u32; 2]>,
-    /// Bitmask of kinds present in each laid tile so `pressed()` stays exact across `shapes()`.
-    tile_kinds: HashMap<[i128; 2], u64>,
+    /// Where the plants of each tile are and which kinds are among them, and what lies free.
+    tiles: HashMap<[i128; 2], ([u32; 2], u64)>,
+    /// The first place and the room of each span, in the order in which they are tried.
     free: Vec<[u32; 2]>,
     /// Groups of plants of all tiles by their distance in tiles from the one that counts as 0.
     lists: Vec<[i32; 4]>,
@@ -732,13 +685,8 @@ impl Floor {
                 }
             })
             .collect();
-        let make = |label, contents: &[u8], usage| {
-            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
+        let make =
+            |label, contents: &[u8], usage| make::filled(&gpu.device, label, contents, usage);
         let mut whole = indices.to_vec();
         whole.resize(indices.len().next_multiple_of(2), 0);
         self.shapes = Some(Shapes {
@@ -758,21 +706,19 @@ impl Floor {
                 bytemuck::cast_slice(&cuts),
                 BufferUsages::STORAGE,
             ),
-            solid: kinds
-                .iter()
-                .map(|k| matches!(k.stands, Stands::Solid | Stands::Stone | Stands::Blades))
-                .collect(),
             pressable_mask: kinds
                 .iter()
                 .enumerate()
                 .filter(|(_, k)| !matches!(k.stands, Stands::Solid | Stands::Stone))
                 .fold(0u64, |mask, (i, _)| mask | (1u64 << i)),
-            shades: kinds.iter().map(|k| k.shades).collect(),
-            reflected: kinds
+            listed: kinds
                 .iter()
-                .map(|k| k.shades && matches!(k.stands, Stands::Plant | Stands::Blades))
+                .map(|k| Listed {
+                    stands: k.stands,
+                    shades: k.shades,
+                    cuts: k.cuts.len(),
+                })
                 .collect(),
-            count: kinds.iter().map(|k| k.cuts.len()).collect(),
         });
         self.groups = None;
         self.last = None;
@@ -782,11 +728,11 @@ impl Floor {
         self.lift(tile);
         let count = plants.len() as u32;
         if count == 0 {
-            self.tiles.insert(tile, [0, 0]);
+            self.tiles.insert(tile, ([0, 0], 0));
             return true;
         }
         let kept = self.kept.get_or_insert_with(|| Kept::new(gpu));
-        if self.tiles.values().all(|t| t[1] == 0) {
+        if self.tiles.values().all(|t| t.0[1] == 0) {
             self.free = vec![[0, ROOM]];
         }
         let Some(gap) = self.free.iter().position(|f| f[1] >= count) else {
@@ -803,16 +749,12 @@ impl Floor {
             u64::from(first) * size_of::<Plant>() as u64,
             bytemuck::cast_slice(plants),
         );
-        self.tiles.insert(tile, [first, count]);
-        let kind_mask = plants.iter().fold(0u64, |mask, p| {
-            let kind = (p[1] & 255) as usize;
-            if kind < KINDS {
-                mask | (1u64 << kind)
-            } else {
-                mask
-            }
-        });
-        self.tile_kinds.insert(tile, kind_mask);
+        let kinds = plants
+            .iter()
+            .map(|p| (p[1] & 255) as usize)
+            .filter(|&kind| kind < KINDS)
+            .fold(0u64, |mask, kind| mask | (1u64 << kind));
+        self.tiles.insert(tile, ([first, count], kinds));
         if let Some(history) = &mut self.history {
             history.replaced.push([first, count]);
         }
@@ -821,8 +763,8 @@ impl Floor {
     }
     /// Take the plants of a tile away.
     pub fn lift(&mut self, tile: [i128; 2]) {
-        self.tile_kinds.remove(&tile);
-        let Some([first, count]) = self.tiles.remove(&tile).filter(|t| t[1] > 0) else {
+        let laid = self.tiles.remove(&tile).filter(|t| t.0[1] > 0);
+        let Some(([first, count], _)) = laid else {
             return;
         };
         self.changed = true;
@@ -844,7 +786,6 @@ impl Floor {
         self.kept = None;
         self.chunks = None;
         self.tiles.clear();
-        self.tile_kinds.clear();
         self.lists.clear();
         (self.changed, self.base, self.last) = (true, None, None);
     }
@@ -862,11 +803,11 @@ impl Floor {
             return true;
         };
         let mask = shapes.pressable_mask;
-        self.tile_kinds.values().any(|&bits| (bits & mask) != 0)
+        self.tiles.values().any(|&(_, bits)| (bits & mask) != 0)
     }
     /// How many plants are on the card.
     pub fn count(&self) -> usize {
-        self.tiles.values().map(|t| t[1] as usize).sum()
+        self.tiles.values().map(|t| t.0[1] as usize).sum()
     }
     fn shows(&self) -> bool {
         !self.hidden && !self.tiles.is_empty() && !self.lists.is_empty() && self.groups.is_some()
@@ -960,7 +901,7 @@ impl Floor {
         });
     }
     /// The draws of one view that `which` wants, with their numbers.
-    fn draw(&self, pass: &mut RenderPass<'_>, view: usize, which: impl Fn(&Shapes, usize) -> bool) {
+    fn draw(&self, pass: &mut RenderPass<'_>, view: usize, which: impl Fn(&Listed) -> bool) {
         let (Some(shapes), Some(groups), Some(kept)) = (&self.shapes, &self.groups, &self.kept)
         else {
             return;
@@ -969,8 +910,8 @@ impl Floor {
         pass.set_vertex_buffer(0, shapes.corners.slice(..));
         pass.set_index_buffer(shapes.indices.slice(..), IndexFormat::Uint16);
         for cut in 0..CUTS {
-            for kind in 0..shapes.count.len() {
-                if cut >= shapes.count[kind] || !which(shapes, kind) {
+            for (kind, listed) in shapes.listed.iter().enumerate() {
+                if cut >= listed.cuts || !which(listed) {
                     continue;
                 }
                 let bin = view * KINDS * CUTS + kind * CUTS + cut;
@@ -987,22 +928,13 @@ impl Floor {
         let Some(look) = &self.look else { return };
         for solid in [true, false] {
             pass.set_pipeline(&look.shadow[usize::from(solid)]);
-            self.draw(pass, 1, |shapes, kind| {
-                shapes.shades[kind] && shapes.solid[kind] == solid
-            });
+            self.draw(pass, 1, |k| k.shades && k.solid() == solid);
         }
     }
 }
 impl Kept {
     fn new(gpu: &Gpu) -> Self {
-        let make = |label, size, usage| {
-            gpu.device.create_buffer(&BufferDescriptor {
-                label: Some(label),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
+        let make = |label, size, usage| make::buffer(&gpu.device, label, size, usage);
         let (storage, to) = (BufferUsages::STORAGE, BufferUsages::COPY_DST);
         let mut numbers = vec![[0_u32; 64]; BINS];
         for (i, number) in numbers.iter_mut().enumerate() {
@@ -1031,26 +963,15 @@ impl Kept {
                 BINS as u64 * DRAW,
                 storage | BufferUsages::INDIRECT,
             ),
-            bins: gpu.device.create_buffer_init(&util::BufferInitDescriptor {
-                label: Some("Numbers of draws"),
-                contents: bytemuck::cast_slice(&numbers),
-                usage: BufferUsages::UNIFORM,
-            }),
+            bins: make::filled(
+                &gpu.device,
+                "Numbers of draws",
+                bytemuck::cast_slice(&numbers),
+                BufferUsages::UNIFORM,
+            ),
         }
     }
 }
-/// What bounds the view, with their normals inwards. Its far side is open.
-fn sides(lens: &Lens) -> [Vec4; 4] {
-    let row = |i| lens.view_proj.row(i);
-    [
-        row(3) + row(0),
-        row(3) - row(0),
-        row(3) + row(1),
-        row(3) - row(1),
-    ]
-    .map(|p| p / p.truncate().length())
-}
-
 impl Actors for Floor {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         let device = &kit.gpu.device;
@@ -1066,143 +987,96 @@ impl Actors for Floor {
                 ],
             )
         })?;
-        let read = BufferBindingType::Storage { read_only: true };
-        let write = BufferBindingType::Storage { read_only: false };
-        let layout = |label, entries: &[BindGroupLayoutEntry]| {
-            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some(label),
-                entries,
-            })
-        };
         let all = VISIBLE | ShaderStages::FRAGMENT;
         let own = ShaderStages::COMPUTE;
         let vertex = ShaderStages::VERTEX;
         let pages = |binding| texture_entry(binding, FLOAT, TextureViewDimension::D2Array);
+        let seen = |binding| buffer_entry(binding, vertex, READ);
+        // Picking reads only today's maps. History is consumed by floor_gbuf_vs.
+        let before = |binding| BindGroupLayoutEntry {
+            visibility: vertex,
+            ..picture(binding, TextureViewDimension::D2Array)
+        };
         let layouts = [
-            layout(
+            make::layout(
+                device,
                 "Ground and view of plants",
                 &[
-                    uniform(0, VISIBLE, false),
-                    uniform(1, all, false),
-                    buffer(2, all, read, false),
+                    buffer_entry(0, VISIBLE, UNIFORM),
+                    buffer_entry(1, all, UNIFORM),
+                    buffer_entry(2, all, READ),
                     picture(3, TextureViewDimension::D2Array),
                     picture(4, TextureViewDimension::D2Array),
-                    uniform(5, VISIBLE, false),
-                    // Picking reads only today's maps. History is consumed by floor_gbuf_vs.
-                    BindGroupLayoutEntry {
-                        visibility: vertex,
-                        ..picture(6, TextureViewDimension::D2Array)
-                    },
-                    BindGroupLayoutEntry {
-                        visibility: vertex,
-                        ..picture(7, TextureViewDimension::D2Array)
-                    },
+                    buffer_entry(5, VISIBLE, UNIFORM),
+                    before(6),
+                    before(7),
                 ],
             ),
-            layout(
+            make::buffers(
+                device,
                 "Picking plants",
-                &[
-                    buffer(0, own, read, false),
-                    buffer(1, own, read, false),
-                    buffer(2, own, read, false),
-                    buffer(3, own, write, false),
-                    buffer(4, own, write, false),
-                    buffer(5, own, write, false),
-                    buffer(6, own, write, false),
-                ],
+                own,
+                &[READ, READ, READ, WRITE, WRITE, WRITE, WRITE],
             ),
-            layout(
+            make::layout(
+                device,
                 "Plants in sight",
                 &[
-                    buffer(0, vertex, read, false),
-                    buffer(1, vertex, read, false),
-                    buffer(2, vertex, read, false),
-                    uniform(3, vertex, true),
+                    seen(0),
+                    seen(1),
+                    seen(2),
+                    BindGroupLayoutEntry {
+                        ty: BindingType::Buffer {
+                            ty: UNIFORM,
+                            has_dynamic_offset: true,
+                            min_binding_size: None,
+                        },
+                        ..seen(3)
+                    },
                     pages(4),
                     pages(5),
                     sampler_entry(6, SamplerBindingType::Filtering),
-                    buffer(7, vertex, read, false),
-                    buffer(8, vertex, read, false),
+                    seen(7),
+                    seen(8),
                 ],
             ),
-            layout(
+            make::buffers(
+                device,
                 "Remember plants",
-                &[
-                    buffer(0, own, read, false),
-                    buffer(1, own, read, false),
-                    buffer(2, own, read, false),
-                    buffer(3, own, read, false),
-                    buffer(4, own, write, false),
-                    buffer(5, own, write, false),
-                ],
+                own,
+                &[READ, READ, READ, READ, WRITE, WRITE],
             ),
         ];
-        let make = |label,
-                    group,
-                    vertex,
-                    fragment,
+        let corners =
+            vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4];
+        let buffers = [make::vertices(
+            CORNER as usize,
+            VertexStepMode::Vertex,
+            &corners,
+        )];
+        let make = |label: &str,
+                    group: &BindGroupLayout,
+                    vertex: &str,
+                    fragment: &str,
                     targets: &[Option<ColorTargetState>],
                     samples,
-                    compare: CompareFunction,
-                    writes| {
-            let lowers = compare == CompareFunction::LessEqual;
-            Gpu::render_pipeline(
-                device,
-                &RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
-                        immediate_size: 0,
-                    })),
-                    vertex: VertexState {
-                        module: &module,
-                        entry_point: Some(vertex),
-                        buffers: &[Some(VertexBufferLayout {
-                            array_stride: CORNER,
-                            step_mode: VertexStepMode::Vertex,
-                            attributes: &vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4],
-                        })],
-                        compilation_options: Default::default(),
-                    },
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(writes),
-                        depth_compare: Some(compare),
-                        stencil: Default::default(),
-                        bias: if lowers {
-                            DepthBiasState {
-                                constant: 2,
-                                slope_scale: 1.6,
-                                clamp: 0.,
-                            }
-                        } else {
-                            DepthBiasState::default()
-                        },
-                    }),
-                    multisample: MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: Some(FragmentState {
-                        module: &module,
-                        entry_point: Some(fragment),
-                        targets,
-                        compilation_options: Default::default(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                },
-            )
+                    compare| {
+            Raster {
+                module: &module,
+                label,
+                layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
+                vertex,
+                buffers: &buffers,
+                fragment: Some(fragment),
+                targets,
+                samples,
+                compare,
+                writes: compare != CompareFunction::Equal,
+                cull: None,
+            }
+            .create(device)
         };
-        let target = |write_mask| {
-            [Some(ColorTargetState {
-                format: HDR,
-                blend: None,
-                write_mask,
-            })]
-        };
+        let target = |write_mask| [make::target(HDR, None, write_mask)];
         use CompareFunction::{Equal, GreaterEqual, LessEqual};
         let light = target(ColorWrites::ALL);
         let gbuf_depth = GBUFFER_TARGETS.map(|t| {
@@ -1231,7 +1105,6 @@ impl Actors for Floor {
                         &light,
                         1,
                         GreaterEqual,
-                        true,
                     )
                 }),
                 cover: make(
@@ -1242,7 +1115,6 @@ impl Actors for Floor {
                     &target(ColorWrites::empty()),
                     SAMPLES,
                     GreaterEqual,
-                    true,
                 ),
                 cover_gbuffer: ["floor_cover_gbuf_fs", "floor_solid_shadow_fs"].map(|entry| {
                     make(
@@ -1253,24 +1125,15 @@ impl Actors for Floor {
                         &gbuf_depth,
                         1,
                         GreaterEqual,
-                        true,
                     )
                 }),
-                lit: [
-                    make(
-                        "Plants", kit.scene, "floor_vs", "floor_fs", &light, SAMPLES, Equal, false,
-                    ),
-                    make(
-                        "Stones among plants",
-                        kit.scene,
-                        "floor_vs",
-                        "floor_fs",
-                        &light,
-                        SAMPLES,
-                        GreaterEqual,
-                        true,
-                    ),
-                ],
+                lit: [("Plants", Equal), ("Stones among plants", GreaterEqual)].map(
+                    |(label, compare)| {
+                        make(
+                            label, kit.scene, "floor_vs", "floor_fs", &light, SAMPLES, compare,
+                        )
+                    },
+                ),
                 gbuffer: make(
                     "Plants (G-buffer)",
                     kit.scene,
@@ -1279,7 +1142,6 @@ impl Actors for Floor {
                     &GBUFFER_TARGETS,
                     1,
                     Equal,
-                    false,
                 ),
                 shadow: ["floor_shadow_fs", "floor_solid_shadow_fs"].map(|entry| {
                     make(
@@ -1290,7 +1152,6 @@ impl Actors for Floor {
                         &[],
                         1,
                         LessEqual,
-                        true,
                     )
                 }),
                 pick: step("Picking plants", "floor_pick"),
@@ -1341,7 +1202,7 @@ impl Actors for Floor {
         let base = self.base.unwrap_or(here);
         if std::mem::take(&mut self.changed) {
             self.lists.clear();
-            for (tile, &[first, count]) in &self.tiles {
+            for (tile, &([first, count], _)) in &self.tiles {
                 let at = [0, 1].map(|k| (tile[k] - base[k]) as i32);
                 self.lists
                     .extend((0..count.div_ceil(CHUNK)).map(|k| k * CHUNK).map(|k| {
@@ -1419,16 +1280,10 @@ impl Actors for Floor {
             previous,
             blasts: {
                 let mut packed = [Vec4::ZERO; 4];
-                let mut n = 0;
-                for &(at, speed, reach) in &self.blasts {
-                    if n >= packed.len() {
-                        break;
-                    }
-                    if speed > 0. && reach > 0. {
-                        let rel = at.relative_to(lens.anchor);
-                        packed[n] = Vec4::new(rel[0] as f32, rel[2] as f32, speed, reach);
-                        n += 1;
-                    }
+                let strong = self.blasts.iter().filter(|b| b.1 > 0. && b.2 > 0.);
+                for (slot, &(at, speed, reach)) in packed.iter_mut().zip(strong) {
+                    let rel = at.relative_to(lens.anchor);
+                    *slot = Vec4::new(rel[0] as f32, rel[2] as f32, speed, reach);
                 }
                 packed
             },
@@ -1443,10 +1298,8 @@ impl Actors for Floor {
         gpu.queue
             .write_buffer(&kept.sight, 0, bytemuck::bytes_of(&sight));
         cmd.clear_buffer(&kept.counts, 0, None);
-        let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Picking plants"),
-            timestamp_writes: on.meter.compute("Picking plants"),
-        });
+        let timed = on.meter.compute("Picking plants");
+        let mut p = make::compute_pass(cmd, "Picking plants", timed);
         p.set_bind_group(0, on.scene, &[]);
         p.set_bind_group(1, &groups.around[self.now], &[]);
         p.set_bind_group(2, &groups.picks, &[]);
@@ -1465,7 +1318,9 @@ impl Actors for Floor {
             on.clear = false;
             p.set_pipeline(pipeline);
             p.set_bind_group(0, on.scene, &[]);
-            self.draw(&mut p, 1, |shapes, kind| shapes.reflected[kind]);
+            self.draw(&mut p, 1, |k| {
+                k.shades && matches!(k.stands, Stands::Plant | Stands::Blades)
+            });
         }
     }
     fn finish_picture(&mut self, encoder: &mut CommandEncoder) {
@@ -1488,10 +1343,7 @@ impl Actors for Floor {
             groups.ground.size(),
         );
         encoder.clear_buffer(&history.slots, 0, None);
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Remember plants"),
-            timestamp_writes: None,
-        });
+        let mut pass = make::compute_pass(encoder, "Remember plants", None);
         pass.set_pipeline(&look.remember);
         pass.set_bind_group(0, remember, &[]);
         pass.dispatch_workgroups((BINS / 2) as u32, 1, 1);
@@ -1542,11 +1394,11 @@ impl Actors for Floor {
             return;
         };
         pass.set_pipeline(&look.lit[1]);
-        self.draw(pass, 0, |shapes, kind| shapes.solid[kind]);
+        self.draw(pass, 0, Listed::solid);
         pass.set_pipeline(&look.cover);
-        self.draw(pass, 0, |shapes, kind| !shapes.solid[kind]);
+        self.draw(pass, 0, |k| !k.solid());
         pass.set_pipeline(&look.lit[0]);
-        self.draw(pass, 0, |shapes, kind| !shapes.solid[kind]);
+        self.draw(pass, 0, |k| !k.solid());
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
@@ -1554,10 +1406,10 @@ impl Actors for Floor {
         };
         for solid in [true, false] {
             pass.set_pipeline(&look.cover_gbuffer[usize::from(solid)]);
-            self.draw(pass, 0, |shapes, kind| shapes.solid[kind] == solid);
+            self.draw(pass, 0, |k| k.solid() == solid);
         }
         pass.set_pipeline(&look.gbuffer);
-        self.draw(pass, 0, |_, _| true);
+        self.draw(pass, 0, |_| true);
     }
 }
 /// What [`Actors::grow`] gets of a frame.
@@ -1603,13 +1455,7 @@ impl Grass {
         meter: &mut Meter,
         clear: bool,
     ) -> RenderPass<'a> {
-        pass(
-            cmd,
-            meter,
-            "Grass in mirrors",
-            Some(&self.colour),
-            Some(&self.depth),
-            clear,
-        )
+        let onto = [&self.colour, &self.depth];
+        pass(cmd, meter, "Grass in mirrors", onto, clear)
     }
 }

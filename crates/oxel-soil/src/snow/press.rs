@@ -113,14 +113,6 @@ impl Snow {
             .max(pressure(self.packed_at(under), p))
     }
 
-    /// The same of the share of the column that something has sunk into.
-    pub fn carries_under(&self, covered: f64) -> f64 {
-        self.carries_under_with(
-            covered,
-            &SnowPressParams::default(),
-            &SnowBondParams::default(),
-        )
-    }
     /// Bearing pressure under a sunk share using caller-supplied press and bond parameters, Pa.
     pub fn carries_under_with(
         &self,

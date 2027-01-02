@@ -15,15 +15,15 @@
 
 Pages count distinct file offsets covered, rounding each shard separately. Bytes count sample loads from mmap, prefix lengths or storage adapter traffic. Neither measures physical disk reads. One warm-up, five timed rounds rotating methods, min/median/max and an earlier median. Caches were warm. The two 100 km step-64 medians were 20.72 and 20.48 µs for ordered points, 132.59 and 165.76 µs for mmap. These are file layout measurements. A world read also follows hashes and verifies complete bounded cube bands. A clipped or mixed-stride request can touch several bands and loses the single-prefix advantage.
 
-The [array probe](measure/array.rs) checks every sampled point. Six levels of reversible integer Haar overwrite the same slots with rounded averages and differences. Coarse error against a box average is checked within two integer units per level. The complete inverse must recover every value exactly, even after edits. Keep separate exact ledgers for amounts. A mean alone loses the rounding remainder.
+The [array probe](https://github.com/GrunclePug/oxel/blob/ffbb5e0f26051ae31750795cc42b524764098506/crates/oxel-chunks/measure/array.rs) checks every sampled point. Six levels of reversible integer Haar overwrite the same slots with rounded averages and differences. Coarse error against a box average is checked within two integer units per level. The complete inverse must recover every value exactly, even after edits. Keep separate exact ledgers for amounts. A mean alone loses the rounding remainder.
 
 A synthetic wheel changed 4 × 4 values inside one block. At 100 km raw and hierarchical files wrote 64 B across four and three pages respectively. Lifting read and rewrote 112 B on seven pages. Zarr read and rewrote a 1,640,004 B shard on 401 pages. The file probes call sync_data after each patch. The filesystem store synchronizes its writes too. Sync times varied enough to reverse rankings between runs. Batch dirty cells before saving.
 
 ## Where durability costs time
 
-A separate [store probe](measure/store.rs) tried 64 pseudo-random updates of 512 B in 8,192 records. [Results](measure/store.csv) use R for a seekable region file, K for redb and Z for Zarr. Median batch times were 295 µs raw, 796 µs in one redb transaction with durability off, 35.86 ms in one durable redb transaction and 4.19 s for 64 individual synchronized Zarr updates. The earlier durable redb and Zarr medians were 27.48 ms and 5.14 s. Different sync counts dominate this experiment. For eight verified contiguous reads averaging 1,024 records each, median time per read was 203 / 345 / 1,964 µs for R / K / Z. Cases 1 and 2 reduce the total record count by eight per level and the read length by four. Use ordered bands inside redb for atomic updates across cubes. The raw file would need its own transaction and recovery protocol.
+A separate [store probe](https://github.com/GrunclePug/oxel/blob/ffbb5e0f26051ae31750795cc42b524764098506/crates/oxel-chunks/measure/store.rs) tried 64 pseudo-random updates of 512 B in 8,192 records. [Results](measure/store.csv) use R for a seekable region file, K for redb and Z for Zarr. Median batch times were 295 µs raw, 796 µs in one redb transaction with durability off, 35.86 ms in one durable redb transaction and 4.19 s for 64 individual synchronized Zarr updates. The earlier durable redb and Zarr medians were 27.48 ms and 5.14 s. Different sync counts dominate this experiment. For eight verified contiguous reads averaging 1,024 records each, median time per read was 203 / 345 / 1,964 µs for R / K / Z. Cases 1 and 2 reduce the total record count by eight per level and the read length by four. Use ordered bands inside redb for atomic updates across cubes. The raw file would need its own transaction and recovery protocol.
 
-A [world writer](examples/commits.rs) changed the same 10, 100 or 1,000 cubes once every scheduled 50 ms. Each had one distinct 512 B replacement plane, with no optional live log. Forty measurements after one warm-up. A waiting thread wakes on publication, checks the head, reads the last changed band and acknowledges it. Times below are medians in milliseconds from [run one](measure/commits.csv), [two](measure/commits2.csv) and [three](measure/commits3.csv), in order.
+A [world writer](https://github.com/GrunclePug/oxel/blob/ffbb5e0f26051ae31750795cc42b524764098506/crates/oxel-chunks/examples/commits.rs) changed the same 10, 100 or 1,000 cubes once every scheduled 50 ms. Each had one distinct 512 B replacement plane, with no optional live log. Forty measurements after one warm-up. A waiting thread wakes on publication, checks the head, reads the last changed band and acknowledges it. Times below are medians in milliseconds from [run one](measure/commits.csv), [two](measure/commits2.csv) and [three](measure/commits3.csv), in order.
 
 | Cubes | Prepare tree and hash | Publish durably | Wake reader | End to end | Missed deadlines out of 40 |
 |---:|---:|---:|---:|---:|---:|
@@ -83,18 +83,4 @@ Held, dug and awake sites can extend demand. Pools are queried, hydro follows gr
 
 Linux worker, virtual Xeon E5-2680 at 2.70 GHz, Rust 1.101, four pinned logical CPUs for the timed probes, four ground and Rayon workers. CPU and virtual disk shared with other builds. Results describe this workload on warm caches. Absolute timing, particularly synchronized writes, needs confirmation on target hardware.
 
-Run from the repository root. The comparison packages are isolated from the engine dependency graph. The restart fixture needs about 1.2 GB of scratch space. Apply the host's process and memory limits to each run.
-
-```sh
-for probe in array store
-do
-    d=$(mktemp -d)
-    mkdir "$d/src"
-    cp "crates/oxel-chunks/measure/$probe.toml" "$d/Cargo.toml"
-    cp "crates/oxel-chunks/measure/$probe.rs" "$d/src/main.rs"
-    RAYON_NUM_THREADS=4 cargo run --release --manifest-path "$d/Cargo.toml"
-done
-cargo run --locked --profile play -p oxel-chunks --features disk --example commits
-cargo run --locked --profile play -p oxel-chunks --features disk --example commits -- restart
-cargo nextest run --locked --profile sim --cargo-profile play -p oxel-chunks --all-features
-```
+The programs that took these numbers were removed on 2 January 2027; the links above lead to their last version.

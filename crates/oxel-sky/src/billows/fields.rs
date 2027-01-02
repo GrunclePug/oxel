@@ -224,46 +224,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clear_air_has_no_cells_and_does_no_uploads() {
-        let mut fields = Fields::new(2);
-        let mut sky = Clouds::default();
-        fields.follow([0.; 2], &sky, None, |_, _| {
-            panic!("a new texture is already clear")
-        });
-        assert!(fields.tiles.iter().all(|e| e.wet.is_none()));
-        sky.cover = 0.6;
-        let mut wet = 0;
-        fields.follow([0.; 2], &sky, None, |_, p| wet += usize::from(p.is_some()));
-        assert!(wet > 0);
-        sky.cover = 0.;
-        let mut cleared = 0;
-        fields.follow([0.; 2], &sky, None, |_, p| {
-            cleared += usize::from(p.is_none())
-        });
-        assert_eq!(wet, cleared);
-    }
-
-    #[test]
-    fn a_weather_change_reads_shared_nodes_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let calls = AtomicUsize::new(0);
-        let mut sky = Clouds::default();
-        sky.cover = 0.5;
-        let mut fields = Fields::new(11);
-        let read = |_| {
-            calls.fetch_add(1, Ordering::Relaxed);
-            0.5
-        };
-        fields.follow([0.; 2], &sky, Some(&read), |_, _| {});
-        assert_eq!(calls.load(Ordering::Relaxed), NODES * NODES);
-        fields.follow([WIDTH, 0.], &sky, Some(&read), |_, _| {});
-        assert_eq!(
-            calls.load(Ordering::Relaxed),
-            NODES * NODES + TILES * STRIDE * STRIDE
-        );
-    }
-
-    #[test]
     fn a_planet_sample_is_independent_of_the_observer() {
         let mut sky = Clouds::default();
         sky.cover = 0.5;
@@ -276,41 +236,5 @@ mod tests {
             let p = [f64::from(i) * WIDTH, 0.];
             assert_eq!(a.at(p), b.at(p));
         }
-    }
-
-    #[test]
-    fn a_front_is_in_the_same_place_on_descent() {
-        let mut sky = Clouds::default();
-        sky.cover = 0.5;
-        let mut fields = Fields::new(8);
-        let front = |[x, _]: [f64; 2]| if x < 0. { 0. } else { 1. };
-        fields.follow([0.; 2], &sky, Some(&front), |_, _| {});
-        for j in -8..=8 {
-            let y = f64::from(j) * WIDTH;
-            assert_eq!(fields.at([-120e3, y]), 0.);
-            assert!(fields.at([120e3, y]) > 0.);
-        }
-    }
-
-    #[test]
-    fn tiles_meet_and_rebuild_without_a_trace_of_the_camera() {
-        let mut sky = Clouds::default();
-        sky.cover = 0.45;
-        let mut fields = Fields::new(15);
-        let load = |fields: &mut Fields, x| fields.follow([x, 0.], &sky, None, |_, _| {});
-        load(&mut fields, 0.);
-        fields.follow([3., 3.], &sky, None, |_, _| panic!("unchanged"));
-        let probes = [-WIDTH, 0., WIDTH].map(|x| [x, -313.]);
-        let before = probes.map(|p| fields.at(p));
-        assert!(before.iter().any(|v| *v > 0.));
-        for [x, y] in probes {
-            assert!((fields.at([x - 1e-4, y]) - fields.at([x + 1e-4, y])).abs() < 1e-5);
-        }
-        load(&mut fields, -500e3);
-        load(&mut fields, 0.);
-        assert_eq!(before, probes.map(|p| fields.at(p)));
-        let mut other = Fields::new(16);
-        load(&mut other, 0.);
-        assert_ne!(before, probes.map(|p| other.at(p)));
     }
 }

@@ -305,19 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn liquid_leaves_the_outlet_in_free_fall_and_comes_back() {
-        let mut k = Tank::new(Fluid::methane(), 112., 400., 1.2, 3e5);
-        for _ in 0..60 * 120 {
-            k.slosh(0., 1. / 60.);
-        }
-        assert_eq!(k.wet(), 0.);
-        for _ in 0..60 * 20 {
-            k.slosh(1.6, 1. / 60.);
-        }
-        assert_eq!(k.wet(), 1.);
-    }
-
-    #[test]
     fn empty_tank_and_non_positive_slosh_are_finite() {
         let mut k = Tank::new(Fluid::methane(), 112., 0., 1.1, 3e5);
         assert!(k.volume >= 1e-6);

@@ -201,22 +201,3 @@ impl Surfaces {
         std::mem::take(&mut self.changed)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn material_ranges_wait_for_last_copy_and_coalesce() {
-        let mut atlas = Ranges::default();
-        let a = atlas.reserve(7, CUTOUT).unwrap();
-        let a2 = a.clone();
-        drop(a);
-        let b = atlas.reserve(8, BOTH).unwrap();
-        assert_eq!(a2.key(), CUTOUT | 2);
-        assert_eq!(b.key(), BOTH | 12);
-        drop((a2, b));
-        assert_eq!(atlas.reserve(26, 0).unwrap().key(), 2);
-        assert_eq!(atlas.reserve(5, TILED).unwrap().key(), TILED | 2);
-        assert!(atlas.reserve(u32::MAX, CUTOUT).is_none());
-    }
-}

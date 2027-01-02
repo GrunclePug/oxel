@@ -1056,13 +1056,13 @@ impl Actors for Truck {
             }
             [false, true].map(|wheel| {
                 let parts = self.parts.iter().filter(|p| p.wheel == wheel && !p.clear);
-                casters.painted_parts(
+                casters.parts(
                     gpu,
                     cmd,
                     corners,
                     &self.indices,
                     parts.map(|p| p.original.clone()),
-                    &colours,
+                    Some(&colours),
                 )
             })
         });

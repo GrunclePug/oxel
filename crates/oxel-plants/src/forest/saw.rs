@@ -1,5 +1,4 @@
-//! The work stays in the stem. A request for one turn of the chain can only
-//! extend the kerf which the bar is in. See data/FELLING.md for the measurements.
+//! The work stays in the stem, and a turn of the chain only extends its kerf. See data/FELLING.md.
 mod lay;
 pub use lay::Lay;
 mod section;
@@ -14,6 +13,7 @@ use crate::{
     math::*,
     species::Tree,
 };
+use oxel_systems::Slot;
 pub(crate) use section::Section;
 
 /// Width of the slot normal to the chain, m.
@@ -55,12 +55,8 @@ impl Cuts {
         }
     }
 
-    fn at(&self, face: Face) -> Option<Cut> {
-        match face {
-            Face::Lower => self.notch[0],
-            Face::Upper => self.notch[1],
-            Face::Back => self.back,
-        }
+    fn at(mut self, face: Face) -> Option<Cut> {
+        *self.at_mut(face)
     }
 }
 
@@ -83,8 +79,7 @@ impl Pass {
         self.to < self.at
     }
 
-    /// The two rails are GUIDE apart in the plane, which can be inclined
-    /// along both s and t. Resolve that width perpendicular to the bar.
+    /// The two rails are GUIDE apart in the plane. Resolve that width perpendicular to the bar.
     fn pocket(c: Cut) -> f64 {
         c.depth - GUIDE * ((1. + c.bank.powi(2)) / (1. + c.bank.powi(2) + c.climbs.powi(2))).sqrt()
     }
@@ -98,9 +93,8 @@ impl Pass {
     }
 }
 
-/// Size-up of one particular stem, in metres, N and N m. Wind is the horizontal
-/// air velocity at the crown. The offset includes crown mass and the actual bow
-/// and lean of this tree, which the straight links of the solver do not include.
+/// Size-up of one stem, in metres, N and N m, with the bow and lean that the solver leaves out.
+/// Wind is the air velocity at the crown.
 #[derive(Clone, Copy, Debug)]
 pub struct Survey {
     height: f64,
@@ -121,13 +115,11 @@ impl Survey {
         let at = axis(height);
         let mass = tree.mass_between(height, tree.height);
         let dz = (tree.height - height) / 32.;
-        let centre = (0..32)
-            .map(|i| {
-                let low = height + f64::from(i) * dz;
-                tree.mass_between(low, low + dz) * (axis(low + 0.5 * dz) - at)
-            })
-            .sum::<DVec3>()
-            / mass.max(1e-9);
+        let moments = (0..32).map(|i| {
+            let low = height + f64::from(i) * dz;
+            tree.mass_between(low, low + dz) * (axis(low + 0.5 * dz) - at)
+        });
+        let centre = moments.sum::<DVec3>() / mass.max(1e-9);
         let weight = mass * gravity;
         let wind = wind.with_y(0.);
         let [force, high] = tree.wind(wind.length(), AIR);
@@ -154,25 +146,21 @@ impl Survey {
         self.rupture * 0.8 * self.diameter * self.thickness.powi(2) / 6.
     }
 
-    /// Would a tool run out of lift or capacity before gravity takes over?
-    /// Keep some transverse fibre strength in reserve for a gust.
+    /// Whether a tool has the lift and capacity until gravity takes over, with some in reserve.
     pub fn allows(&self, way: DVec3) -> bool {
         let side = self.moment.dot(way.cross(DVec3::Y)).abs();
         let across = self.rupture * self.thickness * (0.8 * self.diameter).powi(2) / 6.;
         let want = self.resistance() + self.weight * self.bearing() - self.moment.dot(way);
         let arm = self.bearing() + 0.5 * self.diameter;
         let (rise, torque) = leverage(self.diameter, arm);
-        // Reserve three quarters of the lateral bearing for changing
-        // wind and the progressive loss of fibres during rotation. A
-        // lateral offset of 2.5% of the centre height is about a seventh
-        // of the forward displacement at a 10° release.
+        // Three quarters of the lateral bearing stay for gusts and the loss of fibres. An offset of
+        // 2.5% of the centre height is a seventh of the way forward at a 10° release.
         side <= (0.25 * across).min(0.025 * self.centre.y * self.weight)
             && want < 0.8 * torque
             && want < 0.8 * self.weight * self.centre.y * (rise / arm).min(0.5)
     }
 
-    /// Nearest safe bearing to the requested one. On a tie, take the one with
-    /// more help from the load. The caller checks the lay and the escape route.
+    /// Nearest safe bearing to the requested one, and of two the one with more help from the load.
     pub fn direction(&self, wanted: DVec3, clear: impl Fn(DVec3) -> bool) -> Option<DVec3> {
         let wanted = wanted.with_y(0.).normalize_or(DVec3::Z);
         let sign = if wanted.cross(self.moment).y < 0. {
@@ -180,22 +168,17 @@ impl Survey {
         } else {
             1.
         };
-        (0..=90)
-            .flat_map(|i| [i, -i])
-            .map(|i| DQuat::from_rotation_y((2. * sign * f64::from(i)).to_radians()) * wanted)
-            .find(|&way| self.allows(way) && clear(way))
+        let turn = |i| DQuat::from_rotation_y((2. * sign * f64::from(i)).to_radians()) * wanted;
+        let mut ways = (0..=90).flat_map(|i| [i, -i]).map(turn);
+        ways.find(|&way| self.allows(way) && clear(way))
     }
 
-    /// Lay out a 75 degree open face. The two cuts meet along one horizontal
-    /// chord even on a stem leaning across the intended line.
+    /// Lay out a 75 degree open face, whose cuts meet along one horizontal chord.
     pub fn lay(&self, stem: &Stem, way: DVec3) -> Sawing {
         let turn = stem.turn();
         let bow = Bow::new(&stem.tree, looks(stem.seed));
-        let back = (turn.conjugate() * (way.cross(DVec3::Y)))
-            .with_y(0.)
-            .normalize()
-            .cross(DVec3::Y)
-            * -1.;
+        let across = (turn.conjugate() * way.cross(DVec3::Y)).with_y(0.);
+        let back = -across.normalize().cross(DVec3::Y);
         let centre = bow.at(false, self.height) + self.height * DVec3::Y;
         let level = turn.conjugate() * way;
         let apex = centre + 0.3 * self.diameter * level;
@@ -205,21 +188,11 @@ impl Survey {
             let normal = turn.conjugate() * (DVec3::Y + angle.to_radians().tan() * way);
             let climbs = -normal.dot(toward) / normal.y;
             let bank = -normal.dot(across) / normal.y;
-            // The nominal bark changes height with the slope of the face.
-            // Intersect the plane through the apex with that tapered envelope.
+            // The plane through the apex meets the tapered bark at another height.
             let bark = |z| bow.at(false, z) - 0.5 * stem.tree.diameter(z) * toward;
             let above = |z| z + (bark(z) - end).dot(normal) / normal.y > 0.;
-            // On a steep face on a crooked stem, projecting back and
-            // forth between the bark and the plane need not converge.
-            let (mut low, mut high) = (0., stem.tree.height);
-            for _ in 0..36 {
-                let mid = 0.5 * (low + high);
-                if above(mid) {
-                    high = mid;
-                } else {
-                    low = mid;
-                }
-            }
+            // On a steep face on a crooked stem, projecting back and forth need not converge.
+            let [low, high] = halve(0., stem.tree.height, 36, |z| !above(z));
             let height = 0.5 * (low + high);
             Cut {
                 height,
@@ -236,9 +209,8 @@ impl Survey {
         let behind = cut(back, rear, 0.);
         let moment = self.moment.dot(way) - self.weight * self.bearing();
         let strap = (0.15 * self.diameter).clamp(0.04, 0.08);
-        let bore = self.diameter >= 0.17
-            && Pass::pocket(behind) > strap
-            && moment > 0.4 * self.resistance();
+        let fits = self.diameter >= 0.17 && Pass::pocket(behind) > strap;
+        let bore = fits && moment > 0.4 * self.resistance();
         let planes = [lower, upper, behind];
         Sawing {
             source: (stem.name, stem.seed),
@@ -260,8 +232,7 @@ impl Survey {
     }
 }
 
-/// A short lever for saplings, a wedge or a mechanical wedge. Available lift
-/// beyond the kerf (m) and peak moment (N m) at the rear of the stump.
+/// Lift beyond the kerf, m, and peak moment, N m, of a lever, a wedge or a mechanical wedge.
 fn leverage(diameter: f64, arm: f64) -> (f64, f64) {
     if diameter < 0.15 {
         (0.035, 440.)
@@ -272,8 +243,7 @@ fn leverage(diameter: f64, arm: f64) -> (f64, f64) {
     }
 }
 
-/// Forest-owned record. A cancelled operation has no driving force. The wood
-/// removed, the opening held by the wedge and the bearing stay where they are.
+/// Forest-owned record. What a cancelled operation removed and wedged open stays.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Sawing {
     source: (Name, u64),
@@ -311,8 +281,7 @@ impl Sawing {
         self.way
     }
 
-    /// Only a layout may come from outside the forest. Never accept another
-    /// stem's layout, or a caller's version of how far this one was sawn.
+    /// Only a layout may come from outside the forest, never how far this one was sawn.
     pub(super) fn fresh(&self) -> Self {
         Self {
             cuts: Cuts::default(),
@@ -322,9 +291,8 @@ impl Sawing {
         }
     }
 
-    /// Reconstruct every mass, cost, dimension and cut plane from the
-    /// actual tree at admission. Wind can affect the choice of a bore or
-    /// a wedge between size-up and arrival, but never the section itself.
+    /// Reconstruct everything from the actual tree. Wind can affect the choice of a bore or a
+    /// wedge, but never the section itself.
     pub(super) fn fits(&self, stem: &Stem) -> bool {
         if !self.way.is_normalized()
             || self.way.y.abs() > 1e-8
@@ -342,8 +310,7 @@ impl Sawing {
             } == self.fresh()
     }
 
-    /// Nominal depth, measured along the diameter at the hinge. This is a
-    /// different coordinate from depth on the tapered bark at the top cut.
+    /// Nominal depth along the diameter at the hinge, not on the bark at the top cut.
     fn reach(&self, face: Face) -> f64 {
         match face {
             Face::Back => 0.8 * self.diameter - self.thickness,
@@ -356,90 +323,65 @@ impl Sawing {
     }
 
     fn reach_with_bar(&self, passes: u8) -> bool {
-        self.planes
-            .iter()
-            .zip(self.sweeps)
-            .all(|(&cut, sweep)| 2. * sweep.reach(cut) <= f64::from(passes) * BAR)
+        let fits = |(&cut, sweep): (&Cut, Sweep)| 2. * sweep.reach(cut) <= f64::from(passes) * BAR;
+        self.planes.iter().zip(self.sweeps).all(fits)
     }
 
     pub fn wide(&self) -> bool {
         !self.reach_with_bar(1)
     }
 
-    /// The next place where there is still wood to remove. For a bore, make
-    /// both halves of the hinge before releasing any of the rear strap.
+    /// The next place with wood to remove. A bore makes both halves of the hinge first.
     pub fn pass(&self) -> Option<Pass> {
-        for face in [Face::Upper, Face::Lower, Face::Back] {
-            let cut = self.plane(face);
-            let bore = face == Face::Back && self.strap > 0.;
-            let made = self.cuts.at(face);
-            for release in [false, true] {
-                if release && !bore {
-                    continue;
-                }
-                // Finish the back cut on the side with the escape route.
-                let first = if self.wide() && face == Face::Back {
-                    -1.
+        let half = self.wide();
+        [Face::Upper, Face::Lower, Face::Back]
+            .into_iter()
+            .find_map(|face| {
+                let (cut, made) = (self.plane(face), self.cuts.at(face));
+                let bore = face == Face::Back && self.strap > 0.;
+                let ends = if bore {
+                    [self.strap, 0.]
                 } else {
-                    1.
+                    [cut.depth; 2]
                 };
-                for side in [first, -first] {
-                    if side < 0. && !self.wide() {
-                        continue;
-                    }
-                    let (at, to) = if bore {
-                        let at = made.map_or(cut.depth, |c| c.limits(side)[0]);
-                        let to = if release { 0. } else { self.strap };
-                        if at <= to {
-                            continue;
-                        }
-                        (at, to)
-                    } else {
-                        let at = made.map_or(0., |c| c.limits(side)[1]);
-                        if at >= cut.depth {
-                            continue;
-                        }
-                        (at, cut.depth)
-                    };
-                    return Some(Pass {
-                        face,
-                        side,
-                        cut,
-                        half: self.wide(),
-                        at,
-                        to,
-                    });
-                }
-            }
-        }
-        None
+                // Finish the back cut on the side with the escape route.
+                let sides = match face {
+                    _ if !half => [1.; 2],
+                    Face::Back => [-1., 1.],
+                    _ => [1., -1.],
+                };
+                let begins = if bore { cut.depth } else { 0. };
+                let passes = ends.into_iter().flat_map(|to| sides.map(|side| (to, side)));
+                let mut passes = passes.map(|(to, side)| Pass {
+                    face,
+                    side,
+                    cut,
+                    half,
+                    at: made.map_or(begins, |c| c.limits(side)[usize::from(!bore)]),
+                    to,
+                });
+                passes.find(|p| if bore { p.at > p.to } else { p.at < p.to })
+            })
     }
 
     /// The tapered lip is 8 mm thick, rising another 23 mm over 17 cm.
-    /// A mechanical wedge takes over the lift once its shoe is seated.
     pub fn insertion(&self) -> f64 {
         ((self.lift - 0.008) * 0.17 / 0.023).clamp(0., 0.12)
     }
 
-    /// Seat a wedge before the kerf can close. Lift the tree only once the
-    /// hinge is isolated and the saw is out.
+    /// Seat a wedge before the kerf can close, and lift only once the hinge is isolated.
     pub fn needs_lift(&self) -> bool {
-        self.pass().is_none()
-            || (self.support
-                && self.lift < KERF
-                && self.cuts.back.is_some_and(|c| {
-                    // A returning bar needs 85 mm behind the working
-                    // edge, plus the 7.4 mm lip and room for vibration.
-                    c.depth.min(c.limits(-1.)[1]) >= 0.10
-                }))
+        // A returning bar needs 85 mm behind the working edge, the 7.4 mm lip and room.
+        let fits = |c: Cut| c.depth.min(c.limits(-1.)[1]) >= 0.10;
+        let closes = self.support && self.lift < KERF;
+        self.pass().is_none() || closes && self.cuts.back.is_some_and(fits)
     }
 
     pub fn leverage(&self) -> (f64, f64) {
         leverage(self.diameter, self.reach(Face::Back))
     }
 
-    /// Work put into the wedge. A driven wedge takes up the clearance at the
-    /// sliding resistance, then does work against the actual bearing load.
+    /// A driven wedge takes up the clearance, then works against the actual bearing load.
     pub(crate) fn raise(&mut self, section: &Section, angle: f64, joules: f64) {
         let (limit, _) = self.leverage();
         let stop = if self.pass().is_none() {
@@ -447,13 +389,10 @@ impl Sawing {
         } else {
             KERF
         };
-        let travel = section.travel(angle, joules);
-        self.lift = (self.lift + travel).min(stop);
+        self.lift = (self.lift + section.travel(angle, joules)).min(stop);
     }
 
-    /// Advance from the swept area. There is no set duration for a stroke.
-    /// The chain cannot feed faster than its teeth can take a bite even on
-    /// the first sliver of bark.
+    /// Advance from the swept area, and no faster than the teeth can take a bite.
     pub(super) fn feed(&mut self, pass: Pass, watts: f64, seconds: f64) -> f64 {
         if !(watts > 0. && seconds > 0.) || self.pass() != Some(pass) {
             return 0.;
@@ -465,21 +404,12 @@ impl Sawing {
         let swept = |s| sweep.area(s, pass.half, pass.side);
         let start = swept(pass.at);
         let work = |s| (swept(s) - start).abs() * factor;
-        let (mut from, mut to) = (pass.at, pass.to);
         // About 20 m/s chain speed, 0.4 mm take per 32 mm between cutters.
         let max = 0.25 * seconds / slope;
-        to = from + (to - from).clamp(-max, max);
+        let mut to = pass.at + (pass.to - pass.at).clamp(-max, max);
         let available = watts * seconds;
         if work(to) > available {
-            for _ in 0..24 {
-                let mid = 0.5 * (from + to);
-                if work(mid) <= available {
-                    from = mid;
-                } else {
-                    to = mid;
-                }
-            }
-            to = from;
+            to = halve(pass.at, to, 24, |s| work(s) <= available)[0];
         }
         if (to - pass.to).abs() < 1e-10 {
             to = pass.to;
@@ -536,8 +466,8 @@ pub struct Progress {
     pub yielding: bool,
 }
 
-/// Where to place the guide bar, in the axes of the mesh. The chain travels
-/// towards the tip on the upper rail and towards the drive on the lower rail.
+/// Where to place the guide bar, in the axes of the mesh. The chain runs to the tip on the upper
+/// rail.
 #[derive(Clone, Copy, Debug)]
 pub struct Chain {
     pub centre: DVec3,
@@ -566,16 +496,17 @@ impl Pass {
         let centre = c.entry(tree, bow) + at * forward;
         let slope = (1. + c.bank.powi(2)).sqrt();
         let sweep = Sweep::new(tree, bow, c);
-        // Pull the whole guide out before turning it. On the wider rear
-        // chord the trailing rail can still be buried when the edge is free.
-        let other =
-            at + (c.depth - Self::pocket(c)).copysign(if self.backwards() { 1. } else { -1. });
+        // Pull the whole guide out before turning it, also where the rear chord is wider.
+        let wide = c.depth - Self::pocket(c);
+        let other = if self.backwards() {
+            at + wide
+        } else {
+            at - wide
+        };
         let drift = (c.bank * c.climbs * (at - other) / slope).abs();
         let mut near = sweep.widest(at.min(other), at.max(other), self.side) * slope + drift;
-        // The section used for power follows the secant through the
-        // cut. On a crooked stem its bark can curve out over that line.
-        // At both rails and across the nose, project the actual bow and
-        // taper onto the withdrawal line, following the bank along it.
+        // On a crooked stem the bark can curve out over the secant of the section, so project bow
+        // and taper onto the withdrawal line at both rails and across the nose.
         for j in 0..=4 {
             let edge = centre - across * (rail * GUIDE * f64::from(j) / 4.);
             for _ in 0..3 {
@@ -590,8 +521,7 @@ impl Pass {
                 near = until;
             }
         }
-        // A buried nose takes the chips round the sprocket. They leave
-        // on the returning rail at the near bark, not inside the stem.
+        // A buried nose takes the chips round to the near bark.
         let buried = self.half;
         let out = if buried { -1. } else { rail };
         let exit = if buried && rail > 0. {
@@ -612,24 +542,40 @@ impl Pass {
     }
 }
 
-/// Energy put into the section and the volume of the kerf swept out in this
-/// tick. Both the spray and the engine load come from this accepted work.
+/// What the work of this tick did, for both the spray and the engine load.
 #[derive(Clone, Copy, Debug)]
 pub struct Cutting {
-    pub slot: oxel_systems::Slot,
+    pub slot: Slot,
     pub chain: Chain,
     pub volume: f64,
     pub load: f64,
 }
 
+impl Cuts {
+    pub(super) fn valid(&self, tree: &Tree) -> bool {
+        let all = |c: Cut| {
+            let [x, z] = c.way;
+            let tip = |[side, t]: [f64; 2]| {
+                side.abs() == 1. && t.abs() <= BAR && (c.other.is_none() || side * t >= 0.)
+            };
+            c.tip.is_none_or(tip)
+                && (x.hypot(z) - 1.).abs() < 1e-6
+                && (0.0..tree.height).contains(&c.height)
+                && c.climbs.is_finite()
+                && c.bank.is_finite()
+                && c.kerf == KERF
+                && [1., -1.]
+                    .map(|s| c.limits(s))
+                    .into_iter()
+                    .all(|[a, b]| (0.0..=b).contains(&a) && b <= 2. * tree.diameter(c.height))
+        };
+        let whole = !self.open || self.notch.iter().all(Option::is_some);
+        whole && self.notch.into_iter().chain([self.back]).flatten().all(all)
+    }
+}
+
 impl Sawing {
-    pub(super) fn cutting(
-        &self,
-        slot: oxel_systems::Slot,
-        chain: Chain,
-        work: f64,
-        dt: f64,
-    ) -> Cutting {
+    pub(super) fn cutting(&self, slot: Slot, chain: Chain, work: f64, dt: f64) -> Cutting {
         Cutting {
             slot,
             chain,
@@ -637,44 +583,12 @@ impl Sawing {
             load: (work / (POWER * dt)).clamp(0., 1.),
         }
     }
-}
-
-impl Cuts {
-    pub(super) fn valid(&self, tree: &Tree) -> bool {
-        if self.open && self.notch.iter().any(Option::is_none) {
-            return false;
-        }
-        self.notch
-            .into_iter()
-            .chain([self.back])
-            .flatten()
-            .all(|c| {
-                let [x, z] = c.way;
-                c.tip.is_none_or(|[side, t]| {
-                    side.abs() == 1. && t.abs() <= BAR && (c.other.is_none() || side * t >= 0.)
-                }) && (x.hypot(z) - 1.).abs() < 1e-6
-                    && (0.0..tree.height).contains(&c.height)
-                    && c.climbs.is_finite()
-                    && c.bank.is_finite()
-                    && c.kerf == KERF
-                    && [1., -1.].into_iter().all(|s| {
-                        let [a, b] = c.limits(s);
-                        (0.0..=b).contains(&a) && b <= 2. * tree.diameter(c.height)
-                    })
-            })
-    }
-}
-
-impl Sawing {
-    /// A lower face cannot precede the upper face. The piece between
-    /// them leaves only after the last half of both reaches the apex.
+    /// The lower face follows the upper, and the piece between them leaves after both.
     fn in_order(&self) -> bool {
         let complete = |face| {
-            self.cuts.at(face).is_some_and(|c| {
-                [1., -1.]
-                    .into_iter()
-                    .all(|side| c.limits(side) == [0., self.plane(face).depth])
-            })
+            let through = [0., self.plane(face).depth];
+            let through = |c: Cut| [1., -1.].map(|side| c.limits(side)) == [through; 2];
+            self.cuts.at(face).is_some_and(through)
         };
         self.cuts.notch[Face::Upper as usize].is_some()
             && (self.cuts.notch[Face::Lower as usize].is_none() || complete(Face::Upper))
@@ -683,57 +597,46 @@ impl Sawing {
     }
     pub(super) fn valid(&self, stem: &Stem) -> bool {
         let t = &stem.tree;
+        let plane = |f: Face| {
+            let (plane, bore) = (self.plane(f), f == Face::Back && self.strap > 0.);
+            let pocket = Pass::pocket(plane);
+            let cut = |c: Cut| {
+                let base = Cut {
+                    depth: plane.depth,
+                    strap: 0.,
+                    other: None,
+                    tip: None,
+                    ..c
+                };
+                let tip = |[side, t]: [f64; 2]| {
+                    let widest = self.sweeps[f as usize].widest(pocket, plane.depth, side);
+                    bore && c.limits(side) == [pocket, plane.depth] && side * t <= widest
+                };
+                let side = |s| {
+                    let [a, b] = c.limits(s);
+                    b <= plane.depth && (a == 0. || bore && b == plane.depth)
+                };
+                c.tip.is_none_or(tip)
+                    && base == plane
+                    && c.other.is_some() == self.wide()
+                    && [1., -1.].into_iter().all(side)
+            };
+            (0.0..t.height).contains(&plane.height)
+                && plane.depth > 0.
+                && plane.depth <= 2. * t.diameter(plane.height)
+                && self.cuts.at(f).is_none_or(cut)
+        };
+        let strap = (0.15 * self.diameter).clamp(0.04, 0.08);
+        // This also tells that all that follows from the tree does.
         self.fits(stem)
-            && (0.0..t.height).contains(&self.height)
-            && self.way.is_normalized()
             && self.operator.is_some()
-            && self.offset.is_finite()
             && (0.0..=KERF + self.leverage().0).contains(&self.lift)
-            && self.area_cost == specific_work(t)
-            && self.mass.is_finite()
-            && self.mass >= 0.
-            && self.thickness == (0.1 * t.dbh).min(0.03)
-            && (0.0..=0.08).contains(&self.strap)
             && self.in_order()
             && self.cuts.valid(t)
             && (self.lift == 0. || self.cuts.back.is_some())
-            && (self.strap == 0.
-                || !self.support && self.strap == (0.15 * self.diameter).clamp(0.04, 0.08))
-            && [Face::Lower, Face::Upper, Face::Back].into_iter().all(|f| {
-                let plane = self.plane(f);
-                let d = t.diameter(plane.height);
-                (0.0..t.height).contains(&plane.height)
-                    && (0.0..=2. * d).contains(&plane.depth)
-                    && plane.depth > 0.
-                    && plane.climbs.is_finite()
-                    && plane.bank.is_finite()
-                    && self.cuts.at(f).is_none_or(|c| {
-                        let base = Cut {
-                            depth: plane.depth,
-                            strap: 0.,
-                            other: None,
-                            tip: None,
-                            ..c
-                        };
-                        c.tip.is_none_or(|[side, t]| {
-                            f == Face::Back
-                                && self.strap > 0.
-                                && c.limits(side) == [Pass::pocket(plane), plane.depth]
-                                && side * t
-                                    <= self.sweeps[f as usize].widest(
-                                        Pass::pocket(plane),
-                                        plane.depth,
-                                        side,
-                                    )
-                        }) && base == plane
-                            && c.other.is_some() == self.wide()
-                            && [1., -1.].into_iter().all(|s| {
-                                let [a, b] = c.limits(s);
-                                b <= plane.depth
-                                    && (a == 0.
-                                        || f == Face::Back && self.strap > 0. && b == plane.depth)
-                            })
-                    })
-            })
+            && (self.strap == 0. || !self.support && self.strap == strap)
+            && [Face::Lower, Face::Upper, Face::Back]
+                .into_iter()
+                .all(plane)
     }
 }

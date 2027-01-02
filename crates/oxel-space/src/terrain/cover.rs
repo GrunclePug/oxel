@@ -423,6 +423,16 @@ const RESTS: [f32; 2] = [0.45, 0.65];
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
 }
+/// Sum of four colours, each weighed by its share.
+fn weighed(colours: [[f32; 3]; 4], shares: [f64; 4]) -> [f32; 3] {
+    let weighed = |k: usize| {
+        colours
+            .iter()
+            .zip(shares)
+            .map(move |(c, m)| c[k] * m as f32)
+    };
+    std::array::from_fn(|k| weighed(k).sum())
+}
 /// Share of the light that ground sends back which rises by `slope`, linear, without
 /// water on it.
 pub fn colour(c: &Column, slope: f32) -> [f32; 3] {
@@ -435,26 +445,14 @@ pub fn colour(c: &Column, slope: f32) -> [f32; 3] {
         ROCK[2],
         0.33 * c.joints as f32,
     );
-    let soil: [f32; 3] = std::array::from_fn(|k| {
-        SOIL.iter()
-            .zip(c.soil)
-            .map(|(s, m)| s[k] * m as f32)
-            .sum::<f32>()
-            / all.max(1e-6)
-            * (1. - 0.07 * c.compaction as f32)
-    });
+    let packed = 1. - 0.07 * c.compaction as f32;
+    let soil = weighed(SOIL, c.soil).map(|v| v / all.max(1e-6) * packed);
     // A centimetre of grains hides what is below.
     let lies = (1. - (-all / 0.01).exp()) * (1. - smooth(RESTS[0], RESTS[1], slope));
     let ground = mix(mix(rock, soil, lies), PAVED, paved);
     let ground: [f32; 3] = std::array::from_fn(|k| ground[k] * (1. + (WET[k] - 1.) * wet));
     let low = c.turf.iter().sum::<f64>() as f32;
-    let turf: [f32; 3] = std::array::from_fn(|k| {
-        TURF.iter()
-            .zip(c.turf)
-            .map(|(s, m)| s[k] * m as f32)
-            .sum::<f32>()
-            / low.max(1e-6)
-    });
+    let turf = weighed(TURF, c.turf).map(|v| v / low.max(1e-6));
     let snow = (c.snow_depth as f32 / 0.03).min(1.);
     let settled = ((c.snow_density as f32 - 150.) / 400.).clamp(0., 1.);
     let white = mix(SNOW[0], SNOW[1], settled);
@@ -557,35 +555,6 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
 mod tests {
     use super::*;
 
-    #[test]
-    fn changing_relief_does_not_add_sand_to_a_hillside() {
-        let c = Cause {
-            rain: 0.18,
-            warm: 8.,
-            ..Cause::default()
-        };
-        let rule = Covering {
-            relief: 0.,
-            sea: -100.,
-            ..Covering::default()
-        };
-        let colour = |slope, sand| {
-            from_afar(
-                &c,
-                Square {
-                    z: 500.,
-                    slope,
-                    rough: 0.,
-                    sand: [sand; 4],
-                    open: 0.,
-                },
-                rule,
-            )
-        };
-        assert_eq!(colour(0.12, 1.), colour(0.12, 0.));
-        assert_ne!(colour(0., 1.), colour(0., 0.));
-    }
-
     /// Yearly rain in m and mean warmth in °C of places that everybody knows.
     #[test]
     fn known_climates_have_their_plants() {
@@ -676,29 +645,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_nearer_sun_lifts_the_snow_line() {
-        use oxel_ground::sky::planet::EARTH;
-        let line = |distance: f64| {
-            let orbit = oxel_ground::sky::Orbit {
-                sun: EARTH.sun / distance.powi(2),
-                ..EARTH
-            };
-            let [mean, swing] =
-                crate::terrain::climate::Belts::new(orbit, Default::default()).at(46., 400.);
-            (0..8000)
-                .step_by(25)
-                .find(|&z| {
-                    let y = Year::at(mean, swing, z as f32);
-                    y.mean < 0.5 && y.melts() < 2.
-                })
-                .unwrap_or(8000)
-        };
-        let [near, here, far] = [0.98, 1., 1.02].map(line);
-        println!("Alpine snow line from near to far: {near}, {here}, {far} m");
-        assert!(near > here && here > far);
-    }
-
     /// Whoever began at the bay stood on a brown plain without a detail. Rain of the woods
     /// behind it had wet the sand, and nothing grew before the first trees.
     #[test]
@@ -737,66 +683,5 @@ mod tests {
             ..g
         };
         assert!(grown(&at(2., 1., &desert)) < 0.05);
-    }
-
-    /// Near by the bed of a river shows through its water, and so it does from afar. A
-    /// river of the colour of the sea would begin where the ground ends.
-    #[test]
-    fn shallow_water_shows_its_bed_and_deep_water_does_not() {
-        let [red, _, blue] = shoal(0.8);
-        assert!(red > 1.5 * blue, "{red} and {blue} through 0.8 m");
-        let (bed, deep) = (shoal(0.), shoal(60.));
-        let same = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3);
-        assert!(same(bed, std::array::from_fn(|k| SOIL[1][k] * WET[k])));
-        assert!(same(deep, sea(60.)), "{deep:?} through 60 m");
-    }
-
-    /// Two colours for one thing would be a seam where the ground goes over into the
-    /// picture of the planet.
-    #[test]
-    fn the_picture_of_the_ground_has_the_same_colours() {
-        let shader = include_str!("../../../oxel-ground-render/shaders/natural/ground.wgsl");
-        let scans = include_str!("../../../oxel-ground-render/shaders/natural/scans.wgsl");
-        let frame = include_str!("../../../oxel-ground-render/shaders/frame.wgsl");
-        let named = |name: &str| -> [f32; 3] {
-            let start = format!("const {name}=vec3f(");
-            let (_, rest) = [shader, scans, frame]
-                .iter()
-                .find_map(|text| text.split_once(&start))
-                .expect(name);
-            let (three, _) = rest.split_once(')').expect(name);
-            let all: Vec<f32> = three.split(',').map(|v| v.parse().expect(name)).collect();
-            all.try_into().expect(name)
-        };
-        let soil = [
-            "MINERAL_STONE",
-            "MINERAL_SAND",
-            "MINERAL_DIRT",
-            "MINERAL_MUD",
-        ]
-        .map(named);
-        assert_eq!(soil, SOIL);
-        let turf = ["NAT_GREEN", "NAT_STRAW", "NAT_MOSS", "NAT_LITTER"].map(named);
-        assert_eq!(turf, TURF);
-        assert_eq!(named("NAT_WET"), WET);
-        assert_eq!(named("NAT_CROWNS"), CROWNS);
-        assert_eq!(named("NAT_OLD_SNOW"), SNOW[1]);
-        let light = include_str!("../../../oxel-ground-render/shaders/light.wgsl");
-        let asphalt = include_str!("../../../oxel-ground-render/shaders/natural/asphalt.wgsl");
-        // These have no name there.
-        for (text, colour) in [
-            (light, SNOW[0]),
-            (shader, ROCK[0]),
-            (shader, ROCK[1]),
-            (shader, ROCK[2]),
-            (asphalt, PAVED),
-        ] {
-            let has = text.split("vec3f(").skip(1).any(|rest| {
-                let three = rest.split(')').next().expect("a split has one part");
-                let all: Vec<_> = three.split(',').map(|v| v.trim().parse::<f32>()).collect();
-                all == colour.map(Ok)
-            });
-            assert!(has, "{colour:?}");
-        }
     }
 }

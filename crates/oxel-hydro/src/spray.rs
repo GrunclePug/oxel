@@ -16,12 +16,6 @@ pub(crate) fn mean_diameter(speed_mps: f64) -> f64 {
     }
 }
 
-/// Two Gaussian nodes for a smooth, unresolved tread. Before the
-/// capillary limit these match measured number moments zero to three.
-pub fn tread_spectrum(speed_mps: f64) -> [(f64, f64); 2] {
-    diameter_pair(mean_diameter(speed_mps), None)
-}
-
 /// Return (diameter in m, volume fraction) for the fine and coarse
 /// paths. The table partitions the measured histogram into pairs with
 /// identical area per liquid volume. Apply the slow-drip cap to each
@@ -121,22 +115,6 @@ impl Spray {
             spray_interval: [0.; 2],
             ..*self
         })
-    }
-
-    /// Recombine after non-transferring contact, in flight_nodes order.
-    /// Signed half-differences retain all position/velocity cross moments.
-    /// The remaining source strip and arc are first-moment approximations
-    /// when the two parts struck different surfaces. Keep parent stocks.
-    #[inline]
-    pub fn set_flight_nodes(&mut self, [a, b]: &[Self; 2]) {
-        let mean = |x, y| mul(add(x, y), 0.5);
-        let deviation = |x, y| mul(add(y, mul(x, -1.)), 0.5);
-        self.position = mean(a.position, b.position);
-        self.velocity = mean(a.velocity, b.velocity);
-        self.spray_spread = deviation(a.position, b.position);
-        self.spray_velocity_spread = deviation(a.velocity, b.velocity);
-        self.spray_strip = mean(a.spray_strip, b.spray_strip);
-        self.spray_arc = mean(a.spray_arc, b.spray_arc);
     }
 
     pub fn suspension(&self) -> [f64; 3] {

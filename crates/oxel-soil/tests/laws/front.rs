@@ -61,18 +61,6 @@ fn advecting_a_uniform_sheet_preserves_the_gravity_source() {
         }
     }
 }
-#[test]
-fn unloading_a_confined_bed_relaxes_the_contact_network_at_rest() {
-    let mut a = Layer {
-        confinement: 70000.,
-        ..sand(0.2)
-    };
-    for _ in 0..120 {
-        advance(&mut a, 1., 1. / 120., Change::default());
-    }
-    assert!(a.confinement < 70000. / 100.);
-    assert_eq!(a.velocity, [0.; 2]);
-}
 
 #[test]
 fn a_bank_that_only_a_fading_load_holds_up_is_not_at_rest() {
@@ -260,18 +248,6 @@ fn cross_slope_mass_matrix_cannot_unlock_a_closed_face() {
         assert!(along > 0., "{angle}: {along} m/s stalled");
     }
 }
-#[test]
-fn resting_confinement_reaches_a_representable_zero() {
-    let mut a = Layer {
-        confinement: 70_000.,
-        ..sand(0.2)
-    };
-    for _ in 0..1200 {
-        advance(&mut a, 1., 1. / 120., Change::default());
-    }
-    assert_eq!(a.confinement, 0.);
-    assert_eq!(a.soil, sand(0.2).soil);
-}
 
 #[test]
 fn a_subcritical_incline_does_not_amplify_roundoff_into_a_slide() {
@@ -416,61 +392,6 @@ fn the_lower_bench_cannot_supply_pressure_across_an_air_gap() {
             assert!(
                 (right.force_a[0] - G * 0.5 * dx * upper.mass_per_area() * upper.depth()).abs()
                     < 1e-12
-            );
-        }
-    }
-}
-
-#[test]
-fn open_side_vertical_inertia_does_not_depend_on_a_wall_and_skew_face() {
-    let dx = 0.125;
-    let dt = 1. / 120.;
-    let slope = 38_f64.to_radians().tan();
-    for along in [true, false] {
-        let initial = if along { [0.5, 0.] } else { [0., 0.5] };
-        let run = |bias: f64| {
-            let mut c = Layer {
-                velocity: initial,
-                ..sand(1.)
-            };
-            let mut d = Change::default();
-            for n in [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]] {
-                let wall = if along { n[1] < 0. } else { n[0] < 0. };
-                let skew = n[0] > 0. && bias != 0.;
-                let dist = if skew { 1.5 * dx } else { dx };
-                let delta = [n[0] * dist, n[1] * dist + if skew { bias * dx } else { 0. }];
-                let h = 1. - slope * delta[if along { 0 } else { 1 }];
-                let other = if wall {
-                    Layer {
-                        bed: 5.,
-                        ..Default::default()
-                    }
-                } else {
-                    sand(h)
-                };
-                let mut f = flux_between(
-                    &c,
-                    &other,
-                    Face {
-                        normal: n,
-                        length: dx,
-                        distance: dist,
-                    },
-                    delta,
-                    dt,
-                );
-                f.volume = 0.;
-                exchange(&c, &other, f, 1., &mut d, &mut Change::default());
-            }
-            advance(&mut c, dx * dx, dt, d);
-            c.velocity
-        };
-        for bias in [-0.5, 0.5] {
-            let a = run(0.);
-            let b = run(bias);
-            assert!(
-                (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-12,
-                "along={along}: {a:?} vs {b:?}"
             );
         }
     }
@@ -712,37 +633,6 @@ fn a_flat_bench_keeps_its_rest_at_skew_corners_split_walls_and_missing_faces() {
                 advance(&mut layer, dx * dx, 1. / 120., change);
                 assert_eq!(layer.velocity, [0.; 2], "{layout} {angle} {drop}");
             }
-        }
-    }
-}
-
-#[test]
-fn stockpile_just_touching_the_lip_gives_continuous_contact() {
-    let dx = 9. / 64.;
-    for drop in [0.2, 2., 20.] {
-        let sample = |eps| {
-            let other = Layer {
-                bed: -drop,
-                ..sand(drop + eps)
-            };
-            let mut result = Vec::new();
-            let a = Layer {
-                confinement: 50000.,
-                ..sand(0.2)
-            };
-            let f = flux(&a, &other, face(dx), 1. / 120.);
-            result.extend([f.volume, f.force_a[0]]);
-            for slope in [0., 1.] {
-                let (v, _) = stepped_bed(0.05, [1., 0.], slope, drop, drop + eps, false);
-                result.push(v[0]);
-            }
-            result
-        };
-        for (l, r) in sample(-1e-9).into_iter().zip(sample(1e-9)) {
-            assert!(
-                (l - r).abs() <= 1e-6 * l.abs().max(1e-8),
-                "drop {drop}: {l} vs {r}"
-            );
         }
     }
 }

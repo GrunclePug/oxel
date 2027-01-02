@@ -1,18 +1,21 @@
-//! A palm carries individual ribs, all at its bud. Its crown is built only
-//! for a moving tree near a body. A rib shares its centreline with the leaf.
-use super::{Bed, Comb, Contact, Moving};
-use crate::{around::Guest, math::*, shape};
+//! The ribs of a palm, built only for a moving tree near a body. Each shares its centreline with
+//! the leaf.
+use super::{Comb, Contact, Moving};
+use crate::{
+    around::{Bed, Guest},
+    limbs::yielding,
+    math::*,
+    shape,
+};
 use std::sync::Arc;
 
-/// The frame the stalk had when it parted from the stem. The plane
-/// under it is kept in this frame even if the stem goes on to fall.
+/// The frame and the plane below that the stalk had when it parted from the stem.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Release {
     /// Position of the origin of the original shape, in plot axes, m.
     pub at: DVec3,
     pub turn: DQuat,
-    /// Bed normal divided by its Y coordinate. The vertical distance
-    /// of a point above the bed is (point - at) · up - ground.
+    /// Bed normal over its Y coordinate: (point - at) · up - ground is the height above the bed.
     pub up: DVec3,
     pub ground: f64,
     high: f64,
@@ -49,15 +52,13 @@ pub(super) struct Crown {
     tips: Vec<Tip>,
 }
 
-// Green petiole, 70 by 30 mm at full size. Measured section and assumptions
-// about elasticity, rupture stress and damping are in data/GROWTH.md.
+// Green petiole, 70 by 30 mm at full size, as measured in data/GROWTH.md.
 const WIDTH: f64 = 0.070;
 const DEPTH: f64 = 0.030;
 const BENDS: f64 = 1.5e9 * WIDTH * DEPTH * DEPTH * DEPTH / 4.; // 3 EI, N m²
 const BREAKS: f64 = 18e6 * WIDTH * DEPTH * DEPTH / 6.; // stress times section modulus, N m
 
-/// From a fraction along the rib to its share of the bend at the tip.
-/// The renderer uses the same cantilever curve.
+/// The bend at a fraction along the rib over that at the tip, as the renderer has it.
 fn flex(s: f64) -> f64 {
     s * s * (1.5 - 0.5 * s)
 }
@@ -73,9 +74,8 @@ impl Crown {
     }
 
     pub(super) fn moving(&self) -> bool {
-        self.tips
-            .iter()
-            .any(|t| t.speed.length_squared() > 1e-5 || t.at.bend.length_squared() > 1e-5)
+        let moves = |v: DVec3| v.length_squared() > 1e-5;
+        self.tips.iter().any(|t| moves(t.speed) || moves(t.at.bend))
     }
     pub(super) fn damaged(&self) -> bool {
         self.tips.iter().any(|t| t.at.release.is_some())
@@ -87,17 +87,14 @@ impl Crown {
         }
     }
 
-    /// Exact free response of a damped spring between two observations.
-    /// A broken stalk falls under local gravity. Its separate translation
-    /// leaves the rest of the crown on the tree.
+    /// Exact free response of a damped spring, and the fall of a broken stalk.
     pub(super) fn advance(&mut self, dt: f64, gravity: f64) {
         let (sin, cos) = (10. * dt).sin_cos();
         let decay = (-7. * dt).exp();
         for tip in &mut self.tips {
             if let Some(released) = tip.at.release {
                 tip.at.bend *= decay;
-                // Stop when the last point reaches the plane under the
-                // broken stalk. A sloping bed also sees its sideways speed.
+                // Stop when the last point reaches the plane under the broken stalk.
                 let gap = released.high + tip.at.travel.dot(released.up);
                 if gap <= 1e-8 {
                     tip.speed = DVec3::ZERO;
@@ -122,19 +119,16 @@ impl Crown {
         }
     }
 
-    /// One resultant per rib and vehicle. The broad, flexible fans either
-    /// side of the rachis first open a quarter of the way along the leaf.
+    /// One resultant per rib and vehicle. The fans open a quarter of the way along the leaf.
     pub(super) fn touch(&self, body: &Moving, guests: &[Guest], into: &mut Vec<Comb>) {
-        let Some(last) = body.links.last() else {
-            return;
-        };
+        let [_, high] = body.span();
         let mut link = body.links.len() - 1;
         let mut base = body.at;
         for l in &body.links[..link] {
             base += l.long * l.axis();
         }
         for (index, (blade, tip)) in self.ribs.iter().zip(&self.tips).enumerate() {
-            if tip.at.release.is_some() || blade.hangs > last.from + last.long {
+            if tip.at.release.is_some() || blade.hangs > high {
                 continue;
             }
             // Ribs come from the youngest to the oldest, down the collar.
@@ -153,10 +147,8 @@ impl Crown {
             };
             let start = position(0);
             for (guest, g) in guests.iter().enumerate() {
-                if g.is_tree()
-                    || start.distance_squared(g.at)
-                        > (g.size + blade.long + 1. + tip.at.bend.length()).powi(2)
-                {
+                let reach = g.size + blade.long + 1. + tip.at.bend.length();
+                if g.is_tree() || start.distance_squared(g.at) > reach.powi(2) {
                     continue;
                 }
                 let mut best = None;
@@ -167,36 +159,28 @@ impl Crown {
                     let mid = (k as f64 + 0.5) / shape::RIB_STEPS as f64;
                     let spread = ((mid - 0.22) * 6.).min(4. * (1. - mid)).clamp(0., 1.);
                     let radius = (0.035 + 0.43 * spread) * blade.scale();
-                    if a.distance_squared(g.at) < (g.size + radius + a.distance(b)).powi(2) {
-                        for shape in &g.shapes {
-                            if !shape.is_near(g, a, b, radius) {
-                                continue;
-                            }
-                            let (s, on, out, gap) = shape.near(g, a, b);
-                            if gap >= radius {
-                                continue;
-                            }
-                            let share = (k as f64 + s) / shape::RIB_STEPS as f64;
-                            let weight = flex(share);
-                            let deep = radius - gap + weight * tip.at.bend.dot(out);
-                            let lever = (share * blade.long).max(0.15);
-                            let score = deep / lever;
-                            if score <= most {
-                                continue;
-                            }
-                            most = score;
-                            best = Some(Comb {
-                                link,
-                                contact: Contact::Frond(index),
-                                arm: on - base,
-                                out,
-                                deep,
-                                across: (on - start).cross(out).length() / lever,
-                                lever,
-                                speed: g.speed(on),
-                                guest,
-                            });
+                    let near = a.distance_squared(g.at) < (g.size + radius + a.distance(b)).powi(2);
+                    let close = |s: &&crate::around::Shape| near && s.is_near(g, a, b, radius);
+                    for shape in g.shapes.iter().filter(close) {
+                        let (s, on, out, gap) = shape.near(g, a, b);
+                        let share = (k as f64 + s) / shape::RIB_STEPS as f64;
+                        let deep = radius - gap + flex(share) * tip.at.bend.dot(out);
+                        let lever = (share * blade.long).max(0.15);
+                        if gap >= radius || deep / lever <= most {
+                            continue;
                         }
+                        most = deep / lever;
+                        best = Some(Comb {
+                            link,
+                            contact: Contact::Frond(index),
+                            arm: on - base,
+                            out,
+                            deep,
+                            across: (on - start).cross(out).length() / lever,
+                            lever,
+                            speed: g.speed(on),
+                            guest,
+                        });
                     }
                     a = b;
                 }
@@ -207,17 +191,12 @@ impl Crown {
     pub(super) fn drag(&self, i: usize, c: &Comb) -> DVec3 {
         -flex((c.lever / self.ribs[i].long).min(1.)) * self.tips[i].at.bend
     }
-    /// A short arm on the petiole is stiff. At the same pressure near the
-    /// tip the leaf folds aside. Limit the load at the breaking moment.
+    /// A short arm on the petiole is stiff, and near the tip the leaf folds aside.
     pub(super) fn load(&self, i: usize, c: &Comb, deep: f64) -> [f64; 2] {
         let scale = self.ribs[i].scale();
         let k = (BENDS * scale.powi(4) / c.lever.powi(3)).min(12000.);
         let limit = BREAKS * scale.powi(3) / (c.lever * c.across.max(0.25));
-        if k * deep >= limit {
-            [limit, 0.]
-        } else {
-            [k * deep, k]
-        }
+        yielding(k * deep, k, limit)
     }
     pub(super) fn press(
         &mut self,
@@ -226,7 +205,7 @@ impl Crown {
         force: DVec3,
         relative: DVec3,
         dt: f64,
-        frame: (DVec3, DQuat, &Bed),
+        (at, turn, bed): (DVec3, DQuat, &Bed),
     ) {
         let Contact::Frond(i) = c.contact else {
             unreachable!("a palm leaf")
@@ -243,16 +222,12 @@ impl Crown {
         let target = tip.at.bend + c.out * (deep / w - tip.at.bend.dot(c.out)) + drag / w;
         let moment = force.dot(c.out) * c.lever * c.across.max(0.25);
         if moment >= 0.999 * BREAKS * blade.scale().powi(3) || target.length() > 0.88 * blade.long {
-            let (at, turn, bed) = frame;
             let n = bed.normal;
             let up = dvec3(n.x, n.y.max(0.25), n.z) / n.y.max(0.25);
             let ground = (bed.at - at).dot(up);
             // Leave room on either side of the centreline for the fan.
-            let top = blade
-                .points
-                .iter()
-                .map(|p| (turn * *p).dot(up))
-                .fold(f64::NEG_INFINITY, f64::max);
+            let heights = blade.points.iter().map(|p| (turn * *p).dot(up));
+            let top = heights.fold(f64::NEG_INFINITY, f64::max);
             let high = top - ground + 0.48 * blade.scale() * up.length();
             tip.at.release = Some(Release {
                 at,

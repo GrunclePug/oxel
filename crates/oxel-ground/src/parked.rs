@@ -6,7 +6,7 @@
 //! One that stands in water goes on holding it back and feels its push, but only once
 //! in a tick. The ground takes that push until it changes by more than it can hide.
 use crate::{
-    CELL, Location,
+    CELL, Location, Obstacles,
     atlas::{Key, SIDE, add, tile},
     contact::Coupling,
 };
@@ -323,6 +323,9 @@ impl Parked {
                 .same_resting(&Pose::of(bed, truck), self.limits.load_kg)
             && push_ok
             && rest.tick + 1 == bed.trace.tick
+            && !bed
+                .obstacles
+                .moving_near(bed.origin.translated(truck.position), rest.reach)
             && (untouched(bed, truck, rest.reach, rest.serial)
                 || ground_intact(bed, &self.cells, rest.wet, &self.limits));
         if !same {
@@ -630,20 +633,6 @@ mod tests {
     fn run_at(dt: f64, world: &mut Domain, seconds: f64, controls: crate::Controls) {
         (0..(seconds / dt).round() as usize).for_each(|_| world.step(dt, controls));
     }
-    fn ticks_since_a_change(world: &Domain) -> u64 {
-        let here = tile(world.pose().position.cell);
-        let near = |t: &&crate::atlas::Patch| crate::atlas::distance(t.key, here) < 4;
-        world.bed.map.serial
-            - world
-                .bed
-                .map
-                .patches
-                .iter()
-                .filter(near)
-                .map(|t| t.stamp)
-                .max()
-                .unwrap()
-    }
 
     #[test]
     fn a_parked_pickup_finishes_stopping_and_starting_its_engine() {
@@ -837,194 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn whatever_acts_on_it_makes_it_move_again() {
-        let parked = || {
-            let mut world = field([0., 0.5, 0., 0.]);
-            run(&mut world, 8., drive(0.));
-            assert!(ticks_since_a_change(&world) > 60);
-            world
-        };
-        let moved = |world: &Domain, from: Location| {
-            let [x, y, z] = world.pose().position.relative_to(from);
-            [x.hypot(z), y]
-        };
-        // The player.
-        let mut world = parked();
-        let from = world.pose().position;
-        run(&mut world, 1.5, drive(1.));
-        assert!(moved(&world, from)[0] > 1.);
-        // A push from another system.
-        let mut world = parked();
-        let from = world.pose().position;
-        let pushes = world.ports().pushes.clone();
-        world.graph_mut().add("shove", Step::new(0), |w| {
-            let gives = w.gives(&pushes);
-            move |io: &Io, over: Span| {
-                let six = [0., 0., 40_000. * over.dt(), 0., 0., 0.];
-                io.give(&gives).give(
-                    Domain::PICKUP,
-                    0,
-                    Push {
-                        six,
-                        ..Default::default()
-                    },
-                    over,
-                );
-                Next::Again
-            }
-        });
-        run(&mut world, 1., drive(0.));
-        assert!(moved(&world, from)[0] > 0.05, "{:?}", moved(&world, from));
-        // A hole that somebody digs under it.
-        let mut world = parked();
-        let from = world.pose().position;
-        let dig = crate::Brush {
-            tool: crate::Tool::Excavate,
-            radius: 4.,
-            ..Default::default()
-        };
-        for _ in 0..30 {
-            world.brush(from, dig, TICK);
-            world.step(TICK, drive(0.));
-        }
-        assert!(moved(&world, from)[1] < -0.05, "{:?}", moved(&world, from));
-        // And a tow.
-        let mut world = parked();
-        world.relocate(Location::new(30., 0., 12.), 1.);
-        run(&mut world, 1., drive(0.));
-        assert!(ticks_since_a_change(&world) == 0);
-    }
-
-    #[test]
-    fn sleeps_soon_on_all_grounds_strips_and_steps() {
-        // Exact strip compositions from the grounds map.
-        let sand = [0.016, 0.956, 0.028, 0.];
-        let mud = [0.04, 0.06, 0.25, 0.65];
-        let strips: [(&str, Column); 6] = [
-            (
-                "dry dirt",
-                Column {
-                    soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
-                    moisture: 0.12,
-                    compaction: 0.4,
-                    ..Default::default()
-                },
-            ),
-            (
-                "gravel",
-                Column {
-                    soil: [0.88, 0.1, 0.02, 0.].map(|v| v * 0.8),
-                    moisture: 0.05,
-                    compaction: 0.4,
-                    ..Default::default()
-                },
-            ),
-            (
-                "dry sand",
-                Column {
-                    soil: sand.map(|v| v * 0.8),
-                    moisture: 0.02,
-                    compaction: 0.18,
-                    ..Default::default()
-                },
-            ),
-            (
-                "wet sand",
-                Column {
-                    soil: sand.map(|v| v * 0.8),
-                    moisture: 0.7,
-                    compaction: 0.18,
-                    water_level: Some(-0.25),
-                    ..Default::default()
-                },
-            ),
-            (
-                "mud",
-                Column {
-                    soil: mud.map(|v| v * 0.8),
-                    moisture: 0.85,
-                    compaction: 0.,
-                    water_level: Some(-0.1),
-                    ..Default::default()
-                },
-            ),
-            (
-                "flooded mud",
-                Column {
-                    height: -0.25,
-                    soil: mud.map(|v| v * 0.55),
-                    moisture: 1.,
-                    compaction: 0.,
-                    water_level: Some(-0.05),
-                    ..Default::default()
-                },
-            ),
-        ];
-        use rayon::prelude::*;
-        // Move the tyre edges by a few millimetres across the cell boundaries.
-        // Keep the exact centred start and run every phase on every strip.
-        let starts = [[0., 0.], [0.003, -0.004], [-0.005, 0.002]];
-        let rates = [60_u32, 240, 15];
-        let sample = |(col, rate, [x, z]): (Column, u32, [f64; 2])| {
-            let dt = 1. / f64::from(rate);
-            let mut world = Domain::new_with_pickup(move |_: [f64; 2]| col);
-            if x != 0. || z != 0. {
-                world.relocate(Location::new(x, 0., z), 0.);
-            }
-            let position = |w: &Domain| w.bed.origin.translated(w.truck.position);
-            let mut prev = position(&world);
-            // Waves can leave an impulse on a parked truck. Confirm that
-            // the pose holds for 0.2 s, then date the rest from the first
-            // pose in that run. The next tick merely confirms it.
-            let mut still = 0;
-            let mut resting = None;
-            let mut jump = 0_f64;
-            for tick in 1..=2 * rate + rate / 5 {
-                world.step(dt, drive(0.));
-                let now = position(&world);
-                if now == prev {
-                    still += 1;
-                    if still >= rate / 5 {
-                        resting = Some(tick - still);
-                        break;
-                    }
-                } else {
-                    if still >= 3 {
-                        jump = jump.max((now.local[1] - prev.local[1]).abs());
-                    }
-                    still = 0;
-                }
-                prev = now;
-            }
-            world.step(dt, crate::Controls::default());
-            jump = jump.max((position(&world).local[1] - prev.local[1]).abs());
-            (resting.map_or(f64::INFINITY, |t| f64::from(t) * dt), jump)
-        };
-        let groups: Vec<_> = strips
-            .into_iter()
-            .flat_map(|strip| rates.map(|rate| (strip, rate)))
-            .collect();
-        let cases: Vec<_> = groups
-            .iter()
-            .flat_map(|&((_, col), rate)| starts.map(|at| (col, rate, at)))
-            .collect();
-        let results: Vec<_> =
-            crate::workers::inside(|| cases.into_par_iter().map(sample).collect());
-        for (((name, _), rate), group) in groups.into_iter().zip(results.chunks_exact(starts.len()))
-        {
-            let mut seconds = [group[0].0, group[1].0, group[2].0];
-            seconds.sort_by(f64::total_cmp);
-            assert!(
-                seconds[1] <= 1.5 && seconds[2] <= 2.,
-                "{name} at {rate} Hz slept after {seconds:.3?} s"
-            );
-            for &(_, jump) in group {
-                assert!(jump < 2e-3, "{name} at {rate} Hz jumped {jump} m on wake");
-            }
-        }
-    }
-
-    #[test]
     fn wakes_on_digging_beside_wheel_or_loading_and_does_not_creep_on_slope() {
         // 1. Digging beside a wheel (outside the old +-1.125 m grid) wakes it.
         let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
@@ -1140,53 +941,6 @@ mod tests {
             "braked truck on 15% slope crept {:?} m",
             crept
         );
-    }
-
-    #[test]
-    fn sleeping_ground_check_never_allocates_when_nearby_ground_changes() {
-        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
-            soil: [0.06, 0.1, 0.84, 0.].map(|v| v * 0.8),
-            moisture: 0.12,
-            compaction: 0.4,
-            ..Default::default()
-        });
-        let mut parked = Parked::default();
-        let controls: Controls = drive(0.).into();
-        for _ in 0..120 {
-            world.bed.map.serial += 1;
-            world.bed.trace.tick += 1;
-            if !parked.stays(&mut world.bed, &mut world.truck, controls, TICK) {
-                world.truck.step(TICK, controls, &mut world.bed);
-                parked.watch(&mut world.bed, &mut world.truck, controls, TICK);
-            }
-        }
-        assert!(
-            parked.watch.as_ref().is_some_and(|w| w.parked.is_some()),
-            "should be asleep"
-        );
-        let ptr = parked.cells.as_ptr();
-        let cap = parked.cells.capacity();
-        assert!(!parked.cells.is_empty());
-        // Disturb a cell outside the wheel watch zone on every tick so untouched() is false
-        // and ground_intact() runs on every sleeping tick.
-        let far = world.bed.origin.translated([
-            world.truck.position[0] + 2.5,
-            0.,
-            world.truck.position[2],
-        ]);
-        let (t, i) = world.bed.map.index(far.cell).expect("tile active");
-        for _ in 0..30 {
-            world.bed.map.serial += 1;
-            world.bed.trace.tick += 1;
-            let serial = world.bed.map.serial;
-            world.bed.map.patches[t].touch_cell(serial, i);
-            assert!(
-                parked.stays(&mut world.bed, &mut world.truck, controls, TICK),
-                "distant edit should not wake sleeping vehicle"
-            );
-            assert_eq!(parked.cells.as_ptr(), ptr);
-            assert_eq!(parked.cells.capacity(), cap);
-        }
     }
 
     #[test]

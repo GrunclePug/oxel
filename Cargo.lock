@@ -2621,7 +2621,6 @@ name = "oxel-boat"
 version = "0.164.2"
 dependencies = [
  "glam 0.33.12",
- "image",
  "num-complex",
  "oxel-ground",
  "rayon",
@@ -2641,12 +2640,12 @@ dependencies = [
  "image",
  "oxel-ground",
  "oxel-hydro",
+ "oxel-plants",
  "oxel-soil",
  "oxel-systems",
  "oxel-vehicle",
  "rapier2d-f64",
  "rapier3d-f64",
- "rayon",
  "serde",
  "serde_json",
 ]
@@ -3152,7 +3151,6 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "half",
- "image",
  "oxel-ground",
  "oxel-sky",
  "oxel-systems",

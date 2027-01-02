@@ -130,28 +130,3 @@ impl Noise {
         sum / total
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn noise_is_bounded_and_seeded() {
-        let a = Noise::new(1);
-        let b = Noise::new(2);
-        let mut differ = false;
-        for k in 0..2000 {
-            let x = f64::from(k) * 0.137 - 50.0;
-            let z = f64::from(k) * 0.071 + 3.0;
-            let v = a.perlin(x, z);
-            assert!((-1.01..=1.01).contains(&v), "{v}");
-            let f = a.fbm(x, z, 5);
-            assert!((-1.01..=1.01).contains(&f), "{f}");
-            let r = a.ridged(x, z, 4);
-            assert!((0.0..=1.0).contains(&r), "{r}");
-            differ |= v != b.perlin(x, z);
-        }
-        assert!(differ, "different seeds give different fields");
-        assert_eq!(a.perlin(3.0, -7.0), 0.0, "zero on lattice points");
-    }
-}

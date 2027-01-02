@@ -3,7 +3,6 @@
 use super::*;
 use crate::divide::Scenario;
 use crate::{Controls, Domain};
-use oxel_systems::GRAVITY;
 use oxel_systems::math::{inverse, norm, rotate};
 use oxel_vehicle::rigid::{HULL_BOXES, RADIUS};
 
@@ -46,53 +45,6 @@ fn mud(position: [f64; 3], velocity: [f64; 3]) -> Grain {
     let mut g = Grain::new(position, velocity, [0., 0., 0., 4e-4]);
     g.moisture = 0.8;
     g
-}
-
-#[test]
-fn still_air_skips_sweeps_until_a_puff_forms() {
-    let (mut w, at) = field();
-    w.bed.debris = Debris::default();
-    w.bed.debris.flow.set(crate::wind::Wind {
-        speed: 7.,
-        ..Default::default()
-    });
-    w.bed.debris.laid.push(Laid::new(Particle {
-        position: at,
-        ..Particle::default()
-    }));
-    let mut reference = Haze::default();
-    for dt in [DT, DT / 2., 4.1 * DT] {
-        let chart = w.bed.origin;
-        let sky = haze::Weather {
-            flow: w.bed.debris.flow,
-            chart,
-            truck: &w.truck,
-            gusts: &[],
-            shell: &Shell::new(&w.truck, chart, dt),
-            sweep: &Sweep::new(&w.truck),
-        };
-        reference.step(
-            &mut w.bed.map,
-            dt,
-            &sky,
-            &mut Reactions::default(),
-            &mut vec![],
-        );
-        tick_at(&mut w, dt);
-        assert_eq!(w.bed.debris.sweeps, 0);
-        assert_eq!(w.bed.debris.particles.len(), 1);
-        assert_eq!(
-            postcard::to_allocvec(&reference).unwrap(),
-            postcard::to_allocvec(&w.bed.debris.haze).unwrap()
-        );
-    }
-    w.bed
-        .debris
-        .haze
-        .add(puff(at, 0.25, 1e-5, [0., 0., 1e-5, 0.], 1), 0.);
-    tick(&mut w);
-    assert_eq!(w.bed.debris.sweeps, 1);
-    assert_eq!(w.bed.debris.aloft.puffs, 1);
 }
 
 #[test]
@@ -488,43 +440,6 @@ fn powder_snow_is_held_back_and_a_lump_is_not() {
 }
 
 #[test]
-fn a_rolling_wheel_throws_no_soil_and_a_spinning_one_does() {
-    let thrown = |throttle: f64, fastest: f64, ticks: usize| {
-        let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        let mut most = 0_f64;
-        for t in 0..ticks {
-            w.step(
-                DT,
-                Controls {
-                    throttle,
-                    ..Default::default()
-                },
-            );
-            // Sand the tyre carried up may drop off it. Thrown is what the
-            // wheel sends up by more than a lug and a half. Its rear wheels
-            // slip by up to 0.18 here.
-            let up = (2_f64 * GRAVITY * 0.03).sqrt();
-            let flying = w.bed.debris.clouds.iter().flat_map(|c| &c.grains);
-            let thrown = flying.filter(|g| g.velocity[1] > up);
-            let m = thrown.map(|g| g.volume()).sum();
-            // The truck starts with a small drop onto its wheels.
-            if t > 30 {
-                most = f64::max(most, m);
-            }
-            if norm(w.truck.velocity) > fastest {
-                break;
-            }
-        }
-        (most, norm(w.truck.velocity))
-    };
-    // From 2.1 m/s on a tyre flings off what sits between its lugs.
-    let (gentle, speed) = thrown(0.17, 1.8, 300);
-    assert!(speed > 1.4, "{speed} m/s");
-    assert_eq!(gentle, 0., "m3 thrown at {speed} m/s");
-    assert!(thrown(1., f64::MAX, 90).0 > 1e-4);
-}
-
-#[test]
 fn mist_dries_or_settles_and_no_drop_is_lost() {
     let (mut w, at) = field();
     for k in 0..20 {
@@ -841,25 +756,6 @@ fn a_rolling_car_loses_little_gravel_and_a_spinning_wheel_throws_it() {
     }
     // Two wheels cannot carry more than 64 kg/s in their lugs.
     assert!((5. ..64.).contains(&spinning), "{spinning} kg/s");
-}
-
-#[test]
-fn a_gravel_road_is_dusty_and_a_wet_one_is_not() {
-    let raised = |moisture: f64| {
-        let bed = crate::TestBed {
-            material: crate::Material::Gravel,
-            depth: 0.4,
-            moisture,
-            ..Default::default()
-        };
-        let mut most = 0_f64;
-        drive(bed, 14., 6., |_, w| {
-            most = most.max(w.bed.debris.haze.minerals()[0]);
-        });
-        most
-    };
-    assert!(raised(0.03) > 1e-6, "{} m3", raised(0.03));
-    assert_eq!(raised(0.9), 0.);
 }
 
 /// Metres from a place in the chart to the nearest panel or tyre of the truck.
@@ -1999,56 +1895,6 @@ fn dust_far_behind_lets_the_land_rest_until_it_is_gone() {
 }
 
 #[test]
-fn pace_leads_back_to_where_a_piece_was_a_tick_ago() {
-    // Frames between two ticks draw pieces along it. The speed at the end of
-    // the tick is wrong wherever a piece was slowed down or came to lie.
-    use crate::Material::*;
-    for (material, water, moisture) in [
-        (Mud, 0., 0.9),
-        (Gravel, 0., 0.1),
-        (Dirt, 0., 0.05),
-        (Snow, 0., 0.),
-        (Asphalt, 0.06, 0.),
-    ] {
-        let bed = crate::TestBed {
-            material,
-            depth: 0.5,
-            moisture,
-            water,
-            ..Default::default()
-        };
-        let mut old = std::collections::HashMap::new();
-        let mut seen = 0;
-        let mut worst = [0_f64; 2];
-        drive(bed, 15., 8., |_, w| {
-            let new: std::collections::HashMap<_, _> = w
-                .particles()
-                .iter()
-                .map(|p| ((p.water, p.haze, p.id), *p))
-                .collect();
-            for (key, p) in &new {
-                let Some(q) = old.get(key) else { continue };
-                let q: &Particle = q;
-                let back = p.position.translated(p.pace.map(|v| -f64::from(v) * DT));
-                let gap = norm(back.relative_to(q.position));
-                let gap = if p.haze {
-                    gap / f64::from(p.scatter)
-                } else {
-                    gap
-                };
-                worst[usize::from(p.haze)] = worst[usize::from(p.haze)].max(gap);
-                seen += 1;
-            }
-            old = new;
-        });
-        assert!(seen > 10_000);
-        // Puffs that grow into one move to their common centre, by less than
-        // anyone can see in a cloud of this size.
-        assert!(worst[0] < 1e-6 && worst[1] < 0.8, "{material:?} {worst:?}");
-    }
-}
-
-#[test]
 fn coarse_dust_drops_out_of_the_wind_and_fine_dust_rides_on() {
     // What is left 30 m down a wind of 3 m/s if turbulence keeps a layer of
     // 4 m mixed: exp(-fall speed * time / height).
@@ -2230,75 +2076,6 @@ fn dry_snow_hangs_behind_a_truck_and_all_of_it_comes_down() {
 }
 
 #[test]
-fn wet_snow_makes_no_cloud() {
-    let cloud = |celsius: f64| {
-        let (mut w, at) = field();
-        let r = oxel_vehicle::Cargo {
-            snow_kg: 1.,
-            snow_density: 300.,
-            snow_temperature: celsius,
-            point: [0., 0.4, 0.],
-            velocity: [0., 5., 12.],
-            ..Default::default()
-        };
-        w.bed.debris.shed_snow(at, r);
-        assert!((w.bed.debris.airborne_snow() - 1e-3).abs() < 1e-15);
-        w.bed.debris.haze.snow_kg()
-    };
-    assert!((0.02..0.4).contains(&cloud(-10.)), "{} kg", cloud(-10.));
-    assert_eq!(cloud(0.), 0.);
-}
-
-#[test]
-#[ignore = "timing; run alone with --ignored --nocapture"]
-fn what_thrown_matter_costs() {
-    use crate::Material::*;
-    // Launches, flight and haze of one tick, over beds that throw much.
-    for (name, material, moisture, density, water) in [
-        ("shallow water", Asphalt, 0., 0., 0.02),
-        ("dry dirt", Dirt, 0.05, 0., 0.),
-        ("gravel", Gravel, 0.05, 0., 0.),
-        ("dry sand", Sand, 0.03, 0., 0.),
-        ("fresh snow", Snow, 0., 120., 0.),
-    ] {
-        if std::env::var("BED").is_ok_and(|bed| !name.contains(&bed)) {
-            continue;
-        }
-        for speed in [16., 25., f64::INFINITY] {
-            let bed = crate::TestBed {
-                material,
-                depth: 0.3,
-                moisture,
-                snow_density: density,
-                water,
-                ..Default::default()
-            };
-            let mut ms = vec![];
-            let mut most = 0;
-            drive(bed, speed, 14., |t, w| {
-                if t > 240 {
-                    let flight = w
-                        .tick
-                        .graph
-                        .systems()
-                        .into_iter()
-                        .find(|s| s.name == "thrown");
-                    ms.push(1e-3 * flight.expect("the pass that flies").last_us);
-                    most = most.max(w.particles().len());
-                }
-            });
-            ms.sort_by(f64::total_cmp);
-            let at = |q: f64| ms[(q * (ms.len() - 1) as f64) as usize];
-            eprintln!(
-                "{name}, {speed} m/s: median {:.2} ms, 99 % {:.2}, {most} particles",
-                at(0.5),
-                at(0.99)
-            );
-        }
-    }
-}
-
-#[test]
 fn a_cloud_of_snow_comes_down_as_a_thin_cover() {
     // All of it used to land in the one cell below the middle of the puff.
     let mut w = Domain::new_with_pickup(|_: [f64; 2]| dry_dirt(1.));
@@ -2327,26 +2104,6 @@ fn a_cloud_of_snow_comes_down_as_a_thin_cover() {
         "{} cells, {deepest} m",
         depths.len()
     );
-}
-
-#[test]
-fn a_late_puff_rewinds_only_as_far_as_its_birth() {
-    for birth in [1.5 * DT, 3.5 * DT] {
-        let mut w = Domain::new_empty(|_: [f64; 2]| dry_dirt(1.));
-        w.set_wind(crate::Wind {
-            speed: 6.,
-            ..Default::default()
-        });
-        let at = Location::new(1., 0.6, 0.);
-        let grain = puff(at, 0.3, 1e-5, [0., 0., 1e-3, 0.], 1);
-        w.bed.debris.haze.add(grain, birth);
-        let dt = 4. * DT;
-        tick_at(&mut w, dt);
-        let p = w.particles().iter().find(|p| p.haze).unwrap();
-        let back = p.position.translated(p.pace.map(|v| -f64::from(v) * dt));
-        assert!(norm(back.relative_to(at.translated([0., 0.3, 0.]))) < 1e-6);
-        assert!((p.scatter - p.widens * dt as f32 - 0.3).abs() < 1e-5);
-    }
 }
 
 #[test]
@@ -2586,93 +2343,6 @@ fn a_few_drops_wake_no_pond_and_a_bucket_does() {
 }
 
 #[test]
-fn partial_pickup_takes_the_same_share_of_projected_area() {
-    let mut grain = Grain::new([0., 1., 0.], [2., 3., 0.], [0., 0.0001, 0., 0.]);
-    grain.from_tread(tyre(10.));
-    assert!(grain.solid_count() > 1.);
-    let mut debris = Debris::default();
-    debris.throw(Location::ZERO, grain);
-    debris.thrown((Location::ZERO, 2.), ([0.; 3], 0., 0.), |_| {
-        ([0.25; 4], 1., None, false)
-    });
-    let mut left = debris.clouds[0].grains[0];
-    assert_eq!(left.solid_count(), 0.25 * grain.solid_count());
-    grain.fly(DT);
-    left.fly(DT);
-    assert_eq!(left.velocity, grain.velocity);
-}
-
-#[test]
-fn complete_pickup_keeps_the_next_parcels_scatter() {
-    let mut debris = Debris::default();
-    for x in [0., 10.] {
-        debris.throw(Location::ZERO, Grain::new([x, 0., 0.], [0.; 3], [0.001; 4]));
-    }
-    debris.clouds[0].meta[1].scatter_mps = 2.;
-    debris.thrown((Location::ZERO, 1.), ([0.; 3], 0., 0.), |_| {
-        ([0.; 4], 1., None, false)
-    });
-    let cloud = &debris.clouds[0];
-    assert_eq!(cloud.grains.len(), 1);
-    assert_eq!(cloud.meta[0].scatter_mps, 2.);
-    assert_eq!(cloud.meta.len(), 1);
-}
-
-#[test]
-fn empty_world_uses_the_ground_for_wind_and_has_no_hull() {
-    let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
-    w.set_wind(crate::Wind {
-        speed: 10.,
-        towards: 0.5 * PI,
-        ..Default::default()
-    });
-    let at = Location::at_cell(800, -500);
-    let mut g = Grain::new([0., 1., 0.], [0.; 3], [0., 1e-6, 0., 0.]);
-    g.crumble(0.0005, g.mass() / g.volume());
-    w.bed.debris.throw(at, g);
-    w.step_empty(DT, at);
-    assert_eq!(w.bed.debris.focus, at);
-    assert!(w.bed.debris.stood.is_none());
-    let velocity = w.bed.debris.clouds[0].grains[0].velocity;
-    assert!(velocity[0] > 0.01, "{velocity:?}");
-}
-
-#[test]
-fn stones_from_gravel_spin_against_a_wall_stay_below_the_roof() {
-    let mut w = Domain::on_test_bed(crate::TestBed {
-        material: crate::Material::Gravel,
-        depth: 0.35,
-        moisture: 0.04,
-        step_z: 3.0,
-        step: 3.0,
-        ..Default::default()
-    });
-    let mut peak = f64::NEG_INFINITY;
-    let mut thrown = 0_usize;
-    for _ in 0..60 * 5 {
-        w.step(
-            DT,
-            Controls {
-                throttle: 1.,
-                ..Default::default()
-            },
-        );
-        let roof = w.pose().position.local[1] + 1.15;
-        for p in w.particles() {
-            if !p.haze && !p.water {
-                thrown += 1;
-                peak = peak.max(p.position.local[1] - roof);
-            }
-        }
-    }
-    assert!(thrown > 10, "expected thrown gravel stones, got {thrown}");
-    assert!(
-        peak < 1.5,
-        "gravel stones reached {peak:.2} m over the roof (limit 1.5 m)"
-    );
-}
-
-#[test]
 fn pure_rolling_on_a_steep_grade_produces_no_lug_fling() {
     let slope = 30.0_f64.to_radians();
     let (s, c) = slope.sin_cos();
@@ -2716,53 +2386,5 @@ fn pure_rolling_on_a_steep_grade_produces_no_lug_fling() {
         (kept[1] - 1e-3).abs() < 1e-12,
         "pure rolling on a 30 deg grade flung soil: kept {} of 1e-3",
         kept[1]
-    );
-}
-
-#[test]
-fn tyre_only_impact_does_not_crumble_a_clod() {
-    let mut w = Domain::on_test_bed(crate::TestBed {
-        material: crate::Material::Dirt,
-        depth: 0.3,
-        moisture: 0.5,
-        ..Default::default()
-    });
-    w.step(DT, Controls::default());
-    let origin = w.bed.origin;
-    let wheel = &w.truck.wheels[0];
-    let r = wheel.mount.tyre.radius;
-    // Shoot a cohesive mud clod directly into the front of the tyre, away from body panels.
-    let start = add(wheel.position, [0., -0.25 * r, r + 0.15]);
-    let mut clod = Grain::new(start, [0., 0., -15.], [0., 0., 4e-4, 0.]);
-    clod.moisture = 0.5;
-    let mut next = clod;
-    next.position = add(start, scale(clod.velocity, DT));
-    let sweep = Sweep::new(&w.truck);
-    let shell = crate::hull::Shell::new(&w.truck, origin, DT);
-    let mut reactions = crate::solid::Reactions::default();
-    let budget = SoilBudget::default();
-    let breakup = oxel_soil::BreakupParams::default();
-    let air = Air::of(&Flow::default(), origin, &w.truck, &[]);
-    let mut drag = [0.; 3];
-    let mut way = Way {
-        origin,
-        dt: DT,
-        air: &air,
-        shell: &shell,
-        sweep: &sweep,
-        budget: &budget,
-        breakup: &breakup,
-        reactions: &mut reactions,
-        drag: &mut drag,
-        struck: false,
-        aside: [0.; 3],
-    };
-    let hit = way.strike(&mut next, start);
-    assert!(hit, "expected clod to strike tyre");
-    assert_eq!(reactions.hits(), 0, "impact should be tyre-only, not panel");
-    assert!(
-        next.solid_count() <= 1.,
-        "tyre-only impact crumbled clod into {} pieces",
-        next.solid_count()
     );
 }

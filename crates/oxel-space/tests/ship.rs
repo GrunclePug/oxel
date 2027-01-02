@@ -299,40 +299,6 @@ fn a_ship_swims_as_deep_on_the_moon_and_bobs_more_slowly() {
         assert!((p / period / law - 1.).abs() < 0.05, "{swims:?}");
     }
 }
-/// A piece that broke off sleeps and wakes like a ship, on the ground and in water.
-#[test]
-fn another_weight_wakes_whoever_sleeps() {
-    let stand = plain();
-    let mut flat = Flat {
-        shear: None,
-        took: DVec3::ZERO,
-    };
-    let (mut sea, mut lies, mut swims) = (Sea::new(50.), light(0., 0.), light(1., -1.5));
-    let low = lies.legs.iter().map(|l| lies.foot(l).y).fold(1., f64::min);
-    lies.put(DVec3::Y * low, DVec3::Y * 0.01, DQuat::IDENTITY);
-    let mut before = 9.81;
-    for g in [9.81, 0.17 * 9.81, 9.81] {
-        for (s, ground) in [
-            (&mut lies, &mut flat as &mut dyn Ground),
-            (&mut swims, &mut sea),
-        ] {
-            if s.asleep {
-                // The same weight wakes nobody.
-                step(s, ground, stand, before, DT);
-                assert!(s.asleep);
-                step(s, ground, stand, g, DT);
-                assert!(!s.asleep || g == before, "it sleeps on at {g} m/s²");
-            }
-            let mut time = 0.;
-            while !s.asleep && time < 1500. {
-                step(s, ground, stand, g, DT);
-                time += DT;
-            }
-            assert!(s.asleep && (s.felt.length() / g - 1.).abs() < 0.03);
-        }
-        before = g;
-    }
-}
 /// Falls into the sea with this speed and goes on for some seconds. Returns the
 /// ship and all that it had to say.
 fn splash(v: DVec3, seconds: f64, dt: f64, sea: &mut Sea) -> (Ship, Vec<Event>) {

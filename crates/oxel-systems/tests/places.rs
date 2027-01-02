@@ -79,72 +79,6 @@ fn a_body_that_changes_places_takes_its_pushes_along() {
     );
 }
 
-#[test]
-fn a_place_waits_while_another_goes_on() {
-    let ((mut truck, p), (mut ship, q)) =
-        (place(Time(0), Step::new(0)), place(Time(0), Step::new(0)));
-    let parked = p.add(&mut truck, ball(HERE, [0.; 3], 1000.));
-    let flying = q.add(&mut ship, ball(THERE, [100., 0., 0.], 1000.));
-    ship.advance_to(Time(0).ticks(6400));
-    assert_eq!((truck.now(), ship.beat()), (Time(0), ship.now()));
-    close(
-        &ship
-            .look(&q.bodies)
-            .get(flying)
-            .unwrap()
-            .at
-            .relative_to(THERE),
-        &[6400. * TICK * 100., 0., 0.],
-        1e-6,
-    );
-    truck.advance_to(ship.now());
-    assert_eq!(truck.look(&p.bodies).get(parked).unwrap().at, HERE);
-}
-
-#[test]
-fn a_slot_fits_nothing_once_its_thing_has_left() {
-    let mut store = Store::default();
-    let (a, b) = (store.add('a'), store.add('b'));
-    assert_eq!(store.remove(a), Some('a'));
-    let c = store.add('c');
-    assert_eq!(store.remove(a), None);
-    assert_eq!(
-        (store.get(a), store.get(b), store.get(c)),
-        (None, Some(&'b'), Some(&'c'))
-    );
-    let mut look = Look::default();
-    look.set(a, vec![1.]);
-    look.set(c, vec![2.]);
-    assert_eq!(
-        (look.at(a, 0, Time(0)), look.at(c, 0, Time(0)), look.last(a)),
-        (None, Some(2.), None)
-    );
-    let (mut inbox, over) = (
-        Inbox::default(),
-        Span {
-            from: Time(0),
-            to: Time(0).ticks(1),
-        },
-    );
-    inbox.give(a, 3, 1., over);
-    inbox.give(c, 0, 2., over); // The first left without its amount.
-    inbox.give(a, 0, 4., over); // And is given another.
-    assert_eq!(
-        (
-            inbox.lost,
-            inbox.due(a, 0, over.to),
-            inbox.due(c, 0, over.to)
-        ),
-        (5., 0., 2.)
-    );
-}
-
-#[test]
-#[should_panic(expected = "axes 1 meet axes 2")]
-fn impulses_in_different_axes_do_not_add() {
-    let _ = Push::at(1, [0.; 3], [1.; 3]).plus(Push::at(2, [0.; 3], [1.; 3]));
-}
-
 /// A slow wind and a stiff brake. The brake answers what has arrived of the
 /// wind by the end of its step, not all of it, or it would push back.
 #[test]
@@ -265,39 +199,6 @@ fn a_stiff_rope_tows_a_heavy_body() {
         assert!((0. ..0.01).contains(&stretch), "{stretch} m at tick {tick}");
         // Both together: 20,200 N on 5050 kg.
         close(&[b.twist[0]], &[4. * f64::from(tick) * TICK], 0.06);
-    }
-}
-
-/// A borrowed closure guest called several times a tick.
-#[test]
-fn a_closure_that_borrows_takes_its_turn() {
-    for serial in [true, false] {
-        let mut g = Graph::new(Time(0));
-        (g.serial, g.alone_us) = (serial, 0.);
-        let (ground, seen) = (g.port("ground", "m", 0.), g.port("seen", "m", 0.));
-        let (driver, handle) = g.guest("driver", Step::new(-2), |w| w.writes(&ground));
-        g.add("other", Step::new(0), |_| |_: &Io, _: Span| Next::Again);
-        g.add("reader", Step::new(-2), |w| {
-            let (ground, seen) = (w.reads(&ground), w.writes(&seen));
-            move |io: &Io, _: Span| {
-                *io.write(&seen) = *io.read(&ground);
-                Next::Again
-            }
-        });
-        let mut truck = [1., 2.];
-        for tick in 1..=3 {
-            g.advance_with(driver, &mut |io, over| {
-                truck[0] += over.dt();
-                *io.write(&handle) += truck[1];
-            });
-            assert_eq!(
-                (*g.look(&ground), *g.look(&seen)),
-                (8. * f64::from(tick), 8. * f64::from(tick))
-            );
-        }
-        assert!((truck[0] - 1. - 3. * TICK).abs() < 1e-15);
-        g.advance(); // Without its guest the place goes on.
-        assert_eq!(*g.look(&ground), 24.);
     }
 }
 

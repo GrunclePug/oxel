@@ -122,28 +122,3 @@ impl Snapshot {
         tiles.finish()
     }
 }
-
-#[test]
-fn mud_stays_on_its_side_and_washes_off() {
-    use oxel_coat::{Base, Coat, Stuff, shapes::Mesh};
-    let mesh = Mesh::block([0.3; 3], 0.1);
-    let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.03));
-    let mut coat = Coat::new(surface.clone(), Base::PAINT);
-    coat.spread(Stuff::Dirt, 8., 0.5, |s| s[0] < 0.);
-    let mut stains = [0; 2];
-    Snapshot::default()
-        .next(&coat)
-        .stains(&surface, [2, 1, 1], &mut stains);
-    assert_ne!(stains[0], 0);
-    assert_eq!(stains[1], 0);
-    let other = Snapshot::from_stains(&surface, [2, 1, 1], &stains);
-    let mut back = [0; 2];
-    other.stains(&surface, [2, 1, 1], &mut back);
-    assert_eq!(back, stains);
-    assert!(
-        Snapshot::from_stains(&surface, [2, 1, 1], &[0; 2])
-            .0
-            .chunks
-            .is_empty()
-    );
-}

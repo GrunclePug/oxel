@@ -1152,24 +1152,3 @@ fn mass(bench: &mut Bench) {
         judge(bench, id, dry);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Targets in `crates/oxel-plants/data/expected.json` that no rig reads, and why.
-    #[test]
-    fn every_target_is_read() {
-        let here = include_str!("plants.rs");
-        let missing: Vec<_> = TARGETS
-            .ids()
-            .filter(|id| !here.contains(&format!("\"{id}\"")) && !id.starts_with("float.draught_"))
-            .collect();
-        assert!(missing.is_empty(), "{missing:?}");
-        for &(_, ids) in GAPS {
-            for &id in ids {
-                assert!(TARGETS.ids().any(|t| t == id), "unknown gap target {id}");
-            }
-        }
-    }
-}

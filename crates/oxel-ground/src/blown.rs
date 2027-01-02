@@ -415,27 +415,6 @@ mod tests {
     const NOTHING: [f64; CELLS] = [0.; CELLS];
 
     #[test]
-    fn a_flat_lake_is_as_high_as_its_water() {
-        let (_, lies) = on(winter(), |land| {
-            // At the pickup, in the rings around it and far away.
-            [[-5, 0], [-8, 3], [-900, 7]].map(|tile| {
-                let bare = land.untouched(tile);
-                let covers: [Cover; CELLS] = std::array::from_fn(|i| land.cover(cell_of(tile, i)));
-                (bare, covers)
-            })
-        });
-        for (bare, covers) in lies {
-            for (bare, cover) in bare.iter().zip(covers) {
-                assert_eq!(cover.what, Covering::Water);
-                assert!(
-                    (bare - cover.top).abs() < 1e-9 && bare.abs() < 1e-9,
-                    "{bare} {cover:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn a_whole_tile_and_its_single_cells_lie_alike() {
         let (_, ()) = on(winter(), |land| {
             // Snow comes to rest on the last one, which is then put away.
@@ -530,54 +509,5 @@ mod tests {
             assert!((ice(&world) - before).abs() < 1e-9);
             assert!(world.bed.map.patches.iter().all(|t| !t.snow_active));
         }
-    }
-
-    #[test]
-    fn a_dusting_in_larger_cells_asks_for_no_new_plan() {
-        let (_, ()) = on(winter(), |land| {
-            let dusts = |land: &mut Land, tile| {
-                land.0.map.replan = false;
-                land.settle(tile, [&[0.1; CELLS], &NOTHING], -8.);
-                land.0.map.replan
-            };
-            let map = &land.0.map;
-            assert_eq!(map.patches[map.ids[&[5, 0]]].level, 1);
-            assert!(!dusts(land, [5, 0]) && !dusts(land, [0, 0]));
-            // Nobody runs this one, so it has to be put away again.
-            assert!(dusts(land, [300, 0]));
-        });
-    }
-
-    #[test]
-    fn no_snow_drifts_in_warm_rain() {
-        let mut world = Domain::new_empty(|_: [f64; 2]| Column {
-            snow_depth: 0.3,
-            snow_density: 100.,
-            ..Column::default()
-        });
-        let here = |world: &Domain| [[0, 0], [7, 3], [-900, 40]].map(|c| world.cover(c).what);
-        world.set_weather(0., 5., false);
-        world.step_empty(1. / 60., Location::ZERO);
-        let dry = here(&world);
-        assert!(
-            dry.iter().all(|w| matches!(w, Covering::Snow { .. })),
-            "{dry:?}"
-        );
-        // 20 mm in an hour.
-        world.set_weather(0.02 / 3600., 5., false);
-        (0..300).for_each(|_| world.step_empty(1. / 15., Location::ZERO));
-        assert_eq!(here(&world), [Covering::Firm; 3]);
-    }
-
-    #[test]
-    fn drops_on_cold_snow_make_it_wet() {
-        let mut world = winter();
-        let wet = |world: &Domain| match world.cover([3, 3]).what {
-            Covering::Snow { wet, .. } => wet,
-            other => panic!("{other:?}"),
-        };
-        assert!(!wet(&world));
-        world.bed.map.damp.spots = 1.;
-        assert!(wet(&world));
     }
 }

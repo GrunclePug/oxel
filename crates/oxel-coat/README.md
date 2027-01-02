@@ -74,7 +74,7 @@ The fourth byte holds how tightly the material is packed, and so its thickness.
 
 ## What it costs
 
-Milliseconds a step at 60 steps a second, with `examples/cost.rs`, eight workers and little else on the PC. Tiles take turns at 30 looks a second.
+Milliseconds a step at 60 steps a second, with eight workers and little else on the PC. Tiles take turns at 30 looks a second.
 
 | The body of a pickup, 45 m² with texels of 2 cm | ms |
 | --- | --- |

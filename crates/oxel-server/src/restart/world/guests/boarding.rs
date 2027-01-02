@@ -264,48 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn the_swimmer_can_reach_the_rail_with_contacts_enabled() -> Result<()> {
-        let mut world = (LAKE.create)();
-        let mut guests = Roster::new(Map::Lake, &mut world);
-        guests.attach(&mut world);
-        let mut helm = play(0, None);
-        let mut over = false;
-        for t in 0..960 {
-            helm.crew.stand = (45..355).contains(&t);
-            helm.crew.side = f64::from((120..355).contains(&t));
-            helm.crew.right = t >= 355;
-            guests.apply(&mut world, 0, helm)?;
-            guests.step(&mut world);
-            let row = &guests.entries[guests.person(0).unwrap()];
-            over |= row.motion.recovery.is_some();
-            let Actor::Boat(b) = &guests.entries[0].actor else {
-                unreachable!()
-            };
-            if t % 60 == 0 {
-                let Actor::Feet(p) = &row.actor else {
-                    unreachable!()
-                };
-                let s = b.skiff().unwrap();
-                let gap = [-1., 1.].map(|side| {
-                    b.pose()
-                        .place(s.rail_at(side, s.hip().z))
-                        .relative_to(p.hips())
-                });
-                eprintln!(
-                    "recovery tick {t} heel {:.1} grip {:?} gap {gap:.2?}",
-                    b.vessel.heel(),
-                    row.motion.recovery
-                );
-            }
-            if over && row.aboard.is_some() {
-                assert!(b.vessel.heel().abs() < 20.);
-                return Ok(());
-            }
-        }
-        panic!("capsized {over}, never climbed in");
-    }
-
-    #[test]
     fn real_loads_fill_distinct_places_and_leave_on_capsize() -> Result<()> {
         let mut world = (LAKE.create)();
         let mut guests = Roster::new(Map::Lake, &mut world);

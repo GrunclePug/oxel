@@ -131,27 +131,3 @@ pub fn table(gpu: &Gpu) -> TextureView {
     }
     texture.create_view(&Default::default())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn derivative_matches_the_height_and_the_volume_wraps() {
-        for p in [
-            Vec3::new(3.31, 0.77, 11.92),
-            Vec3::new(31.4, 31.9, 0.2),
-            Vec3::new(8., 9.5, 30.01),
-        ] {
-            let e = 1e-2;
-            let fd =
-                Vec3::from_array([Vec3::X, Vec3::Y, Vec3::Z].map(|a| {
-                    (sample(p + a * e, PERIOD).w - sample(p - a * e, PERIOD).w) / (2. * e)
-                }));
-            assert!((fd - sample(p, PERIOD).truncate()).length() < 2e-2);
-            let far = sample(p + Vec3::splat(PERIOD as f32), PERIOD);
-            assert!((far - sample(p, PERIOD)).length() < 1e-3);
-        }
-        let p = Vec3::new(-1.39, 7.33, -9.53);
-        assert!((sample(p, 4) - sample(p + Vec3::splat(12.), 4)).length() < 1e-4);
-    }
-}

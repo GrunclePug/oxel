@@ -91,9 +91,9 @@
    3 crates/oxel-ground/src/drift/things.rs
   20 crates/oxel-ground-render/src/bodies.rs
   38 crates/oxel-ground-render/src/column.rs
-  20 crates/oxel-ground-render/src/crowd.rs
+  19 crates/oxel-ground-render/src/crowd.rs
   22 crates/oxel-ground-render/src/crowd/pictures.rs
-   7 crates/oxel-ground-render/src/crowd_floor.rs
+   6 crates/oxel-ground-render/src/crowd_floor.rs
   14 crates/oxel-ground-render/src/daylight.rs
   30 crates/oxel-ground-render/src/deck.rs
   21 crates/oxel-ground-render/src/deck/cells.rs
@@ -109,14 +109,14 @@
   14 crates/oxel-ground-render/src/frame.rs
   21 crates/oxel-ground-render/src/globe.rs
    7 crates/oxel-ground-render/src/globe/patch.rs
-   1 crates/oxel-ground-render/src/gpu.rs
    3 crates/oxel-ground-render/src/ground.rs
    2 crates/oxel-ground-render/src/ground/spill.rs
   12 crates/oxel-ground-render/src/haze.rs
   10 crates/oxel-ground-render/src/haze/light.rs
   22 crates/oxel-ground-render/src/haze/steady.rs
-  13 crates/oxel-ground-render/src/irradiance.rs
+  11 crates/oxel-ground-render/src/irradiance.rs
    9 crates/oxel-ground-render/src/lib.rs
+   1 crates/oxel-ground-render/src/make.rs
    5 crates/oxel-ground-render/src/marks.rs
   13 crates/oxel-ground-render/src/murk.rs
    5 crates/oxel-ground-render/src/noise.rs
@@ -128,7 +128,7 @@
    1 crates/oxel-ground-render/src/shroud.rs
    4 crates/oxel-ground-render/src/sides.rs
   25 crates/oxel-ground-render/src/skylight.rs
-   2 crates/oxel-ground-render/src/solids.rs
+   1 crates/oxel-ground-render/src/solids.rs
   12 crates/oxel-ground-render/src/style.rs
   34 crates/oxel-ground-render/src/thrown.rs
   11 crates/oxel-ground-render/src/wakes.rs
@@ -144,7 +144,6 @@
    3 crates/oxel-ground/src/atlas/climate/sampling.rs
    4 crates/oxel-ground/src/atlas/leaf.rs
    3 crates/oxel-ground/src/atlas/rubble.rs
-   3 crates/oxel-ground/src/atlas/store/prints.rs
   17 crates/oxel-ground/src/atlas/weathering.rs
    2 crates/oxel-ground/src/blend.rs
    5 crates/oxel-ground/src/blown.rs
@@ -238,7 +237,6 @@
    7 crates/oxel-space/src/terrain/land.rs
  157 crates/oxel-space/src/terrain/law.rs
   21 crates/oxel-space/src/terrain/measure.rs
-  34 crates/oxel-space/src/terrain/moon.rs
    6 crates/oxel-space/src/terrain/noise.rs
    7 crates/oxel-space/src/terrain/places.rs
  169 crates/oxel-space/src/terrain/rivers.rs
@@ -448,7 +446,7 @@
   27 crates/oxel-walker/src/effort.rs
   46 crates/oxel-walker/src/fall.rs
   84 crates/oxel-walker/src/fall/contact.rs
- 240 crates/oxel-walker/src/fall/control.rs
+ 236 crates/oxel-walker/src/fall/control.rs
   33 crates/oxel-walker/src/fall/free.rs
  130 crates/oxel-walker/src/fall/motor.rs
   80 crates/oxel-walker/src/fall/segment.rs
@@ -456,20 +454,20 @@
   13 crates/oxel-walker/src/footing.rs
   29 crates/oxel-walker/src/gait.rs
   87 crates/oxel-walker/src/limbs.rs
-  84 crates/oxel-walker/src/motorcycle.rs
-  21 crates/oxel-walker/src/person.rs
-  63 crates/oxel-walker/src/pose.rs
+  83 crates/oxel-walker/src/motorcycle.rs
+  22 crates/oxel-walker/src/person.rs
+  61 crates/oxel-walker/src/pose.rs
   17 crates/oxel-walker/src/room.rs
   15 crates/oxel-walker/src/seat.rs
   65 crates/oxel-walker/src/skeleton.rs
   25 crates/oxel-walker/src/solid.rs
    5 crates/oxel-walker/src/state.rs
- 303 crates/oxel-walker/src/step.rs
+ 298 crates/oxel-walker/src/step.rs
   31 crates/oxel-walker/src/step/prepare.rs
    3 crates/oxel-walker/src/stride/mod.rs
  434 crates/oxel-walker/src/stride/table.rs
- 253 crates/oxel-walker/src/swim.rs
-  38 crates/oxel-walker/src/tool.rs
+ 252 crates/oxel-walker/src/swim.rs
+  34 crates/oxel-walker/src/tool.rs
   17 crates/oxel-walker/src/water.rs
   21 crates/oxel-boat/src/whitewater/air.rs
   11 crates/oxel-boat/src/whitewater/block.rs

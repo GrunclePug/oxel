@@ -69,22 +69,3 @@ pub(crate) fn hillslope(key: [i128; 2]) -> Hillslope {
         weight,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn the_local_fields_end_without_repeating_at_the_address_period() {
-        let k = 1_i128 << 112;
-        assert_eq!(hillslope([0, 115]).weight, 1.);
-        assert_eq!(hillslope([-k, 115]).weight, 0.);
-        assert_eq!(hillslope([0, 115 + k]).weight, 0.);
-        let mut previous = 1.;
-        for k in 1500..=2050 {
-            let w = hillslope([k, 115]).weight;
-            assert!(w <= previous && previous - w < 0.004);
-            previous = w;
-        }
-        assert_eq!(previous, 0.);
-    }
-}

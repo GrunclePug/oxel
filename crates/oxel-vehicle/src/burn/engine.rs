@@ -23,32 +23,6 @@ pub struct Grain {
     pub surface: Vec<f64>,
 }
 impl Grain {
-    /// Tubes that burn inside and at both ends: outer width, bore and length of
-    /// each in m.
-    pub fn tubes(
-        density: f64,
-        rate: f64,
-        power: f64,
-        [outer, bore, length]: [f64; 3],
-        count: f64,
-    ) -> Self {
-        let web = (0.5 * (outer - bore)).min(0.5 * length);
-        let surface = (0..=16)
-            .map(|i| {
-                let gone = web * f64::from(i) / 16.;
-                let (bore, length) = (bore + 2. * gone, length - 2. * gone);
-                let ends = 0.5 * (outer * outer - bore * bore);
-                count * std::f64::consts::PI * (bore * length + ends)
-            })
-            .collect();
-        Self {
-            density,
-            rate,
-            power,
-            web,
-            surface,
-        }
-    }
     fn surface(&self, gone: f64) -> f64 {
         match self.surface.as_slice() {
             [] => 0.,
@@ -669,7 +643,7 @@ fn meet(near: f64, range: [f64; 2], excess: impl Fn(f64) -> [f64; 2]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burn::gas::{AEROZINE, Gas, METHANE, OXYGEN};
+    use crate::burn::gas::{Gas, METHANE, OXYGEN};
 
     fn liquid_setup() -> (Design, [Tank; 2]) {
         let table = Arc::new(Table::pair(&Gas::nasa(), METHANE, OXYGEN));
@@ -736,36 +710,6 @@ mod tests {
                 "mass drift at {hz} Hz: {before} vs {after}"
             );
         }
-    }
-
-    #[test]
-    fn solid_ignites_from_one_tick_pulse_and_rests_after_burnout() {
-        let table = Arc::new(Table::single(&Gas::nasa(), AEROZINE));
-        let grain = Grain::tubes(1700., 0.01, 0.35, [0.1, 0.08, 0.4], 1.);
-        let nozzle = Nozzle {
-            throat: 0.002,
-            area: 8.,
-        };
-        let mut d = Design::solid(table, grain, nozzle);
-        d.cooled = d.nozzle.area;
-        let mut e = Engine::default();
-        let mut tanks = [];
-        let dt = 1. / 120.;
-        // Single-tick ignition pulse followed by zero order must still reach full open = 1.
-        e.step(&d, &mut tanks, [0, 0], 1., 0., dt);
-        assert!(e.lit && (e.open[0] - dt / d.valve).abs() < 1e-12);
-        let mut peak_open = e.open[0];
-        for _ in 0..30 {
-            e.step(&d, &mut tanks, [0, 0], 0., 0., dt);
-            peak_open = peak_open.max(e.open[0]);
-        }
-        assert_eq!(peak_open, 1.);
-        // Burn all the way out even while order > 0 is held; afterwards it must rest.
-        for _ in 0..500 {
-            e.step(&d, &mut tanks, [0, 0], 1., 0., 0.02);
-        }
-        assert_eq!(e.grain(&d), 0.);
-        assert!(e.rests(), "burned-out solid should rest: {e:?}");
     }
 
     #[test]

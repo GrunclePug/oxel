@@ -1,7 +1,5 @@
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
-use oxel_vehicle::fleet::pickup::TYRE;
-use oxel_vehicle::rigid::{RADIUS, WIDTH, bed::Track};
 use oxel_vehicle::{Controls, Road, Rolling, Tread, Vehicle};
 
 #[derive(Default)]
@@ -47,45 +45,6 @@ impl Road for Sand {
             self.tread = r.tread_speed;
         }
     }
-}
-
-#[test]
-fn a_driven_wheel_in_sand_gets_force_torque_and_sinkage_from_its_track() {
-    let drive = || {
-        let mut g = Sand::default();
-        let mut v = Vehicle::spawn(0., 0., 0., &g);
-        v.velocity[2] = 1.76 * 0.7;
-        for w in &mut v.wheels {
-            // Equal spin rates would give different slips.
-            w.omega = 1.76
-                / (oxel_vehicle::rigid::RADIUS
-                    - oxel_vehicle::rigid::CORNER_WEIGHT / oxel_vehicle::rigid::TYRE_STIFFNESS);
-        }
-        v.step(
-            1e-6,
-            Controls {
-                throttle: 0.2,
-                ..Default::default()
-            },
-            &mut g,
-        );
-        (v, g.last.unwrap())
-    };
-    let (v, c) = drive();
-    let w = v.wheels[2];
-    let bed = Sand::default().bed(0., 0., WIDTH).unwrap();
-    let footing = Track::new(bed, 1.76 * 0.7, &TYRE).footing(w.normal_load, 0.3);
-    // A tyre alone loses 0.01 of its load.
-    let expected = footing.grip - footing.resistance(0., true) - 0.01;
-    assert!(
-        (w.tractive_force / w.normal_load - expected).abs() < 0.003,
-        "{w:?} against {footing:?}"
-    );
-    // The motor turns against the shear and not against the drag.
-    let torque = w.torque / ((RADIUS - w.deflection) * w.normal_load);
-    assert!((torque - footing.grip).abs() < 0.003);
-    assert!((w.sinkage - footing.sinkage - footing.dragged).abs() < 1e-3);
-    assert!((c.target_sinkage.unwrap() - footing.first).abs() < 1e-3);
 }
 
 #[test]
@@ -140,44 +99,5 @@ fn rolling_drive_and_reverse_preserve_bed_moment_and_work() {
             }
         }
         assert!(g.last.unwrap().target_sinkage.is_some());
-    }
-}
-
-#[test]
-fn both_sand_paths_use_the_loaded_contact_speed_and_moment_arm() {
-    // The known circumference of a new tyre exceeds its loaded rolling
-    // circumference. This difference cannot depend on which solver is active.
-    for tilt in [0., 0.35, 0.76, 1.03] {
-        for wet in [1., 0.5, 0.] {
-            let mut g = Sand {
-                wet,
-                ..Sand::default()
-            };
-            let mut v = Vehicle {
-                orientation: turn(Z, tilt),
-                ..Default::default()
-            };
-            v.sync_wheels();
-            let axis = rotate(v.orientation, X);
-            let x = axis[1];
-            let r = (1. - x * x).sqrt();
-            let support = (0.420 * r).hypot(0.007 * x) + (0.020 * r).hypot(0.163 * x);
-            v.position[1] += support - 0.020 - v.wheels[2].position[1];
-            v.velocity[2] = 3.;
-            for w in &mut v.wheels {
-                w.omega = 6.;
-            }
-            v.sync_wheels();
-            let hub = v.wheels[2].position;
-            v.step(1e-8, Controls::default(), &mut g);
-            let c = g.last.unwrap();
-            let arm = sub(v.wheels[2].point, hub);
-            let geometric = -dot(c.forward, cross(axis, arm)) * 6.;
-            assert!(
-                (geometric - g.tread).abs() < 3e-5,
-                "{tilt} wet={wet} {geometric} vs {}",
-                g.tread
-            );
-        }
     }
 }

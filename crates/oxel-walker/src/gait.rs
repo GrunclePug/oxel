@@ -1,11 +1,8 @@
-//! How people step: length, pace and share of time on the ground against speed
-//! and weight. Speeds in m/s, times in s, `weight` is gravity over that of the
-//! Earth.
+//! Length, pace and share of time on the ground against speed, m/s, and `weight` in Earths.
 use oxel_systems::GRAVITY;
 
-/// Speed at which people change from a walk to a run: 2.06 m/s on Earth
-/// (Hreljac 1993), and less where they weigh less (Kram, Domingo and Ferris
-/// 1997, fit of Carr and McGee 2009).
+/// Speed of the change from walk to run: 2.06 m/s on Earth (Hreljac 1993), less where they weigh
+/// less (Kram, Domingo and Ferris 1997, fit of Carr and McGee 2009).
 pub fn walk_to_run(weight: f64) -> f64 {
     2.05 * weight.max(0.02).powf(0.29)
 }
@@ -34,16 +31,14 @@ pub struct Gait {
 }
 
 impl Gait {
-    /// Brake over the foot in front for part of what would have been
-    /// a flight. The time between successive steps is unchanged.
+    /// Brake over the front foot for part of what would have been a flight, in the same step time.
     pub(crate) fn braking(mut self, share: f64) -> Self {
         self.contact += 0.47 * share * (self.step - self.contact);
         self
     }
 
-    /// Step length over steps a minute stays the same (Sekiya and Nagasaki
-    /// 1998). Share of the stride on the ground, and both against weight:
-    /// Donelan and Kram 1997, 0.25 to 1.9 m/s and a quarter to all of the weight.
+    /// Step length over pace stays the same (Sekiya and Nagasaki 1998). The rest: Donelan and Kram
+    /// 1997.
     pub fn walk(speed: f64, weight: f64) -> Self {
         let v = speed.clamp(SLOWEST, 2.6);
         let w = weight.clamp(0.1, 1.5);
@@ -55,12 +50,8 @@ impl Gait {
             contact: 2. * share * step,
         }
     }
-    /// Contact and flight: between the 47 runners of Ekizos, Santuz and
-    /// Arampatzis 2021, 2.5 to 5 m/s, and the 115 of Patoz et al. 2022, 2.5 to
-    /// 3.6 m/s. Against weight: Donelan and Kram 2000.
-    ///
-    /// Where they weigh little, people who are not in a hurry lope: they leap
-    /// higher and take fewer, longer steps (Hewes, Spady and Harris 1966).
+    /// Contact and flight: Ekizos, Santuz and Arampatzis 2021 and Patoz et al. 2022, against weight
+    /// Donelan and Kram 2000. Where they weigh little they lope (Hewes, Spady and Harris 1966).
     pub fn run(speed: f64, weight: f64, hurry: bool) -> Self {
         let v = speed.clamp(1.2, 9.);
         let w = weight.clamp(0.03, 1.5);

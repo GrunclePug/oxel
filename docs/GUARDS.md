@@ -356,7 +356,7 @@ Run these with the simulation profile of nextest.
 
 | Crate | Test | What it checks |
 | --- | --- | --- |
-| oxel-ground | `a_dry_beach_keeps_its_profile_when_the_rock_under_it_changes` | A sloping beach above a buried ledge keeps the same height and sand volume while asleep, during the read and after it. |
+| oxel-ground | `a_cold_sheet_keeps_its_shore_and_its_beach` | A sloping beach above a buried ledge keeps the same height and sand volume while asleep, during the read and after it. |
 | oxel-validation | `the_winch_displays_a_live_spruce_without_solid_leaf_sheets` | The post and cable are the only solid props. The measured forest supplies exactly one spruce as tension takes hold. |
 | oxel-plants | `coconut_leaves_mature_before_the_trunk_gains_height`, `seedlings_do_not_get_the_crown_of_a_taller_tree` | Count and measure modelled fronds at five ages, in the open and in a stand. Check juvenile spread on all six other kinds. |
 | oxel-scene-render | `palm_fronds_keep_their_ends_when_the_lens_moves` | All fronds retain their length and number from the nearest to the last level. |
@@ -416,6 +416,7 @@ Run these with the simulation profile of nextest.
 | oxel-plants | `a_nettle_bank_has_a_summer_stand_of_shoots` | Count distinct roots in the mesh at all four distances. A full summer stand has about 270 shoots per square metre, with four per clump and three, two and one left as the eye retreats. At a tenth of the peak share the bank still has 45–60 shoots per square metre. A bare patch has none. |
 | oxel-plants | `varied_meadow_and_fern_growth_forms_are_present`, `a_bank_a_pasture_and_a_hot_glade_do_not_share_the_same_grasses`, `sparser_meadows_keep_the_same_plants_in_the_same_places` | Check distinct meshes, attached flower heads and pinnae, raised moss, site and season preferences, and that the farther tiles are literal subsets. |
 | oxel-validation | `meadow_varies_far_and_keeps_pad_clear_of_tufts` | The exhibit apron stays clear. Count live grass in the surrounding meadow and in its 54–70 m ring. |
+| oxel-ground-render | `a_nearly_full_floor_keeps_both_tiles` | Lay six plants and all but ten places, lift the six, then lay four and six. Both must fit: an allocator that tried the gap before the free end lost the second tile. |
 | oxel-ground-render | `reeds_stand_above_a_metre_until_something_presses_them` | Measure a 2.3 m reed beside a half-metre scale, under a board at 1.5 m and after it rises. Clear air used to cut off everything above one metre. |
 | oxel-ground-render | `cut_out_leaves_cover_as_much_from_afar` | Measure a green bush against equally bright blue in linear light. Moving from cutouts to a distant crown must change projected cover by less than 12% per step. |
 | oxel-ground-render | `thinning_keeps_the_cover` | Move away from a field of upright half-metre sheets until one in ten remains. Green cover must stay within 40–130% of the first view with less than 12% change per step. |
@@ -469,9 +470,9 @@ Run these with the simulation profile of nextest.
 | oxel-ground (store) | `successive_saves_compare_against_the_same_generated_ground` | Fill, drain and empty a cell. Read the published depth after each save. The writer must visit the generator only on the first edit. |
 | oxel-ground (store) | `a_long_trail_reuses_the_unchanged_start_of_each_tile`, `a_generated_comparison_keeps_every_bit_of_the_ground` | Save 1,024 terrain tiles, a subset, then the whole trail. Sleeping tiles still within the byte budget need no second visit to the generator. Check each scalar, including signed zero, and the space for 1,600 Divide tiles. |
 | oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer` | A flush covers all queued changes at once. Closing the channel with a pending edit still delivers that edit. Repeat the live quit check after driving for a minute on wet ground and reopening the slot. |
-| oxel-ground (store) | `a_wet_trail_releases_old_roots_before_the_next_large_allocation`, `pressure_releases_intermediate_ticks_before_the_first_64` | Bound old history by the bytes written as well as by file growth. Keep both the generated and the latest published ground. |
-| oxel-ground (store) | `closing_a_busy_slot_takes_the_last_snapshot_once`, `closing_a_busy_slot_leaves_optional_collection_for_next_time` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
-| oxel-ground (store) | `a_recently_collected_slot_does_not_sweep_on_the_first_edit`, `short_visits_cannot_keep_every_old_root_alive` | Reopen a large slot with room to spare. Across 67 short visits, keep a cancellable preview intact, attach and queue the next change while the writer is stopped, then recover the last clock and reclaim old roots. |
+| oxel-ground (store) | `a_sweep_comes_when_the_next_save_could_fill_the_slot`, `pressure_releases_intermediate_ticks_before_the_first_64` | Bound old history by the bytes written as well as by file growth. Keep both the generated and the latest published ground. |
+| oxel-ground (store) | `closing_and_explicit_saves_do_not_wait_for_the_slot_timer`, `a_sweep_comes_when_the_next_save_could_fill_the_slot` | Close while an automatic save falls behind. Write the remaining edits together. Defer history collection only if doubling the estimated use fits. |
+| oxel-ground (store) | `a_sweep_comes_when_the_next_save_could_fill_the_slot`, `short_visits_cannot_keep_every_old_root_alive` | Reopen a large slot with room to spare. Across 67 short visits, keep a cancellable preview intact, attach and queue the next change while the writer is stopped, then recover the last clock and reclaim old roots. |
 | oxel-ground (store) | `a_wet_drive_reclaims_history_in_the_pause_between_saves` | A 272 MiB slot doubled after 49 MiB of changes. Check retained roots on arrival and reclaim space after three 11 MiB saves. |
 | oxel-ground (store) | `live_capture_matches_full_clone_and_expand_at_every_level`, `busy_writer_defers_live_captures_until_ready_or_retirement`, `staged_retirements_defer_live_captures_and_stay_reachable`, `killing_between_staging_and_publishing_keeps_balanced_disk_and_publishes_after_interval`, `staged_retirements_bound_memory_when_writer_stalls` | Capturing live patches expands columns, rubble and leaf shapes in parallel with a single stock pass matching full clone+adapt at levels 0–3, stages retiring tiles up to the byte cap while the writer is busy or cooling (keeping them reachable for wakes, pictures and clients, preserving balanced roots on a hard kill between staging and publishing, publishing on the first non-moving tick once ready, and bounding staged memory under sustained disk stalls). |
 | oxel-chunks (disk) | `a_crash_mid_collection_keeps_the_committed_world` | End a process after the first sync of history collection. Reopen the same slot, check its generated and latest roots and every changed byte, then collect again. |
@@ -492,6 +493,7 @@ Run these with the simulation profile of nextest.
 | oxel-ground | `retained_ice_and_liquid_follow_the_column_until_a_wheel_returns`, `a_distant_wheel_compresses_todays_snow` | At 30, 60 and 144 Hz check a mixed pack every second for 57 s. Allow 0.2 nm of water equivalent per cell and 2 nm of depth. Catch up before a returning contact or remote wheel changes it. |
 | oxel-ground | `a_new_sky_or_a_large_step_closes_the_old_heat_interval`, `a_checkpoint_preserves_the_draw_order_and_the_unbooked_tail` | End a warm interval under its original forcing. Restoring mid-round must keep the same stocks, contact surface and checkpoint bytes. |
 | oxel-ground (store) | `durable_snow_includes_the_tail_without_advancing_the_live_clock` | Write all heat through the barrier, leave the live simulation unchanged and recover all phases when reopening the slot. |
+| oxel-ground (store) | `a_listed_tile_that_is_not_on_the_disk_is_skipped` | List ground or a print that the disk lacks: under the player, in a coarse ring, visited later, and below a fresh print. The world must open with the generated ground there, take a cut in it, save and open again. |
 | oxel-ground | `the_budget_is_flat_and_every_tile_gets_a_turn_at_every_tick_rate`, `service_resumes_in_order_after_removals_and_reload`, `heat_rows_cost_one_budget_and_book_both_sides_of_the_exchange` | Draw 1,024 times a second at 200 and 2,000 tiles. Each address occurs once per round, within four seconds. Compare elapsed heat, latent transfer and grouping into serial and parallel batches. |
 
 # The person and the clothes
@@ -568,6 +570,9 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-lab | `the_pickup_lands_among_the_spruces`, `a_flying_splinter_stays_finite` | Land a pickup on the Divide slope at six speeds from 15 to 30 m/s and six rates from 20 to 240 Hz. Each landing must put a tyre on the ground and break wood free. Check the pickup, wheels and moving links at every step, then repeat the 60 Hz impact that once sent a splinter spinning out of control. |
 | oxel-plants | `a_broken_stump_can_unwind` | Let an uprooted spruce stump unwind in flight with an intact or a torn joint. At both 1/480 and 1/1920 s, bending and motion relative to the centre of mass must use no more than the energy stored at release. |
 | oxel-lab | `the_broken_spruce_stays_near_the_impact` | Land on the Divide at 18 m/s and 30 Hz. Over the next 0.4 s each severed link must stay within 14.4 m of the start, accounting for the local origin of each piece. |
+| oxel-plants | `a_taut_cable_cannot_launch_a_log` | Check the energy of a sawn pine held by cables at both ends. A trial that failed to settle used to give it the whole of the last pull, even when its motion had not answered it. |
+| oxel-plants | `thin_stumps_stay_in_the_ground` | A pickup breaking a young tree may lever the stump out at a corner, but it must stay within a metre. Counting the splinters as sound wood put the broken end inside the chassis and drove the stump out of the ground. |
+| oxel-plants | `snapping_a_birch_does_not_launch_the_pieces` | Drive the pickup through a 100 mm birch at 70 km/h at 30, 60 and 240 Hz. Check the energy gained in a tick and the speed of each piece including spin. Taking a blow twice sent a 4.5 kg piece away at 134 m/s. Letting a joint yield without keeping the permanent bend stored 36 kJ in it and tore the wood. |
 | oxel-plants | `a_wheel_cannot_give_more_than_it_loses` | Hit a severed tip with a tyre in three starting positions. Include the energy of any initial compression. The pair must gain no energy and the caller must retain control of the tyre position. |
 | oxel-plants | `late_wheel_blow`, `late_wheel_blow_on_one_piece`, `two_wheels_keep_their_own_impulse_times`, `guest_timing_survives_cancelling_blows` | Compare a split collision with explicit half steps. A late blow moves the wheel only for the remaining time. Check translation, rotation and the impulses passed to each wheel, including blows that cancel. |
 | oxel-vehicle | `the_pickup_breathes_behind_the_headlamp_and_a_splash_drains` | On level ground 0.84 m of water and a brief wave leave it running at 30, 60 and 144 Hz. |
@@ -711,6 +716,8 @@ cargo run --profile play --locked --offline -p oxel-walker --features draw --exa
 | oxel-lab | `holding_run_is_a_distance_pace_and_a_second_press_sprints` | Hold the run button, double press, release and check the actual speed and dashboard at 30, 60 and 144 Hz. |
 | oxel-walker | `a_burst_costs_distance_and_cannot_last_a_minute`, `a_distance_run_gives_way_to_a_jog`, `a_descent_does_not_grant_another_sprint` | Integrate distance above critical speed, compare loaded and unloaded runs, and measure the burst, prolonged effort and recovery at all three rates. |
 | oxel-walker | `a_restart_keeps_pace_and_the_second_press`, `an_old_run_uses_the_new_default_pace_but_keeps_tuning`, `a_saved_distance_run_needs_only_one_speed_limit` | Carry effort and the run gesture across saves and migrate the former defaults without overwriting custom settings. |
+| oxel-walker | `a_spoiled_fall_does_not_open` | Spoil the support, heading, effort, side or shock of a saved fall, one at a time. None of these rows may open, and the sound one has to. Shortening the code once lost all five checks. |
+| oxel-walker | `a_deck_that_is_gone_bothers_nobody_who_lies_there` | Somebody lies under a deck, and another one without boxes has its place in a second chart. Looking for its top or for what is over them must not ask how far away it is, which stops the game. Shortening the code once lost both checks. |
 | oxel-walker | `a_sprinter_drives_the_arms_and_changes_foot_strike`, `a_weary_runner_drops_the_shoulders_and_keeps_breathing` | Measure arm and knee travel, head motion, lean, boot pitch, cadence, flight and posture under load in the rendered skeleton. |
 | oxel-walker | `sprint_stop_and_reversal_cover_human_distances`, `preparing_the_step_does_not_slow_the_controls` | [Measured sprint, stop and modified 505](../crates/oxel-walker/README.md#starts-stops-and-turns), plus times to 50% and 90% from the change in input. |
 | oxel-server | `a_nearby_rider_keeps_the_pose_that_left_the_seat`, `eight_nearby_falls_fit_the_view_and_distant_joints_go_away`, `a_walker_picture_has_complete_joints_and_unit_turns` | The host keeps all 19 world pivots nearby and omits them at distance. One view fits eight falling walkers. Reject partial limbs and malformed rotations, keep both grips for someone leading a motorcycle. |
@@ -908,7 +915,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 | oxel-bodies | `a_wall_keeps_its_place_in_the_water_when_everybody_goes` | An observer swings from 2 m to 26 m, so that the tile under a block changes its detail. The block displaces the same water throughout. |
 | oxel-ground | `water_beside_a_wall_comes_back_level` | With `--features store`. A tile with a wall in the water comes back from a save. The lake is level and has the same volume, first in the preview and then in the exact ground. |
 | oxel-ground | `a_world_opens_with_the_water_level_at_its_walls` | With `--features store`. Open a saved world anew, with the tile at a wall in three levels of detail. No body has claimed its place yet. That tile is read in full before the first tick. |
-| oxel-ground | `a_tile_that_wakes_before_the_first_tick_ends_is_level_too` | With `--features store`. A boat gets its place after the world has opened, and wakes the tile at a wall. That is read in full too, until time goes on. |
+| oxel-ground | `a_world_opens_with_the_water_level_at_its_walls` | With `--features store`. A boat gets its place after the world has opened, and wakes the tile at a wall. That is read in full too, until time goes on. |
 | oxel-ground | `an_older_record_with_water_may_have_a_wall_in_it` | With `--features store`. A record without the displaced volume still opens, and counts as one with a wall if it has water. A new one says whether there is any. A wrong volume is refused. |
 | oxel-ground | `follow_films_matches_edge_scan_across_seams_and_walls` | Compares bit-mask film propagation across open seams and walled boxes against a direct edge scan. |
 | oxel-ground | `trace_rolling_waits_for_a_tenth_millimetre_before_asking_the_bank` | Sub-0.1 mm bed-load scour accumulates across steps and LOD changes, queues fine-indexed `Bank::judge` checks at the same elapsed time at 30, 60 and 144 Hz (scaling with `far` away from players and vehicles) without waking standing cohesive banks or sub-repose sand, and disturbs loose lips above repose directly. |
@@ -982,6 +989,7 @@ The [recording list](../crates/oxel-audio/recordings/NOTICES.md) gives the sourc
 - `oxel-ground` → `a_prewetted_receiver_keeps_draining_after_the_last_ice_pulse` checks two mobile film gauges after thaw. Moving the driver away preserves the transfer within 1% and keeps the fine receiving face.
 - `oxel-camera` → `following_a_moving_pickup_does_not_surge_on_uneven_frames` checks linear-aim integration on uneven frames at 60–100 km/h.
 - `oxel-ground-render` → `prepared_ray_style_matches_synchronous_switch`, `no_pipeline_is_made_on_the_draw_thread_after_load`, and `oxel-lab` → `every_look_builds_without_a_graphics_card`, `live_stage_builds_no_pipelines_on_draw_thread_after_load` check that background-compiled ray, shelter, actor and `oxel-path` diffuse-bounce pipelines match the synchronous switch and that zero render or compute pipelines are created on the drawing thread after loading finishes (across first draws, resizes, resets, temporal upscaling, undergrowth, distant wood streaming, feature toggles, look switches and all bounce modes).
+- `oxel-ground-render` → `a_look_prepared_with_rays_applies_after_they_are_off` prepares a look with rays on, switches them off and applies it: the ray shaders come with the look instead of being compiled on the drawing thread, and the next pictures draw with them.
 
 # Bodies guards
 
@@ -1069,6 +1077,34 @@ and independent tyre/rim clearance against the authored concrete profile.
   `obstacles::tests::mobile_mobility_matches_push_and_is_symmetric` and
   `multi_vehicle_advance_and_push_stays_causal` verify symmetry, impulse-response
   consistency, and multi-vehicle causality of constrained mobile obstacles.
+- `oxel-vehicle` → `rigid::contact::tests::a_rim_clears_a_face_that_came_to_rest`
+  checks that the rim clears the distance a surface travels during a tick.
+  Using only the final speed of a log that hit the ground let the rim
+  sink into the wood while the log came to rest.
+- `oxel-bodies` → `traffic::a_felled_pine_carries_the_wheel_at_any_rate` cuts a
+  pine in the forest and lets it settle. The motorcycle and pickup approach
+  under steady throttle, including a 60° approach from rest. A wheel must
+  bear on the stem and climb over it. The stem axis must stay outside the
+  frame and the wheels. The closest approaches at 30 and 240 Hz must agree
+  within the tyre's static deflection.
+  A fallen stem used to see each wheel as a ball fixed to the chassis at
+  ride height. The fork could move the real wheel right through the stem.
+- `oxel-bodies` → `traffic::a_vehicle_put_down_on_a_log_does_not_launch`
+  puts a pickup and motorcycle down across a pine at 30, 60 and 240 Hz.
+  The rise and kinetic energy together must cost no more than lifting
+  the vehicle by the diameter of the stem. Clearing an old overlap in
+  one wheel step used to throw the pickup tens of metres into the air.
+- `oxel-plants` → `forest::a_pine_falls_onto_a_parked_pickup` fells a pine
+  across the cab at 30, 60 and 240 Hz. The pickup must wake up and the
+  axis of the stem must stay above the body reference. The parked pickup
+  used to sleep through the fall once its own solver took the contact.
+- `oxel-lab` → `the_car_park_takes_no_steps_after_settling` gives the Lake
+  car park six seconds to settle and counts steps for another second.
+  Fixed wheel stops woke the sedan and buggy whenever a loose body was
+  anywhere in the batch. The trailer and rocks beside the six-wheeler
+  woke it even at rest. `oxel-bodies` → `a_parked_vehicle_wakes_only_for_motion_in_reach`
+  checks that motion farther away leaves a parked vehicle alone and that
+  a push from another wheel counts in the same tick.
 - `vehicles_enter_water_and_banks_without_launching` checks pickup, buggy and
   motorcycle entering the flooded strip, Lake slipway and sandy bank (plus
   motorcycle on the flooded strip at 48 and 80 km/h across 30, 60 and 144 Hz)
@@ -1099,11 +1135,11 @@ and independent tyre/rim clearance against the authored concrete profile.
 
 # Staged store stall guards
 
-- In `oxel-ground --features store --lib`, `atlas::store::staged_retirements_merge_without_waiting_while_disk_stalls`,
+- In `oxel-ground --features store --lib`, `atlas::store::tests::deferred::staged_retirements_merge_without_waiting_while_disk_stalls`,
   `staged_retirements_wait_only_at_hard_pending_limit` and `stalled_pending_and_staged_tiles_all_save_on_quit`
   hold the disk for 120 ms and check the wait counter, elapsed `wait_ns` and the saved tiles on quit.
   The lab reports this time per step as `store_wait_ms` beside `systems_ms`.
-  The `atlas::store::pump::tests::stalls` tests hold back a read while independent edits reach the writer.
+  The `atlas::store::tests::stalls` tests hold back a read while independent edits reach the writer.
   A blocked transfer waits for its preview without repeating live measurements on idle steps, even after
   a read failure. A handoff with no tiles, air or clock to write must leave the writer asleep.
   Soil, water and snow crossing between live and retiring neighbours must reach the same root.
@@ -1112,25 +1148,25 @@ and independent tyre/rim clearance against the authored concrete profile.
   Replacing a staged or pending key charges only the new sheet. A staged replacement keeps both
   directions of a transfer until publication. The 512 MiB limit includes live captures.
   Only at that limit may a step wait for the writer or a read blocking retirement, with one warning per store.
-  `pump::tests::edits` checks merged and staged edits through return, quit and reopen. `pump::tests::errors` checks
+  `store::tests::edits` checks merged and staged edits through return, quit and reopen. `store::tests::errors` checks
   that a full slot keeps later edits in memory and reports the failure once on drop.
   Run the full `oxel-systems` package alongside these checks. Its import checks include the source size
   limit, and its number checks recognize test fixtures in `tests.rs` and `tests/`.
 
 # Saved terrain physics and read timing
 
-- `atlas::store::saved_drive_matches_across_reply_timing`, `periodic_and_cloud_saves_do_not_install_before_due`,
-  `preview_edits_survive_and_balance_on_reveal` and `open_and_rescue_load_exact_ground_without_dropping_vehicle`
+- `atlas::store::tests::drives::saved_drive_matches_across_reply_timing`, `periodic_and_cloud_saves_do_not_install_before_due`,
+  `a_tyre_rut_on_a_preview_survives_the_reveal`, `soil_dug_and_water_poured_on_a_preview_balance_on_reveal` and `open_and_rescue_load_exact_ground_without_dropping_vehicle`
   in `oxel-ground --features store --lib`, `ground_store::ruts_and_excavations_survive_return_and_restart`
   in `oxel-ground` and `field::store::tests::person_and_rescue_on_stored_ground_stay_level_across_reveal`
   in `oxel-lab` guard #116. Stored terrain outside the climate hold wakes on a step-8 preview.
   The priority reader reveals detail at `due = now + REVEAL_S` after 0.25 s of simulated time.
-  `atlas::store::pump::tests::timing` compares poses, wheel loads and flow for on-time replies in different
+  `atlas::store::tests::drives` compares poses, wheel loads and flow for on-time replies in different
   orders. Late replies may change motion, must balance stocks and count once in `Loading::late_reads`.
   Periodic and cloud saves cannot bring the reveal forward. Open, rescue and spawn use
-  `Domain::load_ground_at` for exact placement outside the step. The other `pump::tests` cases bound cancelled
+  `Domain::load_ground_at` for exact placement outside the step. `tests::previews` and `tests::prints` bound cancelled
   requests by the larger of 256 and twice the wanted count, invalidate stale prefetches on publication
-  and clear replaced scuffs with or without a cached copy. `pump::tests::errors` records failures even before
+  and clear replaced scuffs with or without a cached copy. `store::tests::errors` records failures even before
   reveal and keeps edited previews unresolved. Returning or requesting exact placement retries the
   failed read without losing the first error, even if the player asks for placement on the same tile.
 
@@ -1186,3 +1222,4 @@ Counts, never times. Each stands for work that a fast drive did more than once.
 | oxel-ground | `a_height_alone_is_that_of_a_whole_look` | 12,000 places on large cells, tracks, old tracks, in water and on generated ground. The height and the water alone are those of a whole look to the last bit, and nothing else gets mixed. |
 | oxel-plants | `they_ask_which_way_is_up_where_they_land` | Six kinds of bits fall at 30, 60 and 144 Hz. In the air they ask for the height of the ground alone, and for its slope once for each landing. |
 | oxel-ground | `a_coat_out_of_reach_looks_at_no_thrown_mud` | A hundred coats along a road at 30, 60 and 144 Hz, and mud that flies at one end. Those out of its reach look at none of its grains, and the one in its way catches all. |
+| oxel-plants | `a_kerf_lends_its_joint_only_to_a_height_close_to_that`, `a_row_of_trees_that_touch_is_one_group`, `a_blow_finds_rising_joints_in_the_smallest_tree` | A joint 8 µm below a kerf is not severed for a height 8 µm above it. Trees that touch in a row form one group with the last one as its key, and 20 look-ups shorten a chain of a million links to one. Blows on trees of 0.05 to 0.5 m give joints that rise from the ground to the top, and from 0.34 m on they are where they were. |

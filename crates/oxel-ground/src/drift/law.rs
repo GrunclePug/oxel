@@ -314,10 +314,6 @@ pub fn haze_of_snow(speed: f64) -> f64 {
 /// The same for the dust that a wind raises from open dry sand. What rises grows
 /// with U⁴ (1 - Uₜ/U) (Gillette and Passi 1988), and the wind that rises with it
 /// thins it out by U.
-pub fn haze_of_sand(speed: f64) -> f64 {
-    haze_of_sand_with(speed, &Lifts::default())
-}
-/// Same as [`haze_of_sand`], using tuned [`Lifts`].
 pub fn haze_of_sand_with(speed: f64, lifts: &Lifts) -> f64 {
     let starts = lifts.dust;
     let storm = lifts.storm.max(starts + 1.);

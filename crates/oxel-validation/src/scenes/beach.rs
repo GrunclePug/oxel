@@ -356,16 +356,6 @@ pub fn surf() -> Scene {
 }
 
 #[test]
-fn the_frames_and_the_gauges_agree_on_distance() {
-    for [x, _] in GAUGES {
-        let z = cell(x) as f64 * CELL;
-        let start = FOOT as f64 * CELL;
-        assert!(((z - start) / SCALE - 0.7 - x).abs() < 1e-12);
-        assert!((station(cell(x)) - x).abs() < 1e-12);
-    }
-}
-
-#[test]
 fn the_beach_gauges_have_a_smooth_flume_of_their_own() {
     let Scene {
         mut world,

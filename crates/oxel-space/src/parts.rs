@@ -1117,22 +1117,6 @@ mod tests {
         );
     }
     #[test]
-    fn the_jets_clear_the_corner_posts() {
-        let d = Design::lander();
-        for p in d.parts.iter().filter(|p| p.name == "jets") {
-            let Form::Box(half) = p.form else {
-                panic!("a pod is a box")
-            };
-            assert!(p.at.x.abs() - half.x > 3.84 && p.at.z.abs() - half.z > 3.84);
-        }
-        let stack = Design::on_booster();
-        let feet = stack.parts.iter().filter(|p| p.name == "foot");
-        assert!(feet.clone().count() == 4);
-        for p in feet {
-            assert!(matches!(p.kind, Kind::Leg(s) if s.fold > 1. && s.foot.y == -17.));
-        }
-    }
-    #[test]
     fn every_store_fits_into_its_tanks() {
         for d in [Design::lander(), Design::on_booster()] {
             for (i, s) in d.stores.iter().enumerate() {

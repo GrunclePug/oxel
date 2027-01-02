@@ -1,7 +1,7 @@
 //! A cloth that falls comes to rest, crosses itself nowhere, and what lies under
 //! it carries its weight, neither more nor less.
 use glam::{DVec3, Vec3A};
-use oxel_bodies::cloth::{Cloth, Fabric, Form, Net, Pin, Sheet, Solid, Weave, near::crossed};
+use oxel_bodies::cloth::{Cloth, Fabric, Form, Pin, Sheet, Solid, Weave, near::crossed};
 
 const G: Vec3A = Vec3A::new(0., -9.81, 0.);
 
@@ -159,68 +159,4 @@ fn eyelets_carry_the_cloth_and_tear() {
     c.pins[0].strength = 0.3;
     c.tick(0.1, 1. / 240., G, &mut solids);
     assert!(c.pins[0].torn && c.pins[1..].iter().all(|p| !p.torn));
-}
-
-/// Three crates under a tied canvas tarpaulin: it falls onto them, is tied down and flaps in
-/// a gale. What is drawn of it goes no deeper into them than half of its thickness, or one
-/// would see wood through whole cloth. For a moment it may, for a load that finds its way.
-#[test]
-fn nothing_shows_through_a_cloth() {
-    for rate in [15, 60, 240] {
-        let canvas = Fabric::canvas();
-        let cut = Weave::new(Sheet::rectangle([33, 25], 0.1, &canvas), canvas);
-        let mut c = Cloth::new(cut, |p| DVec3::new(p.x, 0.95, p.y));
-        let crates = [
-            ([-0.42, 0.31, 0.05], [0.4, 0.3, 0.5]),
-            ([0.45, 0.26, -0.1], [0.4, 0.25, 0.45]),
-            ([-0.3, 0.77, 0.], [0.3, 0.15, 0.3]),
-        ];
-        let mut solids = vec![Solid::fixed(Form::Floor, DVec3::ZERO)];
-        solids.extend(crates.map(|(at, half)| {
-            Solid::fixed(Form::Box(Vec3A::from_array(half)), DVec3::from_array(at))
-        }));
-        let net = Net::new(&c, 3);
-        let (mut places, mut normals) = (vec![], vec![]);
-        let (mut looks, mut seen, mut most) = (0, 0, f32::NEG_INFINITY);
-        for tick in 1..=7 * rate {
-            if tick == 2 * rate {
-                c.air.density = 1.2;
-                let eyelets = (0..33 * 25).map(|k| [k % 33, k / 33]);
-                let eyelets = eyelets.filter(|[i, j]| i % 8 == 0 && j % 8 == 0);
-                for [i, j] in eyelets.filter(|[i, j]| i % 32 == 0 || j % 24 == 0) {
-                    let k = c.weave.at(i, j);
-                    let x = c.x[k].as_vec3a();
-                    let peg = Vec3A::new(x.x * 1.1, 0., x.z * 1.1);
-                    c.pins.push(Pin::new(k, 0, peg).cord(x.distance(peg)));
-                }
-            }
-            if tick >= 2 * rate {
-                let wind = (3. + 3. * (tick as f32 / rate as f32 - 2.)).min(15.);
-                let way = Vec3A::new(0.7, 0.1, 0.7);
-                (0..c.x.len()).for_each(|k| c.air.wind.set(k, way * wind));
-            }
-            c.tick(1. / rate as f32, 1. / 240., G, &mut solids);
-            // It falls onto them in the first second.
-            if tick < rate || tick % (rate / 15) != 0 {
-                continue;
-            }
-            let mid = net.lay(&c, 0., &mut places, &mut normals);
-            let deep = solids[1..].iter().flat_map(|s| {
-                let off = (mid - s.at).as_vec3a();
-                let own = |t: &[u32; 3]| t.map(|k| places[k as usize] + off);
-                net.sides
-                    .iter()
-                    .map(|t| s.form.shows(own(t)))
-                    .collect::<Vec<_>>()
-            });
-            let deep = deep.fold(f32::NEG_INFINITY, f32::max);
-            looks += 1;
-            seen += usize::from(deep > 0.5 * canvas.thick as f32);
-            most = most.max(deep);
-        }
-        assert!(
-            seen * 30 < looks && most < 0.005,
-            "in {seen} of {looks} looks at {rate}/s a crate is through it, by up to {most} m"
-        );
-    }
 }

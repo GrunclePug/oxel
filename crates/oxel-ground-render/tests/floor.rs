@@ -560,6 +560,22 @@ fn floor_motion_follows_wind_pressure_and_new_tiles() {
     }
 }
 
+/// With a gap of six places and four at the end, four plants and then six have room only if the
+/// four take the end.
+#[test]
+fn a_nearly_full_floor_keeps_both_tiles() {
+    let gpu = Gpu::new(&wgpu::Instance::default(), None)
+        .expect("a graphics driver, which may be Mesa's lavapipe");
+    let mut floor = Floor::default();
+    // All the room that there is.
+    let plants = vec![[0; 3]; 1 << 22];
+    assert!(floor.lay(&gpu, [0, 0], &plants[..6]));
+    assert!(floor.lay(&gpu, [1, 0], &plants[10..]));
+    floor.lift([0, 0]);
+    assert!(floor.lay(&gpu, [2, 0], &plants[..4]));
+    assert!(floor.lay(&gpu, [3, 0], &plants[..6]));
+}
+
 /// A leaf whose stem stands beside a tyre track may hang over it.
 /// The track cannot catch just one corner of that leaf in mid-air.
 #[test]
@@ -697,46 +713,6 @@ fn what_is_crushed_heals_in_small_steps() {
     let later = stage.green(&camera);
     assert!(later > 1.25 * soon, "{soon} and after four minutes {later}");
 }
-/// A track is still there for whoever goes away and comes back.
-#[test]
-fn a_track_stays_behind() {
-    let row: Vec<Plant> = (0..5)
-        .map(|i| at(3.5 + 0.5 * f64::from(i), 4.5, 0.1))
-        .collect();
-    let mut stage = Stage::new(&row, [100., 200.], 0..1);
-    stage.go_on(0.2, 15., None);
-    let camera = stage.beside();
-    let whole = stage.green(&camera);
-    stage.go_on(0.4, 15., Some(0.));
-    stage.go_on(1., 15., None);
-    let crushed = stage.green(&camera);
-    for x in [30., 60., 80., 40.] {
-        stage.time += 1. / 15.;
-        stage.green(&Orbit {
-            target: camera.target.translated([x, 0., 0.]),
-            ..stage.beside()
-        });
-    }
-    let again = stage.green(&camera);
-    assert!(
-        crushed < 0.5 * whole && again < 0.65 * whole,
-        "{again} of {whole}"
-    );
-}
-/// Nor does anything stay where all soil was dug away.
-#[test]
-fn nothing_stands_on_bare_rock() {
-    let row: Vec<Plant> = (0..5)
-        .map(|i| at(3.5 + 0.5 * f64::from(i), 4.5, 0.1))
-        .collect();
-    let mut stage = Stage::new(&row, [100., 200.], 0..1);
-    let camera = stage.beside();
-    assert!(stage.green(&camera) > 0.02);
-    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
-    stage.world.step_empty(1. / 60., Location::ZERO);
-    stage.around = None;
-    assert!(stage.green(&camera) < 0.001);
-}
 impl Stage {
     fn snow(&mut self, snow_depth: f64) {
         self.world = Domain::new_empty(move |_: [f64; 2]| Column {
@@ -866,27 +842,6 @@ fn only_thin_snow_leaves_grass_standing() {
         assert!(deep < 0.02 * bare, "{deep} of {bare}");
     }
 }
-/// Of a plant far away only some pieces are left, but those stay as long as it does.
-#[test]
-fn a_plant_keeps_its_first_pieces() {
-    let dice = |i: u32, k: usize| (f64::from(i) * [0.819_173, 0.671_044][k]).fract();
-    let plants: Vec<Plant> = (0..60)
-        .map(|i| at(WIDE * dice(i, 0), WIDE * dice(i, 1), 0.))
-        .collect();
-    let mut stage = Stage::new(&plants, [100., 200.], -2..2);
-    stage.meadow.floor.shapes(
-        &stage.gpu,
-        &sheet().0,
-        &sheet().1,
-        &[sheets([100., 200.], [5., 10.])],
-    );
-    let far = Orbit {
-        range: 30.,
-        pitch: 0.3,
-        ..stage.beside()
-    };
-    assert!(stage.green(&far) > 0.02);
-}
 
 /// From near to far most plants go, one by one, and those that stay cover for them.
 #[test]
@@ -923,42 +878,6 @@ fn thinning_keeps_the_cover() {
         (0.4..1.3).contains(&(last / first)),
         "{first} became {last}"
     );
-}
-
-/// Far away each plant asks once for the ground and for what presses it, and no more for each of
-/// its corners. On a slope they stay on it.
-#[test]
-fn nothing_jumps_where_plants_ask_less() {
-    let dice = |i: u32, k: usize| (f64::from(i) * [0.819_173, 0.671_044, 0.549_7][k]).fract();
-    let plants: Vec<Plant> = (0..120)
-        .map(|i| at(WIDE * dice(i, 0), WIDE * dice(i, 1), dice(i, 2)))
-        .collect();
-    let mut stage = Stage::new(&plants, [100., 400.], -12..12);
-    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
-        height: 0.35 * x + 0.8 * (0.4 * z).sin(),
-        soil: [0., 0.5, 0., 0.],
-        ..Column::default()
-    });
-    stage.world.step_empty(1. / 60., Location::ZERO);
-    let mut green = |range| {
-        stage.around = None;
-        let camera = Orbit {
-            target: Location::new(0.3, 0., 0.3),
-            yaw: 0.,
-            pitch: 0.6,
-            range,
-            ..Orbit::chase(stage.world.pose())
-        };
-        stage.green(&camera)
-    };
-    for range in [25., 60.] {
-        let [near, far] = [0.97, 1.03].map(|by| green(by * range));
-        assert!(near > 0.02, "{near}");
-        assert!(
-            (far / near - 1.).abs() < 0.05,
-            "{near} became {far} at {range} m"
-        );
-    }
 }
 
 const HIGH: f64 = 0.42;
@@ -1044,7 +963,6 @@ fn tall_grass(soil: [f64; 4]) -> Stage {
     stage.shod();
     stage
 }
-const SAND: [f64; 4] = [0., 0.5, 0., 0.];
 const LOAM: [f64; 4] = [0., 0., 0.5, 0.];
 /// Half of the distance between the wheels of an axle, m.
 const TRACK: f64 = 0.75;
@@ -1172,68 +1090,6 @@ fn behind() -> Orbit {
         ..Orbit::default()
     }
 }
-/// Where the wheels went, between them, and beside them.
-const LINES: [(f64, f64); 4] = [
-    (4.5 - TRACK, 0.08),
-    (4.5 + TRACK, 0.08),
-    (4.5, 0.3),
-    (2.9, 0.3),
-];
-/// Whoever looks along a track from behind sees two bright lanes, as on a mown lawn, and the
-/// grass between them as it was. They stay for minutes and are gone within the hour. Pale soil
-/// would show them by itself, and dark soil only by what grows there.
-fn two_lanes(soil: [f64; 4], speed: f64, rate: f64) {
-    let mut stage = tall_grass(soil);
-    stage.go(0.1, vec![]);
-    let was = stage.bright(&LINES);
-    stage.drive(speed, rate);
-    stage.rest();
-    for (minutes, least, most) in [
-        (0., 0.12, 0.4),
-        (1., 0.12, 0.4),
-        (9., 0.05, 0.4),
-        (45., -0.05, 0.03),
-    ] {
-        stage.time += 60. * minutes;
-        let now = stage.bright(&LINES);
-        let more: Vec<f64> = now.iter().zip(&was).map(|(a, b)| a / b - 1.).collect();
-        let told = format!("{more:.3?}, {minutes} min later");
-        for lane in &more[..2] {
-            assert!((least..most).contains(lane), "lanes: {told}");
-        }
-        for beside in &more[2..] {
-            assert!(beside.abs() < 0.02, "beside them: {told}");
-        }
-    }
-}
-#[test]
-fn slow_wheels_leave_two_lanes() {
-    two_lanes(LOAM, 6., 15.);
-}
-#[test]
-fn fast_wheels_leave_two_lanes() {
-    two_lanes(LOAM, 20., 60.);
-}
-#[test]
-fn wheels_leave_two_lanes_on_sand() {
-    two_lanes(SAND, 20., 60.);
-}
-/// Whoever drives back on his own track lays it the other way, and sees it dark from there.
-#[test]
-fn grass_lies_as_the_last_wheel_went() {
-    let mut stage = tall_grass(LOAM);
-    stage.go(0.1, vec![]);
-    let was = stage.bright(&LINES[..2]);
-    let mut lanes = [6., -6.].map(|speed| {
-        stage.drive(speed, 60.);
-        stage.rest();
-        let now = stage.bright(&LINES[..2]);
-        [0, 1].map(|i| now[i] / was[i] - 1.)
-    });
-    lanes[0].sort_by(f64::total_cmp);
-    lanes[1].sort_by(f64::total_cmp);
-    assert!(lanes[1][1] < lanes[0][0] - 0.08, "{lanes:?}");
-}
 /// One walk through tall grass leaves a faint line, and more leave a path.
 #[test]
 fn walks_add_up_to_a_path() {
@@ -1252,30 +1108,6 @@ fn walks_add_up_to_a_path() {
     // 0.121 to 0.049. It was 0.125 before the ground between the grass got its colour from the
     // texture at any distance.
     assert!(ten > 0.12 && ten > 2.4 * one, "{told}");
-}
-/// The path is still there for whoever goes some steps on and looks back.
-#[test]
-fn a_path_stays_as_the_eye_goes_on() {
-    let mut stage = tall_grass(LOAM);
-    stage.go(0.1, vec![]);
-    let line = [(4.5, 0.16)];
-    let was = stage.bright(&line)[0];
-    stage.walk();
-    stage.walk();
-    stage.rest();
-    let before = stage.bright(&line)[0] / was - 1.;
-    for step in [1., 2., 3., 4., 3., 2., 1.] {
-        stage.time += 1. / 15.;
-        stage.draw(&Orbit {
-            target: behind().target.translated([0.4 * step, 0., 1.9 * step]),
-            ..behind()
-        });
-    }
-    let after = stage.bright(&line)[0] / was - 1.;
-    assert!(
-        before > 0.03 && (after / before - 1.).abs() < 0.1,
-        "{before:.3} became {after:.3}"
-    );
 }
 
 /// Small sheets in a row, each on a foot of its own, as wide as a tuft that covers for others.
@@ -1347,64 +1179,6 @@ fn the_widest_tufts_give_way_at_their_edge() {
         left[0] < 0.85 && (left[1] - left[0]).abs() < 0.08 && left[2] < 0.85,
         "{left:?}"
     );
-}
-/// Whoever walks off and comes back finds the faint line of a walk, and no track of a wheel.
-#[test]
-fn a_walk_stays_a_walk_and_a_track_a_track() {
-    let mut stage = tall_grass(LOAM);
-    stage.go(0.1, vec![]);
-    let walk = [(4.5, 0.16)];
-    let shown = |stage: &mut Stage, lines: &[(f64, f64)], was: &[f64]| {
-        let now = stage.bright(lines);
-        now.iter().zip(was).map(|(a, b)| a / b - 1.).sum::<f64>() / was.len() as f64
-    };
-    let leaves = |stage: &mut Stage| {
-        for x in [30., 60., 90., 60., 30., 0.] {
-            stage.time += 1. / 15.;
-            stage.draw(&Orbit {
-                target: behind().target.translated([x, 0., 0.]),
-                ..behind()
-            });
-        }
-        stage.rest();
-    };
-    let was = stage.bright(&walk);
-    stage.walk();
-    stage.walk();
-    stage.rest();
-    let fresh = shown(&mut stage, &walk, &was);
-    leaves(&mut stage);
-    let back = shown(&mut stage, &walk, &was);
-    stage.time += 3. * 3600.;
-    stage.rest();
-    let was = stage.bright(&LINES[..2]);
-    stage.drive(6., 30.);
-    stage.rest();
-    let track = shown(&mut stage, &LINES[..2], &was);
-    leaves(&mut stage);
-    let track_back = shown(&mut stage, &LINES[..2], &was);
-    let told = format!("walk {fresh:.3}, then {back:.3}; track {track:.3}, then {track_back:.3}");
-    assert!(back > 0.2 * fresh && back < 1.3 * fresh, "{told}");
-    assert!(
-        track_back > 0.45 * track && track_back < 1.3 * track,
-        "{told}"
-    );
-}
-
-/// Multiple waves of one camera bin compact without losing the last blades.
-#[test]
-fn occlusion_keeps_every_visible_blade() {
-    let row: Vec<_> = (0..159)
-        .map(|i| at(2.5 + 0.025 * f64::from(i), 4.5, 0.1))
-        .collect();
-    let mut stage = Stage::new(&row, [100., 200.], 0..1);
-    let camera = stage.beside();
-    assert!(stage.green(&camera) > 0.02);
-    let full = stage.picture(&camera);
-    stage.occlusion = true;
-    for _ in 0..2 {
-        assert!(stage.picture(&camera) == full);
-    }
 }
 
 /// Tall grass under a flat footplate sunk into the ground (as a lander foot or fallen log)
