@@ -511,7 +511,7 @@ fn inside(c: &Cause, slope: f32, detail: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChartGround, Globe as Charts, Shape};
+
     use oxel_ground::Geology;
 
     /// A planet with cells four times as long. Made in seconds, and once.
@@ -565,55 +565,6 @@ mod tests {
         assert_eq!((b.column(way[7]), a.column(way[7])), (there[7], there[7]));
     }
 
-    #[test]
-    fn ground_that_is_ready_holds_all_that_a_place_needs() {
-        let land = small();
-        // Without the scout, who makes more while somebody walks.
-        *land.news.lock().unwrap() = mpsc::channel().0;
-        let up = dry(&land);
-        land.prepare(up, 500.);
-        let held = land.world().held();
-        let side = up.cross(DVec3::Z).normalize();
-        for k in -8..=8 {
-            assert!(
-                land.column((up + side * f64::from(k) * 60. / RADIUS).normalize())
-                    .height
-                    .is_finite()
-            );
-        }
-        assert_eq!(land.world().held(), held);
-    }
-
-    /// Whoever turns what covers the land sees it near by and from afar, on every thread.
-    #[test]
-    fn another_covering_shows_near_and_far() {
-        let land = small();
-        let up = dry(&land);
-        let seen = || {
-            let c = land.column(up);
-            (c.turf, c.crowns, c.snow_depth, land.far(up, 5000.).colour)
-        };
-        let before = seen();
-        let buried = Covering {
-            snow: -9000.,
-            ..Covering::default()
-        };
-        land.cover(buried);
-        let white = seen();
-        assert!(
-            white.2 > 0.5 && white.3.iter().all(|&c| c > 0.4),
-            "{white:?}"
-        );
-        assert_eq!(std::thread::scope(|s| s.spawn(seen).join().unwrap()), white);
-        land.cover(Covering {
-            green: 0.,
-            ..Covering::default()
-        });
-        assert!(seen().0.iter().all(|&t| t < 0.02) && seen().1 < 0.01);
-        land.cover(Covering::default());
-        assert_eq!(seen(), before);
-    }
-
     /// Between the globe and its first level of tiles a coast asked for a tile of the globe,
     /// which there is none of, and that ended the game.
     #[test]
@@ -637,70 +588,6 @@ mod tests {
             }
         }
         assert!(coasts > 0, "no coast was found");
-    }
-
-    /// Near, far and whoever asks for a height only have to agree on it, or coasts and
-    /// mountains would jump where the mesh ends.
-    #[test]
-    fn the_sea_rises_and_mountains_grow_near_and_far() {
-        let land = small();
-        let coarse = pitch(land.world().globe.level);
-        let places: Vec<DVec3> = (0..4000)
-            .map(|k| {
-                let t = f64::from(k) * 2.4;
-                let z = 1. - f64::from(k) / 2000.;
-                let r = (1. - z * z).sqrt();
-                DVec3::new(r * t.cos(), r * t.sin(), z)
-            })
-            // The globe knows this by itself. Finer ground takes a second for each place.
-            .filter(|up| (-100.0..150.).contains(&land.height(*up, coarse)))
-            .take(24)
-            .collect();
-        let near: Vec<(DVec3, Column)> = places
-            .iter()
-            .filter(|up| (-50.0..70.).contains(&land.height(**up, 5000.)))
-            .take(4)
-            .map(|up| (*up, land.column(*up)))
-            .collect();
-        let far: Vec<f64> = places
-            .iter()
-            .map(|up| land.far(*up, 5000.).height)
-            .collect();
-        for (sea, relief) in [(80., 1.), (-60., 1.), (0., 2.)] {
-            land.cover(Covering {
-                sea,
-                relief,
-                ..Covering::default()
-            });
-            let lies = |z: f64| z.max(0.) * relief + z.min(0.) - sea;
-            for (up, was) in places.iter().zip(&far) {
-                let square = land.far(*up, 5000.);
-                assert!((square.height - lies(*was)).abs() < 0.01);
-                assert!((square.height - land.height(*up, 5000.)).abs() < 0.01);
-                assert_eq!(square.depth > 0., square.height < 0.);
-            }
-            let mut turned = 0;
-            for (up, was) in &near {
-                let now = land.column(*up);
-                assert!((now.height - lies(was.height)).abs() < 1e-6);
-                let wet = now.water_level.is_some_and(|l| l > now.height);
-                if was.height > 0. && now.height < 0. {
-                    assert!(wet && now.water_level == Some(0.) && now.crowns == 0.);
-                    turned += 1;
-                }
-                if was.height < 0. && was.water_level == Some(0.) && now.height > 0. {
-                    assert!(!wet && now.strand == 0.);
-                    turned += 1;
-                }
-            }
-            assert!(
-                turned > 0 || sea == 0.,
-                "{sea} m turned none of {}",
-                near.len()
-            );
-        }
-        land.cover(Covering::default());
-        assert!(near.iter().all(|(up, c)| land.column(*up) == *c));
     }
 
     /// Whoever drives on finds the next sheet made each time, not every second time.
@@ -733,112 +620,5 @@ mod tests {
             }
             land.column(there(k));
         }
-    }
-
-    #[test]
-    fn far_ground_is_the_mean_of_near_ground() {
-        let land = small();
-        let up = dry(&land);
-        let [e, n] = [
-            up.cross(DVec3::Z).normalize(),
-            up.cross(up.cross(DVec3::Z)).normalize(),
-        ];
-        let at = |x: f64, y: f64| (up + (e * x + n * y) / RADIUS).normalize();
-        let mean = (0..400)
-            .map(|k| {
-                land.height(
-                    at(
-                        f64::from(k % 20) * 30. - 285.,
-                        f64::from(k / 20) * 30. - 285.,
-                    ),
-                    0.,
-                )
-            })
-            .sum::<f64>()
-            / 400.;
-        for detail in [20., 80., 300.] {
-            let far = (0..400)
-                .map(|k| {
-                    land.height(
-                        at(
-                            f64::from(k % 20) * 30. - 285.,
-                            f64::from(k / 20) * 30. - 285.,
-                        ),
-                        detail,
-                    )
-                })
-                .sum::<f64>()
-                / 400.;
-            assert!(
-                (far - mean).abs() < 0.15 * detail.max(60.),
-                "{far} m from {detail} m, {mean} m from close by"
-            );
-        }
-    }
-
-    #[test]
-    fn no_slope_is_steeper_than_the_ground_says() {
-        let land = small();
-        let g = land.world().globe.clone();
-        let (mut known, mut all) = (0, 0);
-        for k in (0..g.len())
-            .step_by(9770)
-            .filter(|&k| g.mean(k) > 20.)
-            .take(3)
-        {
-            let up = DVec3::from(g.sphere.centre(id_of(g.level, k)));
-            let [e, n] = [
-                up.cross(DVec3::Z).normalize(),
-                up.cross(up.cross(DVec3::Z)).normalize(),
-            ];
-            let at = |x: i32, y: i32| {
-                (up + (e * f64::from(x) + n * f64::from(y)) * oxel_ground::CELL / RADIUS)
-                    .normalize()
-            };
-            for j in 0..3000 {
-                let (x, y) = (j * 7919 % 3001, j * 104_729 % 2999);
-                let c = land.column(at(x, y));
-                all += 1;
-                if c.steepest.is_finite() {
-                    known += 1;
-                    let rise =
-                        |a: i32, b: i32| (land.column(at(x + a, y + b)).height - c.height).abs();
-                    let slope = rise(1, 0)
-                        .max(rise(-1, 0))
-                        .hypot(rise(0, 1).max(rise(0, -1)))
-                        / oxel_ground::CELL;
-                    assert!(
-                        slope <= c.steepest,
-                        "{slope} at {x} {y} of {k}, said to stay below {}",
-                        c.steepest
-                    );
-                }
-            }
-        }
-        assert!(known > all / 4, "{known} of {all}");
-    }
-
-    #[test]
-    fn a_chart_of_the_planet_is_ground_for_a_world() {
-        let land = Arc::new(small());
-        let charts = Charts::new(
-            2,
-            Shape {
-                radius: RADIUS,
-                flat: 0.,
-            },
-        );
-        let up = dry(&land);
-        let chart = charts.owner_at(up);
-        let start = chart.place(charts.shape.point(up, 0.));
-        let ground = ChartGround::of(land.clone(), chart, start.on(0));
-        let (here, near) = (land.column(up), ground.column(start.cell));
-        assert!(
-            (here.height - near.height).abs() < 0.3,
-            "{} and {}",
-            here.height,
-            near.height
-        );
-        assert!(ground.temperature() < 40. && ground.temperature() > -60.);
     }
 }

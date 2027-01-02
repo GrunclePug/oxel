@@ -479,48 +479,6 @@ impl Cloth {
         self.sync_after_link_tear(i, j, axis);
         true
     }
-    /// Tears every intact link whose midpoint lies within `radius` (m) of `world_point`.
-    /// Returns the number of links broken.
-    pub fn tear_at(&mut self, world_point: DVec3, radius: f64) -> usize {
-        if !(radius > 0. && radius.is_finite()) {
-            return 0;
-        }
-        let r2 = radius * radius;
-        let [nu, nv] = self.weave.sheet.size;
-        let [cu, cv] = self.weave.sheet.cell_count();
-        let mut hits = vec![];
-        for j in 0..nv {
-            for i in 0..cu {
-                let ni = (i + 1) % nu;
-                let (a, b) = (self.weave.at(i, j), self.weave.at(ni, j));
-                if self.weave.area[a] > 0.
-                    && self.weave.area[b] > 0.
-                    && (0.5 * (self.x[a] + self.x[b])).distance_squared(world_point) <= r2
-                {
-                    hits.push((i, j, 0));
-                }
-            }
-        }
-        for j in 0..cv {
-            for i in 0..nu {
-                let nj = (j + 1) % nv;
-                let (a, b) = (self.weave.at(i, j), self.weave.at(i, nj));
-                if self.weave.area[a] > 0.
-                    && self.weave.area[b] > 0.
-                    && (0.5 * (self.x[a] + self.x[b])).distance_squared(world_point) <= r2
-                {
-                    hits.push((i, j, 1));
-                }
-            }
-        }
-        let mut count = 0;
-        for (i, j, axis) in hits {
-            if self.tear_link(i, j, axis) {
-                count += 1;
-            }
-        }
-        count
-    }
     /// Cuts every intact link whose midpoint comes within half a cell of the 3D line
     /// segment `[from, to]`, creating a clean slit across the fabric. Returns links broken.
     pub fn cut_segment(&mut self, from: DVec3, to: DVec3) -> usize {
@@ -835,24 +793,6 @@ impl Cloth {
         self.mid += by;
         self.wake();
         self.revision = self.revision.wrapping_add(1);
-    }
-    /// The bodies come in another order from now on: `to` tells for each of the last tick
-    /// which it is.
-    #[cfg(test)]
-    pub(crate) fn renumber(&mut self, to: &[Option<usize>]) {
-        if self.rest.asleep {
-            self.wake();
-        }
-        self.rests.retain_mut(|r| {
-            let now = to.get(r.body as usize).copied().flatten();
-            now.inspect(|k| r.body = *k as u32).is_some()
-        });
-        let old = std::mem::take(&mut self.rest.gave);
-        for (gave, k) in old.iter().zip(to).filter_map(|(g, k)| Some((*g, (*k)?))) {
-            let all = &mut self.rest.gave;
-            all.resize(all.len().max(k + 1), Default::default());
-            all[k] = gave;
-        }
     }
     /// Like [`Cloth::renumber`], keeping a sleeping cloth asleep when all bodies it was
     /// touching or pinned to remain and no newly listed body is close enough to touch it.
@@ -1972,39 +1912,5 @@ impl Cloth {
             s.speed += s.slide / h;
             s.spin += s.roll / h;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cloth::{Fabric, Sheet};
-
-    /// Something passes far away and is told before the ball that a cloth lies on. The cloth
-    /// keeps its loads on the ball, and does not feel it.
-    #[test]
-    fn who_passes_does_not_take_the_loads_of_others() {
-        let falls = |passes: bool| {
-            let f = Fabric::canvas();
-            let cut = Weave::new(Sheet::rectangle([13, 13], 0.1, &f), f);
-            let mut cloth = Cloth::new(cut, |p| DVec3::new(p.x, 0.52, p.y));
-            let ball = Solid::fixed(Form::Ball(0.5), DVec3::ZERO);
-            let far = Solid::fixed(Form::None, DVec3::X * 50.);
-            let mut push = vec![];
-            for tick in 0..90 {
-                let there = passes && (30..60).contains(&tick);
-                match tick {
-                    30 if passes => cloth.renumber(&[Some(1)]),
-                    60 if passes => cloth.renumber(&[None, Some(0)]),
-                    _ => {}
-                }
-                let all = if there { &[&far, &ball][..] } else { &[&ball] };
-                let mut all: Vec<Solid> = all.iter().map(|s| (*s).clone()).collect();
-                cloth.tick(1. / 60., 1. / 240., Vec3A::Y * -9.81, &mut all);
-                push.push(all.last().unwrap().push);
-            }
-            (cloth.x, push)
-        };
-        assert!(falls(true) == falls(false));
     }
 }

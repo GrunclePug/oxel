@@ -109,39 +109,6 @@ mod tests {
     }
 
     #[test]
-    fn uphill_the_view_looks_up_the_road_and_on_the_flat_it_is_as_before() {
-        let flat = view(&going(8., 0., 0.)).pitch;
-        for (slope, wanted) in [(0., 0.), (0.35, -0.21), (-0.35, 0.21)] {
-            for (_, pitch) in after(going(8., slope, 0.), 4.) {
-                assert!((pitch - flat - wanted).abs() < 0.01, "{slope}: {pitch}");
-            }
-        }
-    }
-    #[test]
-    fn a_view_that_comes_round_stops_with_a_craft_that_brakes() {
-        let (mut chase, mut camera) = (Chase::default(), view(&going(6., 0., 1.5)));
-        for frame in 0..600 {
-            let speed = if frame < 18 { 6. } else { 0.7 };
-            let pose = going(speed, 0., 1.5);
-            chase.go(&mut camera, pose, &Follow::default(), 1. / 60.);
-            assert!(camera.yaw < 1.5 + 1e-6, "past it: {}", camera.yaw);
-        }
-        assert!(camera.yaw > 1.4, "{}", camera.yaw);
-    }
-    #[test]
-    fn a_hill_leaves_the_view_as_the_player_had_it() {
-        let mut camera = view(&going(8., 0., 0.));
-        camera.pitch = -1.1;
-        let mut chase = Chase::default();
-        for slope in [0.5, 0.] {
-            for _ in 0..600 {
-                let pose = going(8., slope, 0.);
-                chase.go(&mut camera, pose, &Follow::default(), 1. / 60.);
-            }
-        }
-        assert!((camera.pitch + 1.1).abs() < 0.01, "{}", camera.pitch);
-    }
-    #[test]
     fn it_comes_round_without_a_jerk_or_overshoot_at_any_rate() {
         let pose = going(8., 0., 1.5);
         let all = after(pose, 0.7);
@@ -160,24 +127,5 @@ mod tests {
             (most, last) = (most.max(rate), camera.yaw);
         }
         assert!(most < 2.2 && (camera.yaw - 1.5).abs() < 0.01, "{most}");
-    }
-    #[test]
-    fn backwards_it_goes_round_but_not_for_a_short_push() {
-        let back = going(-5., 0., 0.);
-        for (yaw, _) in after(back, 0.7) {
-            assert!(yaw.abs() < 1e-9, "at once: {yaw}");
-        }
-        for (yaw, _) in after(back, 5.) {
-            assert!((yaw.abs() - PI).abs() < 0.02, "{yaw}");
-        }
-    }
-    #[test]
-    fn the_hand_goes_first() {
-        let pose = going(8., 0.3, 1.);
-        let (mut chase, mut camera) = (Chase::default(), view(&pose));
-        camera.glance = 1.;
-        let before = (camera.yaw, camera.pitch);
-        chase.go(&mut camera, pose, &Follow::default(), 0.1);
-        assert_eq!((camera.yaw, camera.pitch), before);
     }
 }

@@ -1192,20 +1192,6 @@ impl Coat {
                 weight(tile.heaps[Stuff::Water as usize][k % TEXELS]) as f32 * self.per(k)
             })
     }
-    /// Amount of clear water, kg/m², if no solids or heat marks
-    /// underneath it need shading. Empty spots have zero water.
-    #[inline]
-    pub fn clear_water(&self, spot: u32) -> Option<f32> {
-        let k = spot as usize;
-        let Some(tile) = self.tiles.get(self.of[k / TEXELS] as usize) else {
-            return Some(0.);
-        };
-        let i = k % TEXELS;
-        if tile.has_solids(i) || tile.sear[i] > 0. {
-            return None;
-        }
-        Some(weight(tile.heaps[Stuff::Water as usize][i]) as f32 * self.per(k))
-    }
     /// Whether a texel already carries at least its pinned water film.
     #[inline]
     pub fn is_spot_beaded(&self, spot: u32) -> bool {
@@ -1365,54 +1351,6 @@ impl Coat {
                     free,
                 },
             );
-        }
-    }
-    /// Read all visual channels for a texel with a single tile lookup.
-    #[inline]
-    pub fn spot_visual(&self, spot: u32) -> SpotVisual {
-        let k = spot as usize;
-        let Some(tile) = self.tiles.get(self.of[k / TEXELS] as usize) else {
-            return SpotVisual::Empty;
-        };
-        let i = k % TEXELS;
-        let sear = tile.sear[i];
-        if !tile.has_solids(i) && sear <= 0. {
-            let w = weight(tile.heaps[Stuff::Water as usize][i]);
-            return if w == 0 {
-                SpotVisual::Empty
-            } else {
-                SpotVisual::ClearWater(w as f32 * self.per(k))
-            };
-        }
-        let stock = tile.stock(i, self.per(k));
-        if stock.mass() <= 0. && sear <= 0. {
-            return SpotVisual::Empty;
-        }
-        let (deep, free) = if tile.stale >> i & 1 == 0 && !tile.warmer {
-            let s = tile.states[i];
-            (s.deep, s.free)
-        } else {
-            let s = stock.state(&self.base, &self.habits, 0.);
-            (s.deep, s.free)
-        };
-        SpotVisual::Coated {
-            stock,
-            sear,
-            deep,
-            free,
-        }
-    }
-    /// Whether a texel holds neither matter nor thermal sear.
-    #[inline]
-    pub fn is_spot_empty(&self, spot: u32) -> bool {
-        let (place, i) = (spot as usize / TEXELS, spot as usize % TEXELS);
-        match self.of[place] {
-            NONE => true,
-            t => {
-                let tile = &self.tiles[t as usize];
-                let any = tile.heaps.iter().fold(0u32, |acc, h| acc | h[i]);
-                any == 0 && tile.sear[i] <= 0.
-            }
         }
     }
     /// Let skin heat in K leave permanent thermal marks over `dt` seconds. Above 700 K

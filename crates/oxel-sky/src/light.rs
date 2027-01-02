@@ -1,6 +1,5 @@
 //! Light on its way through the air: what arrives at the ground, how the air
 //! glows, and how much of each colour it scatters.
-use crate::air::SIGMA;
 use crate::gas::{Mix, R};
 use std::f64::consts::PI;
 
@@ -133,10 +132,6 @@ impl Light {
         let faces: f64 = (0..3).map(|k| normal[k] * self.sun[k]).sum();
         let straight = if self.sun[1] > 0. { faces.max(0.) } else { 0. };
         lit * self.beam * straight + open * self.sky + (1. - open) * bright * self.level()
-    }
-    /// Infrared on the same slope, whose other view is ground as warm as it is.
-    pub fn glow_on(&self, open: f64, ground: f64) -> f64 {
-        open * self.glow + (1. - open) * SIGMA * ground.powi(4)
     }
     pub(crate) fn mix(&self, to: &Self, s: f64) -> Self {
         let mix = |a: f64, b: f64| a + (b - a) * s;

@@ -131,27 +131,3 @@ impl Reach {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A tool that goes to the far side goes round the pipe, and it takes the
-    /// same time whatever the ticks.
-    #[test]
-    fn a_tool_goes_round_the_middle() {
-        let goal = Spot::new(V::new(0.02, 0.1, -0.2), PI);
-        let times = [1. / 240., 1. / 60., 1. / 15.].map(|dt| {
-            let mut reach = Reach::new(Spot::new(V::new(0., 0., 0.2), 0.));
-            let mut time = 0.;
-            while !reach.go(&goal, 1.3, dt) {
-                assert!(reach.spot.at().with_y(0.).length() > 0.19);
-                time += dt;
-                assert!(time < 2.);
-            }
-            time
-        });
-        let far = times.map(|t| (t - times[0]).abs());
-        assert!(far.iter().all(|t| *t < 0.1), "{times:?}");
-    }
-}

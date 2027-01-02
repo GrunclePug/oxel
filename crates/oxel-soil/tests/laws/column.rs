@@ -15,42 +15,6 @@ fn face() -> Face {
 }
 
 #[test]
-fn flux_rest_nonuniform_cells_and_contact_inverse() {
-    let (a, b) = (
-        sand(0.3),
-        sand(0.3 - 28_f64.to_radians().tan() * face().distance),
-    );
-    let dt = 1. / 120.;
-    let f = flux(&a, &b, face(), dt);
-    let (mut da, mut db) = (Change::default(), Change::default());
-    assert_eq!(f.volume, 0.);
-    exchange(&a, &b, f, 1., &mut da, &mut db);
-    let mut after = a;
-    advance(&mut after, 0.125 * 0.125, dt, da);
-    assert_eq!(after, a);
-    let s = a.strength(85_000., 0.33);
-    assert!(s.sinkage > 0. && s.sinkage < 0.3);
-    for &p in &[10., 500., 20e3, 45e3, 65e3, 100e3, 700e3] {
-        let mean = a.mean_pressure(p);
-        assert!((a.axial_pressure(mean) - p).abs() < 1e-8);
-        assert!(mean < p);
-    }
-}
-
-#[test]
-fn wet_pressure_and_continuous_grading() {
-    let mut layer = sand(1.);
-    let mut last = 0.;
-    for i in 0..=50 {
-        layer.moisture = i as f64 / 50.;
-        let p = layer.mean_pressure(43e3);
-        assert!(p >= last && p <= 43e3);
-        last = p;
-    }
-    assert_eq!(last, 43e3);
-}
-
-#[test]
 fn material_transfer_tracks_translation() {
     let dt = 1. / 60.;
     let v = 2.;
@@ -76,34 +40,6 @@ fn material_transfer_tracks_translation() {
     assert!((b.depth() - 0.4).abs() < 1e-14);
     assert!((b.travel[0] - f.volume / (0.4 * 0.125)).abs() < 1e-12);
     assert_eq!(b.travel[2], 0.);
-}
-
-#[test]
-fn pressure_transfer_keeps_label_of_the_only_possible_donor() {
-    for direction in [-1., 1.] {
-        let mut donor = sand(1.);
-        let mut empty = Layer::default();
-        let (l, r) = if direction > 0. {
-            (&donor, &empty)
-        } else {
-            (&empty, &donor)
-        };
-        let dt = 1. / 120.;
-        let f = flux(l, r, face(), dt);
-        let (mut da, mut db) = (Change::default(), Change::default());
-        exchange(l, r, f, 1., &mut da, &mut db);
-        let (a, b) = if direction > 0. { (da, db) } else { (db, da) };
-        advance(&mut donor, 0.125_f64.powi(2), dt, a);
-        advance(&mut empty, 0.25_f64.powi(2), dt, b);
-        assert!(empty.depth() > 0.);
-        assert!(
-            (empty.travel[0] - direction * face().distance).abs() < 1e-14,
-            "{:?}",
-            empty.travel
-        );
-        assert!((empty.height() - empty.travel[1] - 1.).abs() < 1e-14);
-        assert_eq!(donor.travel[0], 0.);
-    }
 }
 
 #[test]

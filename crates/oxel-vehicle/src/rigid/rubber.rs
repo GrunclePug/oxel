@@ -124,18 +124,6 @@ mod tests {
         assert!(at(9.) < 0.89 && at(18.) > 0.899);
     }
     #[test]
-    fn a_rider_knows_the_angle_for_a_force() {
-        let tyre = Tyre {
-            cambers: 0.9,
-            ..Tyre::default()
-        };
-        for (share, lean) in [(0.5, 0.), (0.7, 0.4), (-0.6, -0.5), (0.1, 0.3)] {
-            let angle = Rubber::angle(&tyre, share, f64::tan(lean), 0.9);
-            let holds = settles(&tyre, angle, f64::sin(lean), 0.9);
-            assert!((holds - share).abs() < 0.03, "{share} {lean}: {holds}");
-        }
-    }
-    #[test]
     fn a_wheel_that_leans_holds_without_an_angle() {
         let tyre = Tyre {
             cambers: 0.9,

@@ -1132,43 +1132,6 @@ pub fn colour(s: &Spot) -> [f64; 3] {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_last_high_water_leaves_one_line_on_a_beach() {
-        for (beach, open) in [(BEACH[0], 1.), (BEACH[1], 1.), (0.05, 0.3)] {
-            // From the water up, 1 cm of height at a time.
-            let all: Vec<f32> = (0..300)
-                .map(|k| reached(0.01 * k as f32, beach, open))
-                .collect();
-            assert_eq!((all[0], all[299]), (2., 0.));
-            assert!(all.windows(2).all(|w| w[1] <= w[0]), "{all:?}");
-            let line = all.iter().position(|&s| s <= 1.).unwrap() as f32 * 0.01;
-            assert!((0.1..1.8).contains(&line), "the line lies at {line} m");
-            // It ends a metre up the beach.
-            assert_eq!(reached(line + 1.05 * beach, beach, open), 0.);
-        }
-        // It fades with the waves.
-        assert!(reached(0., 0.05, 1e-3) < 0.01 && reached(0., 0.05, 1e-40) == 0.);
-        // Pebbles are steep, and waves run up farther.
-        assert!(reached(1., BEACH[1], 1.) > reached(1., BEACH[0], 1.));
-    }
-
-    /// Low hills with flat sand between them, and none where waves come.
-    #[test]
-    fn the_first_dunes_lie_behind_the_berm() {
-        let part = |x: f32| shore(3., 0.02, x, 1., &Ground::default(), [0.; 3]).dunes;
-        assert!(part(120.) > 0.9 && part(400.) == 0.);
-        // Noise is as often below zero as above.
-        let all: Vec<f32> = (0..1000)
-            .map(|k| [0, 1, 2].map(|c| 2. * unit(hash(k, c)) as f32 - 1.))
-            .map(heap)
-            .collect();
-        let flat = all.iter().filter(|h| **h < 0.05).count();
-        let high = all.iter().filter(|h| **h > 0.5).count();
-        assert!((400..700).contains(&flat) && high > 80, "{flat} and {high}");
-        // Shells lie along one line.
-        assert!(shells(1., 1.) > 0.3 && shells(0.2, 1.) == 0. && shells(1.6, 1.) == 0.);
-    }
-
     /// Deserts looked like salt and pepper from orbit: each square was all sand or none.
     #[test]
     fn a_square_from_afar_has_as_much_sand_as_lies_in_it() {

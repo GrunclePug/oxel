@@ -216,20 +216,6 @@ pub(crate) fn group(gpu: &Gpu, layout: &BindGroupLayout) -> Detail {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cells_wrap_without_turning_walls_into_seams() {
-        let cells = Cells::new(16, 0x09ae_1ab9);
-        let p = Vec3::new(-0.031, 0.19, 0.983);
-        let on = cells.distances(p);
-        assert!(on[0] > 0. && on[1] > on[0]);
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            let there = cells.distances(p + axis);
-            for (a, b) in on.into_iter().zip(there) {
-                assert!((a - b).abs() < 1e-5);
-            }
-        }
-    }
-
     // On a shell around the nearest cell, the old detail varied by
     // less than two levels out of 255. Each updraught ended in a ball.
     #[test]

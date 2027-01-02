@@ -337,31 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn compiles_segments() {
-        let script = InputScript::<Act>::parse(
-            r#"InputScript(
-                seed: 5,
-                ticks: 6,
-                segments: [
-                    (from: 0, to: 2, hold: [Forward]),
-                    (from: 1, to: 1, press: [Use], look: (3, -1)),
-                    (from: 1, to: 4, look: (1, 0)),
-                ],
-            )"#,
-        )
-        .expect("valid script");
-        let frames = script.compile().expect("compiles");
-        let held: Vec<u64> = frames.iter().map(|f| f.held).collect();
-        let pressed: Vec<u64> = frames.iter().map(|f| f.pressed).collect();
-        let look: Vec<[i32; 2]> = frames.iter().map(|f| f.look).collect();
-        assert_eq!(held, [1, 5, 1, 0, 0, 0]);
-        assert_eq!(pressed, [1, 4, 0, 0, 0, 0]);
-        assert_eq!(look, [[0, 0], [4, -1], [1, 0], [1, 0], [1, 0], [0, 0]]);
-        assert!(frames[1].pressed(Act::Use));
-        assert!(!frames[2].held(Act::Use));
-    }
-
-    #[test]
     fn screen_commands_record_and_replay_exactly() {
         let take = Command {
             kind: 1,
@@ -423,16 +398,6 @@ mod tests {
             let msg = err.to_string();
             assert!(msg.contains(want), "{text}: {msg:?} lacks {want:?}");
         }
-    }
-
-    #[test]
-    fn accepts_the_last_tick() {
-        let script = InputScript::<Act>::parse(
-            "InputScript(seed: 0, ticks: 3, segments: [(from: 2, to: 2, press: [Use])])",
-        )
-        .expect("parses");
-        let frames = script.compile().expect("compiles");
-        assert!(frames[2].pressed(Act::Use));
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

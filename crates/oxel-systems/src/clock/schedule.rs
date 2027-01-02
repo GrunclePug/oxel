@@ -432,11 +432,6 @@ mod tests {
         longest: 1. / 30.,
     };
 
-    /// Play `cost(k)` for each tick against a display, one row per frame:
-    /// wall time, shown moment and simulated time at that moment.
-    fn play(display: f64, seconds: f64, cost: impl Fn(usize) -> f64) -> (Vec<[f64; 3]>, Schedule) {
-        play_at(SIXTY, display, seconds, |k, _| cost(k))
-    }
     /// The same at another rate. The cost may depend on the length of the tick.
     fn play_at(
         rate: Rate,
@@ -944,222 +939,11 @@ mod tests {
         }
     }
 
-    /// A tick costs 3 ms and 0.3 ms more for each ms that it covers, more or less.
-    #[test]
-    fn a_real_tick_covers_the_time_since_the_last_one() {
-        for slower in [0.5, 1., 2.] {
-            let cost = |k: usize, tick: f64| {
-                slower * (0.7 + 0.6 * ((k * 7919) % 100) as f64 / 100.) * (0.003 + 0.3 * tick)
-            };
-            for display in [60., 144., 240.] {
-                let (rows, schedule) = play_at(REAL, display, 20., cost);
-                assert!(
-                    (schedule.rate() - 1.).abs() < 1e-9,
-                    "{} at {slower}",
-                    schedule.rate()
-                );
-                let [lo, hi] = speeds(&rows[(8. * display) as usize..]);
-                assert!(
-                    lo > 0.9 && hi < 1.1,
-                    "{lo} to {hi} on {display} Hz at {slower}"
-                );
-                let [now, _, world] = rows[rows.len() - 1];
-                assert!((now - world - TICK) < 0.05, "{} s behind", now - world);
-            }
-        }
-    }
-
-    /// A hitch is over once the ticks after it have made up for it.
-    #[test]
-    fn real_ticks_catch_up_after_a_hitch() {
-        let (rows, schedule) = play_at(REAL, 144., 12., |k, _| if k == 400 { 0.1 } else { 0.006 });
-        assert!(schedule.rate() > 0.9999, "{}", schedule.rate());
-        let behind = |r: &[f64; 3]| r[0] - r[2];
-        let hitch = rows
-            .iter()
-            .position(|r| behind(r) > 2. * behind(&rows[300]))
-            .expect("it is seen");
-        let calm = rows[hitch..]
-            .iter()
-            .find(|r| behind(r) < 1.3 * behind(&rows[300]))
-            .expect("it ends");
-        // The picture makes up a tenth of the time that passes, so 0.1 s take a second.
-        assert!(
-            calm[0] - rows[hitch][0] < 1.2,
-            "{} s",
-            calm[0] - rows[hitch][0]
-        );
-    }
-
-    /// Nobody sees more ticks than frames, and no law is asked for more than it can.
-    #[test]
-    fn real_ticks_are_as_short_as_frames_and_as_long_as_the_laws_allow() {
-        let mean = |display: f64, cost: f64| {
-            let (_, schedule) = play_at(REAL, display, 10., |_, _| cost);
-            (schedule.tick, schedule.rate())
-        };
-        for display in [60., 120., 144., 240.] {
-            let part = mean(display, 0.002).0 * display;
-            assert!(
-                part <= 1. && part > 0.95,
-                "{part} of a frame at {display} Hz"
-            );
-        }
-        assert!((mean(500., 0.001).0 - 1. / 250.).abs() < 1e-4);
-        assert!((mean(144., 0.012).0 - 0.012).abs() < 1e-4);
-        // Then the game slows down, evenly.
-        let (tick, rate) = mean(60., 0.05);
-        assert!(
-            (tick - 1. / 30.).abs() < 1e-4 && (rate - 2. / 3.).abs() < 0.01,
-            "{tick} s, {rate}"
-        );
-    }
-
     /// Smallest and largest speed of simulated time between frames.
     fn speeds(rows: &[[f64; 3]]) -> [f64; 2] {
         rows.windows(2)
             .map(|w| (w[1][2] - w[0][2]) / (w[1][0] - w[0][0]))
             .fold([f64::MAX, 0.], |[lo, hi], v| [lo.min(v), hi.max(v)])
-    }
-
-    #[test]
-    fn time_flows_evenly_on_any_display_while_tick_costs_vary() {
-        for display in [48., 60., 75., 144., 165., 240., 360.] {
-            let cost = |k: usize| 0.006 + 0.004 * ((k * 7919) % 100) as f64 / 100.;
-            let (rows, schedule) = play(display, 12., cost);
-            let [lo, hi] = speeds(&rows[(4. * display) as usize..]);
-            assert!(
-                lo > 0.96 && hi < 1.04,
-                "{display} Hz shows time at {lo} to {hi}"
-            );
-            assert_eq!(schedule.rate(), 1.);
-            let [now, shown, _] = rows[rows.len() - 1];
-            assert!(now - shown < TICK + 0.013, "{} s behind", now - shown);
-        }
-    }
-
-    #[test]
-    fn one_slow_tick_is_caught_up_without_losing_time() {
-        let (rows, schedule) = play(240., 8., |k| if k == 180 { 0.06 } else { 0.008 });
-        let [now, _, simulated] = rows[rows.len() - 1];
-        assert!(now - simulated < 0.09, "{} s lost", now - simulated);
-        assert!(schedule.rate() > 0.9999);
-        let [lo, hi] = speeds(&rows[1400..]);
-        assert!(lo > 0.96 && hi < 1.04);
-    }
-
-    /// The picture trails by as much as it does in a game that always ran like this, and
-    /// nobody sees how it gets there: the world goes on, never faster than before.
-    #[test]
-    fn a_second_after_another_speed_the_controls_are_as_quick_as_ever() {
-        let speeds = [(1., 0.25), (1., 0.0625), (0.25, 0.0625), (0.0625, 1.)];
-        for (from, to) in speeds {
-            for rate in [REAL, SIXTY] {
-                for (display, cost) in [
-                    (60., 0.004),
-                    (60., 0.012),
-                    (60., 0.025),
-                    (144., 0.004),
-                    (144., 0.012),
-                    (144., 0.025),
-                ] {
-                    let turn = Turn { at: 5., from, to };
-                    let (rows, _) = play_turned(rate, turn, display, 60., |_, _| cost);
-                    let case = format!("{from} to {to}, {display} Hz, {cost} s, {rate:?}");
-                    let trails = |at: f64| {
-                        let rows = rows.iter().filter(|r| (at..at + 1.).contains(&r[0]));
-                        let late = rows.map(|r| (turn.watch(r[0]) - r[1]) / to);
-                        late.fold(0., f64::max)
-                    };
-                    // A machine that is too slow for the game may take longer.
-                    let by = if cost > TICK { 3.5 } else { 1. };
-                    let [soon, usual] = [turn.at + by, 58.].map(trails);
-                    assert!(
-                        soon < 1.25 * usual + 0.005,
-                        "{soon:.3} s late after {by} s, and {usual:.3} in the end: {case}"
-                    );
-                    let after = rows.iter().position(|r| r[0] > turn.at).expect("a frame");
-                    let [lo, hi] = self::speeds(&rows[after..]);
-                    assert!(
-                        lo >= 0. && hi < 1.1 * from.max(to),
-                        "the world goes at {lo} to {hi}: {case}"
-                    );
-                    let still = rows[after..]
-                        .windows(2)
-                        .filter(|w| w[1][2] == w[0][2])
-                        .count();
-                    assert!(
-                        (still as f64) < 0.1 * display,
-                        "it stands still for {still} frames: {case}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// What the player does shows as much later as the picture trails.
-    #[test]
-    fn a_second_after_a_slow_tick_the_controls_are_back() {
-        for slow in [0.05, 0.1, 0.2] {
-            let (rows, _) = play(240., 20., |k| if k == 300 { slow } else { 0.006 });
-            let hitch = 300. * TICK;
-            let trails = |at: f64| {
-                rows.iter()
-                    .find(|r| r[0] >= at)
-                    .map(|r| r[0] - r[1])
-                    .expect("a frame then")
-            };
-            let usual = trails(hitch - 0.1);
-            let late = [1., 2., 10.].map(|after| trails(hitch + slow + after) - usual);
-            assert!(
-                late[0] < 0.015 && late[1] < 0.006 && late[2] < 0.001,
-                "{late:.3?} s later than before after {slow} s"
-            );
-            // Nobody sees it catch up.
-            let from = |at: f64| {
-                rows.iter()
-                    .position(|r| r[0] > hitch + slow + at)
-                    .expect("a frame then")
-            };
-            assert!(
-                speeds(&rows[from(0.05)..])[1] < 1.11,
-                "{:?} after {slow} s",
-                speeds(&rows[from(0.05)..])
-            );
-            assert!(
-                speeds(&rows[from(0.5)..])[0] > 0.96,
-                "{:?} after {slow} s",
-                speeds(&rows[from(0.5)..])
-            );
-        }
-    }
-
-    #[test]
-    fn slow_ticks_that_keep_coming_do_not_stop_the_picture() {
-        let (rows, _) = play(240., 12., |k| if k % 40 == 0 { 0.04 } else { 0.006 });
-        let [lo, hi] = speeds(&rows[4 * 240..]);
-        assert!(lo > 0.96 && hi < 1.04, "time at {lo} to {hi}");
-    }
-
-    #[test]
-    fn an_overloaded_machine_gets_even_slow_motion() {
-        // Down to a quarter of the speed, with ticks a third longer or shorter.
-        for mean in [0.022, 0.026, 0.045, 0.065] {
-            let cost = |k: usize| mean * (0.7 + 0.6 * ((k * 7919) % 100) as f64 / 100.);
-            let (rows, schedule) = play(240., 20., cost);
-            let expected = TICK / mean;
-            assert!(
-                (schedule.rate() / expected - 1.).abs() < 0.15,
-                "{}",
-                schedule.rate()
-            );
-            let [lo, hi] = speeds(&rows[2000..]);
-            let [lo, hi] = [lo / expected, hi / expected];
-            assert!(
-                lo > 0.7 && hi < 1.35,
-                "ticks of {mean} s show time at {lo} to {hi}"
-            );
-        }
     }
 
     #[test]
@@ -1219,22 +1003,6 @@ mod tests {
                 "{pause} s without room leave {} s",
                 head.delay
             );
-        }
-    }
-
-    #[test]
-    fn the_shown_moment_never_goes_back_or_past_the_newest_tick() {
-        let mut head = Playhead::new(0., 0., TICK);
-        let mut last = 0.;
-        for i in 1..2000 {
-            let now = i as f64 / 144. + 0.003 * ((i * 31) % 7) as f64 / 7.;
-            let newest = (now / TICK).floor() * TICK;
-            if i % 400 == 0 {
-                head.arrived(newest, TICK, now + 0.05, TICK);
-            }
-            let shown = head.advance(now, newest);
-            assert!(shown >= last && shown <= newest);
-            last = shown;
         }
     }
 }

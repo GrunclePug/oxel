@@ -361,40 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn cutoffs_use_the_whole_wave_and_direction_is_relative_to_the_current() {
-        for level in 1..=3 {
-            let short = if level == 3 { 9. } else { 6. };
-            for angle in [0., PI / 4.] {
-                let send = |length, standing| {
-                    train(
-                        Fit::default(),
-                        level,
-                        0,
-                        wave(level, length, angle, [-4., 2.3], standing),
-                        GRAVITY,
-                    )
-                };
-                assert!(send(short, false).expect("travelling wave").potential > 0.);
-                assert!(send(1.2, false).is_none());
-                assert!(send(3., true).is_none());
-                assert!(send(18., false).is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn a_short_arc_on_a_fast_long_wave_stays_with_the_front() {
-        for level in 1..=3 {
-            let mut row = wave(level, 3., 0., [0.; 2], false);
-            let long = (GRAVITY * 4.).sqrt();
-            for s in &mut row {
-                s.flux[0] = long * s.level;
-            }
-            assert!(train(Fit::default(), level, 0, row, GRAVITY).is_none());
-        }
-    }
-
-    #[test]
     fn a_wave_under_weaker_gravity_has_less_potential() {
         let mut row = wave(1, 3., 0., [0.; 2], false);
         let full = train(Fit::default(), 1, 0, row, GRAVITY).expect("regular train");

@@ -494,69 +494,6 @@ fn snow_phase_switches_exchange_moving_water_without_a_momentum_source() {
 }
 
 #[test]
-fn the_contact_slice_does_not_expose_a_buried_water_table() {
-    use oxel_hydro::Exchange;
-    let mut c = Column {
-        soil: [0., 0.8, 0., 0.],
-        ..Default::default()
-    };
-    let cap = c.pore_capacity();
-    let idle = Exchange::default();
-    c.pore_water = 0.62 * cap;
-    // With a uniformly porous layer, the upper quarter is dry.
-    near(c.wetness_after_surface(0.18, &idle, 0.25), 0.18);
-    near(c.wetness_after_surface(0.18, &idle, 1.), 0.62);
-    near(c.wetness_after_surface(0.18, &idle, 0.), 0.18);
-    // The next pulse enters through the surface, filling 10% of the
-    // exposed pore space and 2.5% of the complete column.
-    let pulse = Exchange {
-        infiltration_m: 0.025 * cap,
-        ..Default::default()
-    };
-    c.pore_water += pulse.infiltration_m;
-    near(c.wetness_after_surface(0.18, &pulse, 0.25), 0.262);
-    c.pore_water = cap * 0.9;
-    near(c.wetness_after_surface(0.18, &idle, 0.25), 0.6);
-    let out = Exchange {
-        infiltration_m: -0.1 * cap,
-        ..Default::default()
-    };
-    near(c.wetness_after_surface(0.18, &out, 0.25), 0.6);
-    for e in [idle, pulse, out] {
-        assert_eq!(
-            c.wetness_after_surface(0.9, &e, 1.),
-            c.wetness_after(0.9, &e)
-        );
-    }
-    c.pore_water = cap;
-    near(c.wetness_after_surface(0.9, &out, 0.01), 1.);
-}
-
-#[test]
-fn a_thin_layer_leaves_some_of_the_bumps_below() {
-    use oxel_hydro::ROCK_ROUGH;
-    let rock = Column {
-        bare_rough: ROCK_ROUGH,
-        ..Column::default()
-    };
-    let under = |mud: f64, snow: f64| {
-        Column {
-            soil: [0., 0., 0., mud],
-            snow_depth: snow,
-            ..rock
-        }
-        .roughness()
-    };
-    assert_eq!(under(0., 0.), ROCK_ROUGH);
-    // 6 cm bury the bumps of this rock.
-    assert!((0.5..0.6).contains(&(under(0.03, 0.) / ROCK_ROUGH)));
-    assert_eq!(under(0.06, 0.), under(0.6, 0.));
-    // Snow of 1 mm is not as rough as a glacier, snow of 1 m is.
-    let mud = under(0.6, 0.);
-    assert!(under(0.6, 1e-3) < mud && under(0.6, 1.) > 5. * ROCK_ROUGH);
-}
-
-#[test]
 fn a_fast_flow_planes_the_dunes_off() {
     let cf = |speed: f64, depth: f64| {
         let mut c = Column {

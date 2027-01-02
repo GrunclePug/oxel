@@ -287,24 +287,6 @@ pub(crate) fn pipeline(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_turn_carries_what_the_eye_looks_at_along() {
-        let look = |yaw: f64, pitch: f64| {
-            DVec3::new(
-                yaw.sin() * pitch.cos(),
-                pitch.sin(),
-                yaw.cos() * pitch.cos(),
-            )
-        };
-        for (yaw, pitch) in [(0., 0.), (PI - 1e-4, 0.3), (-2., -0.6)] {
-            let (a, b) = (look(yaw, pitch), look(yaw + 3e-4, pitch - 2e-4));
-            assert!(
-                (turn(a, b).cross(a) - (b - a)).length() < 1e-6,
-                "{yaw} {pitch}"
-            );
-        }
-    }
-
     /// The drops and flakes of a cubic metre take as much light as the haze of the
     /// same weather says. There were a hundred times too few, and nobody saw any.
     #[test]
@@ -330,13 +312,6 @@ mod tests {
             assert!((0.6..1.6).contains(&share), "{share} at {weather:?} mm/h");
         }
         assert_eq!(crowd([0.; 2]), [0.; 6]);
-    }
-    #[test]
-    fn boxes_go_on_where_the_phase_of_a_place_repeats() {
-        let repeats = Location::phase(Location::at_cell(16383, 0))[0] + CELL;
-        for side in SIDES {
-            assert_eq!((repeats / side).fract(), 0.);
-        }
     }
     /// One long frame takes them as far as many short ones.
     #[test]

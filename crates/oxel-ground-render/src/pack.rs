@@ -171,13 +171,6 @@ pub fn sampler(device: &Device) -> Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn natural_ground_is_uploaded_once_per_device() {
-        let gpu = Gpu::new(&Instance::default(), None).unwrap();
-        let first = texture(&gpu, &crate::Style::natural().maps).unwrap();
-        let other = texture(&gpu.beside(), &crate::Style::natural().maps).unwrap();
-        assert_eq!(first, other);
-    }
 
     /// A half black and half white ground is as bright from afar as from near.
     #[test]

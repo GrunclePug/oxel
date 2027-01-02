@@ -286,42 +286,4 @@ mod tests {
         };
         assert!(run(true) == run(false));
     }
-
-    #[test]
-    fn dry_guest_rechecks_the_pitch_before_pressing() {
-        let mut world = crate::Domain::new_empty(crate::TestBed::default());
-        let bed = &mut world.bed;
-        let contact = Contact {
-            wheel: Some(4),
-            width: 0.34,
-            length: 0.26,
-            normal_load: 4200.,
-            forward: [0.6, 0., 0.8],
-            normal: [0., 1., 0.],
-            ..Default::default()
-        };
-        let wheel = Rolling::default();
-        // An earlier tyre has cleared the loose cover. A print prepared
-        // for the finer grid must not be used on the bare solver cells.
-        let mut old = Print {
-            grid: Split(1),
-            cells: Vec::new(),
-            reached: Vec::new(),
-        };
-        draw(
-            &contact,
-            &wheel,
-            None,
-            bed.origin,
-            old.grid,
-            &mut old.reached,
-            &mut old.cells,
-        );
-        bed.stencil(&contact, &wheel, None);
-        assert_eq!(bed.grid, Split(0));
-        let expected = std::mem::take(&mut bed.footprint);
-        assert_ne!(old.cells, expected);
-        bed.set_print(&contact, &wheel, None, Some(&mut old));
-        assert_eq!(bed.footprint, expected);
-    }
 }

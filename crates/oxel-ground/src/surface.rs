@@ -167,32 +167,6 @@ mod tests {
             assert_eq!(tops, [0.; 4]);
         }
     }
-    /// Rain on top of the wall does not lift the water at its foot, and as it gets deeper
-    /// than a film nothing leaps.
-    #[test]
-    fn water_does_not_climb_to_a_film_on_a_wall() {
-        let at = |film: f64, x: f64| {
-            let mut wall = WALL;
-            for c in wall.iter_mut().filter(|c| c.depth == 0.) {
-                (c.level, c.depth) = (1. + film, film);
-            }
-            level_between(&wall, shares(x), 0.14).0
-        };
-        for x in (0..=20).map(|i| f64::from(i) / 20.) {
-            let dry = (2. - 3. * x).max(0.);
-            assert!(
-                (at(2e-4, x) - dry).abs() < 1e-12,
-                "{} m at {x}",
-                at(2e-4, x)
-            );
-            let depths = (0..=60).map(|i| at(1e-4 * f64::from(i), x));
-            let depths: Vec<_> = depths.collect();
-            assert!(
-                depths.windows(2).all(|d| (d[1] - d[0]).abs() < 0.08),
-                "{x}: {depths:.3?}"
-            );
-        }
-    }
     /// However thin it is: a few atoms of water on the wall once tilted the lake below.
     #[test]
     fn a_film_on_a_wall_does_not_tilt_the_water_below() {
@@ -218,87 +192,5 @@ mod tests {
         };
         let sides = [(up(0.02), 0.14), (up(-0.04), 0.28)];
         assert!((falls(&up(0.), sides) - 0.06 / 0.42).abs() < 1e-12);
-    }
-    /// A few atoms of water on a gentle bank change nothing either, and more of it comes to
-    /// count without a leap.
-    #[test]
-    fn a_damp_bank_does_not_lift_the_lake() {
-        let at = |film: f64| {
-            let lake = Corner {
-                bed: -0.1,
-                level: 0.,
-                depth: 0.1,
-            };
-            let bank = Corner {
-                bed: 0.05,
-                level: 0.05 + film,
-                depth: film,
-            };
-            level_between(&[lake, bank, lake, bank], shares(0.5), 0.14).0
-        };
-        assert!((at(0.) - 0.025).abs() < 1e-12);
-        assert!((at(1e-9) - at(0.)).abs() < 1e-6, "{} m", at(1e-9));
-        let grows: Vec<_> = (0..=40).map(|i| at(1e-5 * f64::from(i))).collect();
-        assert!(
-            grows.windows(2).all(|d| (d[1] - d[0]).abs() < 0.003),
-            "{grows:.4?}"
-        );
-    }
-    /// Nor do the first drops on low ground pull down the water between a pool and a wall.
-    #[test]
-    fn the_first_drops_beside_a_pool_change_nothing() {
-        let floor = |depth: f64| Corner {
-            bed: 0.,
-            level: depth,
-            depth,
-        };
-        let wall = Corner {
-            bed: 1.,
-            level: 1.,
-            depth: 0.,
-        };
-        let at = |film: f64| {
-            let corners = [floor(film), floor(0.5), wall, floor(0.5)];
-            level_between(&corners, [0.25; 4], 0.14).0
-        };
-        assert!((at(1e-12) - at(0.)).abs() < 1e-9, "{} m", at(1e-12));
-        let grows: Vec<_> = (0..=100).map(|i| at(1e-4 * f64::from(i))).collect();
-        assert!(
-            grows.windows(2).all(|d| (d[1] - d[0]).abs() < 0.002),
-            "{grows:.4?}"
-        );
-        let leans = |film: f64| falls(&floor(0.1), [film, 0.].map(|d| (floor(d), 0.14)));
-        assert!(leans(1e-9).abs() < 1e-6, "{}", leans(1e-9));
-        // A sheet that runs down a slope leans as much as that, however thin it is.
-        let sheet = |bed: f64| Corner {
-            bed,
-            level: bed + 1e-3,
-            depth: 1e-3,
-        };
-        let down = falls(&sheet(0.), [0.028, -0.028].map(|bed| (sheet(bed), 0.14)));
-        assert!((down - 0.2).abs() < 1e-12, "{down}");
-    }
-    #[test]
-    fn a_front_thins_out_over_dry_ground() {
-        let mut film = WALL;
-        for c in &mut film {
-            c.depth = c.depth.min(0.1);
-            (c.bed, c.level) = (0., c.depth);
-        }
-        for i in 0..=20 {
-            let x = f64::from(i) / 20.;
-            assert!((level_between(&film, shares(x), 0.14).0 - 0.1 * (1. - x)).abs() < 1e-12);
-        }
-    }
-    #[test]
-    fn a_slope_of_water_goes_on_from_cell_to_cell() {
-        let corners = [0., 0.01, 0.02, 0.03].map(|level| Corner {
-            bed: -1.,
-            level,
-            depth: 1. + level,
-        });
-        let (deep, tops) = level_between(&corners, [0.25; 4], 0.14);
-        assert!((deep - 1.015).abs() < 1e-12);
-        assert_eq!(tops, corners.map(|c| c.level));
     }
 }

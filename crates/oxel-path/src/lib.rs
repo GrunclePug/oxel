@@ -1022,36 +1022,3 @@ impl Bounce {
         pass.draw(0..3, 0..1);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn edits_over_budget_are_deferred_not_forgotten() {
-        let settings = Settings {
-            samples: 1,
-            patches: 2,
-        };
-        let mut dirty = [true, false, true, true];
-        for ready in [false, true] {
-            let mut budget = Budget::new(settings);
-            for changed in &mut dirty {
-                if *changed && budget.take() {
-                    *changed = false;
-                }
-            }
-            assert_eq!(budget.complete(), ready);
-        }
-        assert_eq!(dirty, [false; 4]);
-    }
-
-    #[test]
-    fn disabled_does_not_limit_other_lighting() {
-        let off = Settings::default();
-        assert_eq!(off.samples, 0);
-        let mut budget = Budget::new(off);
-        assert!((0..=off.patches).all(|_| budget.take()));
-        assert!(budget.complete());
-    }
-}

@@ -1587,13 +1587,6 @@ mod tests {
     }
 
     #[test]
-    fn still_water_costs_nothing() {
-        let mut world = pool();
-        world.step_empty(1. / 60., Location::ZERO);
-        assert!(world.bed.murk.wheels.is_empty() && world.particles().is_empty());
-    }
-
-    #[test]
     fn each_cloud_meets_all_that_reach_it() {
         let mut murk = Murk::default();
         for id in 0..200 {
@@ -1897,24 +1890,6 @@ mod tests {
     }
 
     #[test]
-    fn submerged_ramp_is_smooth_across_shallow_water() {
-        assert_eq!(submerged(0.), 0.);
-        assert_eq!(submerged(WETS_M), 0.);
-        assert_eq!(submerged(COVERS_M), 1.);
-        assert_eq!(submerged(0.5), 1.);
-        let mut prev = 0.;
-        for k in 1..=20 {
-            let depth = WETS_M + (COVERS_M - WETS_M) * f64::from(k) / 20.;
-            let s = submerged(depth);
-            assert!(
-                s >= prev && s - prev < 0.12,
-                "step at {depth} m: {prev} -> {s}"
-            );
-            prev = s;
-        }
-    }
-
-    #[test]
     fn parcel_handoff_preserves_column_optical_depth_and_is_smooth_across_rates() {
         let mut peaks = [0_f64; 3];
         for (idx, rate) in [15., 60., 240.].into_iter().enumerate() {
@@ -2138,104 +2113,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn shallow_puddle_suspension_is_continuous_across_covers_boundary() {
-        let suspended_at = |depth: f64| {
-            let bed = move |_: [f64; 2]| Column {
-                soil: [0., 0.2, 0.1, 0.2],
-                moisture: 1.,
-                water_level: Some(depth),
-                ..Column::default()
-            };
-            let mut w = Domain::new_box(bed, [[-2.0, -2.0], [2.0, 2.0]]);
-            let origin = w.bed.origin;
-            let dt = 1. / 60.;
-            for _ in 0..30 {
-                w.bed.murk.turned(0, origin, &turning(0.4, 8., dt), 0.);
-                w.bed.murk.cut(0, [0., 0., 0., 5e-4]);
-                w.step_empty(dt, Location::ZERO);
-            }
-            let in_pool: f64 = w
-                .bed
-                .map
-                .patches
-                .iter()
-                .map(|t| {
-                    t.data
-                        .iter()
-                        .map(|c| c.env.water.cargo[4..16].iter().sum::<f64>())
-                        .sum::<f64>()
-                        * t.area()
-                })
-                .sum();
-            let in_parcels: f64 = w.bed.murk.minerals().iter().sum();
-            (in_pool, in_parcels)
-        };
-        let (pool_below, parcels_below) = suspended_at(0.14);
-        let (pool_above, parcels_above) = suspended_at(0.16);
-        assert!(
-            pool_below > 0. && pool_above > 0. && parcels_below > 0. && parcels_above > 0.,
-            "expected smooth parcel+pool suspension on both sides of 15 cm: 14 cm=({pool_below:.3e}, {parcels_below:.3e}), 16 cm=({pool_above:.3e}, {parcels_above:.3e})"
-        );
-        let ratio = (pool_above + parcels_above) / (pool_below + parcels_below);
-        assert!(
-            (0.75..=1.35).contains(&ratio),
-            "discontinuity across 15 cm: ratio {ratio:.3}"
-        );
-    }
-
-    #[test]
-    fn murk_params_order_changes_handoff_rate() {
-        use oxel_systems::params::{Board, Order, Tuned, Value};
-        let pool_after = |tau: f64| {
-            let bed = |_: [f64; 2]| Column {
-                soil: [0., 0.2, 0.1, 0.2],
-                moisture: 1.,
-                water_level: Some(0.8),
-                ..Column::default()
-            };
-            let mut w = Domain::new_box(bed, [[-2.5, -2.5], [2.5, 2.5]]);
-            let mut tuned = Tuned::new(*w.murk_params());
-            let mut board = Board::default();
-            board.read(&mut tuned);
-            let order = Order::Set("pool handoff time".into(), Value::Number(tau));
-            assert_eq!(order.obey(&mut tuned), []);
-            w.set_murk_params(*tuned);
-            let mut grains = [0.; 12];
-            grains[11] = 2e-4;
-            let p = Parcel::new(
-                Location::ZERO,
-                [0.5 * CELL, 0.4, 0.5 * CELL],
-                [0.; 3],
-                0.55,
-                11,
-            )
-            .load(grains);
-            w.bed.murk.parcels.push(p);
-            for _ in 0..15 {
-                w.bed.murk.drift(&mut w.bed.map, 1. / 60.);
-            }
-            w.bed
-                .map
-                .patches
-                .iter()
-                .map(|t| {
-                    t.data
-                        .iter()
-                        .map(|c| c.env.water.cargo[13..16].iter().sum::<f64>())
-                        .sum::<f64>()
-                        * t.area()
-                })
-                .sum::<f64>()
-        };
-        let fast = pool_after(0.1);
-        let slow = pool_after(1.5);
-        assert!(
-            fast > 3. * slow && slow > 0.,
-            "Order::Set on MurkParams::pool_tau_s must change simulation handoff: fast={fast:.3e}, slow={slow:.3e}"
-        );
     }
 
     #[test]

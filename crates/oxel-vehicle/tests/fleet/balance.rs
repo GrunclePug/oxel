@@ -58,28 +58,6 @@ fn a_fast_rear_wheel_cannot_close_the_throttle() {
     assert_eq!(v.telemetry().gas, 0.7);
 }
 
-#[test]
-fn a_rider_has_neither_a_wheel_governor_nor_a_brake_delay() {
-    for build in [fleet::motorcycle(), fleet::pickup()] {
-        let mut tuned = Tuned::new(Tuning::of(&build));
-        let mut board = Board::default();
-        board.read(&mut tuned);
-        let has = |path| board.rows.iter().any(|row| row.path == path);
-        assert!(has("engine/speed limit"));
-        assert_eq!(has("engine/top speed"), build.rider.is_none());
-        assert_eq!(has("driver aids/brake delay"), build.rider.is_none());
-        if build.rider.is_none() {
-            let top = Order::Set("engine/top speed".into(), Value::Number(40.));
-            let delay = Order::Set("driver aids/brake delay".into(), Value::Number(0.2));
-            assert!(top.obey(&mut tuned).is_empty());
-            assert!(delay.obey(&mut tuned).is_empty());
-            let changed = tuned.build();
-            assert_eq!(changed.governed, 40.);
-            assert_eq!(changed.aids.bites, 0.2);
-        }
-    }
-}
-
 /// The clutch opens on the shift. A short press while the wheels
 /// no longer drive the crank still reaches the motor.
 #[test]

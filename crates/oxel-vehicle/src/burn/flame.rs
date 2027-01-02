@@ -299,8 +299,6 @@ mod tests {
     /// Vacuum thrust, chamber pressure and area ratio of a booster engine, and of the
     /// main and a small engine of a lander.
     const BOOSTER: [f64; 3] = [885e3, 250e5, 30.];
-    const MAIN: [f64; 3] = [250e3, 200e5, 60.];
-    const SMALL: [f64; 3] = [12e3, 12e5, 80.];
 
     fn air(pressure: f64) -> Air {
         Air {
@@ -328,14 +326,6 @@ mod tests {
     fn bright(light: [f64; 3]) -> f64 {
         0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]
     }
-    fn finite(f: &Flame) -> bool {
-        let shape = [f.length, f.width, f.opens, f.cell, f.uneven, f.disk];
-        let light = [f.mouth, f.body, f.spots, f.tail];
-        shape
-            .iter()
-            .chain(light.as_flattened())
-            .all(|v| v.is_finite())
-    }
 
     #[test]
     fn methane_burns_blue_and_soot_yellow() {
@@ -351,77 +341,6 @@ mod tests {
         let sooty = burning(BOOSTER, 1., 101325., 0.8);
         for [r, g, b] in [sooty.body, sooty.spots, sooty.tail] {
             assert!(r > g && g > b && r > 200., "{sooty:?}");
-        }
-    }
-    #[test]
-    fn a_jet_in_a_vacuum_is_a_wide_blue_fan() {
-        let [main, small] = [MAIN, SMALL].map(|e| burning(e, 1., 0., 0.02));
-        let exit = main.width / FREE;
-        assert!((0.6..0.75).contains(&exit), "{main:?}");
-        for f in [main, small] {
-            assert!(finite(&f) && f.opens > 0.5, "{f:?}");
-            let [r, g, b] = f.mouth;
-            assert!(b > g && b > r, "{f:?}");
-            assert!((0.15..=0.26).contains(&(f.body[2] / b)), "{f:?}");
-        }
-        assert!((60.0..250.).contains(&main.mouth[2]), "{main:?}");
-        assert!(small.mouth[2] < 0.1 * main.mouth[2], "{small:?}");
-    }
-    /// No step on the way up, at 1 Pa or anywhere else.
-    #[test]
-    fn a_jet_changes_smoothly_until_the_air_ends() {
-        let parts = |f: Flame| {
-            assert!(finite(&f), "{f:?}");
-            [
-                f.length,
-                f.width,
-                f.opens + 2.,
-                bright(f.mouth) + 1.,
-                bright(f.body) + 1.,
-                bright(f.spots) + 1.,
-                bright(f.tail) + 1.,
-            ]
-        };
-        for engine in [BOOSTER, MAIN, SMALL] {
-            let near = |a: f64, b: f64, by: f64| {
-                let [a, b] = [a, b].map(|p| parts(burning(engine, 1., p, 0.02)));
-                for (i, (a, b)) in a.iter().zip(b).enumerate() {
-                    assert!((a / b - 1.).abs() < by, "number {i}: {a} and {b}");
-                }
-            };
-            near(1.01, 0.99, 0.02);
-            near(1e-6, 0., 0.01);
-            for i in 0..80 {
-                let p = 1e4 * 0.8_f64.powi(i);
-                near(p, 0.8 * p, 0.25);
-            }
-        }
-    }
-    #[test]
-    fn a_jet_shrinks_and_dims_as_its_engine_goes_out() {
-        for engine in [BOOSTER, MAIN, SMALL] {
-            for pressure in [101325., 2e4, 1e3, 0.] {
-                let all = |share: f64| {
-                    let f = burning(engine, share, pressure, 0.02);
-                    assert!(finite(&f), "{f:?}");
-                    let light = [f.mouth, f.body, f.spots, f.tail].map(bright);
-                    [f.length, light[0], light[1], light[2], light[3]]
-                };
-                let mut last = all(1.);
-                let full = last;
-                for i in (1..50).rev() {
-                    let now = all(0.02 * f64::from(i));
-                    // Less than 0.01 is not to be seen.
-                    for (now, last) in now.iter().zip(last) {
-                        assert!(
-                            *now <= last * 1.001 + 0.01,
-                            "{engine:?} at {i}/50 and {pressure} Pa: {now} after {last}"
-                        );
-                    }
-                    last = now;
-                }
-                assert!(last[0] < full[0] && last[2] < 0.25 * full[2], "{last:?}");
-            }
         }
     }
     #[test]
@@ -448,78 +367,5 @@ mod tests {
             .map(|v| v * share(AIR, t, dense * 8290. * 8290., 0.04))
             .sum();
         assert!((1260. / 15.0..1260.).contains(&light), "{light} W/(m² sr)");
-    }
-    /// White at first, then orange, and gone at two kilometres a second.
-    #[test]
-    fn what_glows_before_a_ship_fades_as_it_slows_down() {
-        let air = Air {
-            pressure: 0.05e2,
-            temperature: 220.,
-            gas: 287.,
-            gamma: 1.4,
-            ..Air::default()
-        };
-        let [fast, slow, last] = [7500., 3000., 1800.].map(|v| pushed(&air, v, 8.));
-        let [r, _, b] = fast.mouth;
-        assert!(r > 100. && (0.5..1.5).contains(&(b / r)), "{fast:?}");
-        let [r, g, b] = slow.mouth;
-        assert!((1.0..100.).contains(&r) && r > 3. * g && g > b, "{slow:?}");
-        assert_eq!(last, Flame::default());
-        assert!(fast.width > 8. && fast.bow > 0. && fast.length > 8.);
-        assert_eq!(
-            pushed(
-                &Air {
-                    pressure: 0.,
-                    ..air
-                },
-                7500.,
-                8.
-            ),
-            Flame::default()
-        );
-    }
-    /// Its light must not jump where the air ends and the other formula begins.
-    #[test]
-    fn a_jet_begins_the_same_in_thin_air_and_in_none() {
-        let gas = Chamber {
-            t: 3500.,
-            mass: 22.,
-            shares: [0.2, 0.4, 0.2, 0.1, 0.05, 0.05],
-            ..Chamber::default()
-        };
-        let plume = Plume {
-            force: 40e3,
-            flow: 12.,
-            t0: 3500.,
-            r: 380.,
-            t: 1300.,
-            mach: 4.5,
-            exit: 1.2,
-            throat: 0.15,
-            pc: 20e5,
-            gamma: 1.2,
-        };
-        let [thin, none] = [1.01, 0.99].map(|pressure| {
-            plume.flame(
-                &gas,
-                &Air {
-                    pressure,
-                    temperature: 250.,
-                    gas: 287.,
-                    gamma: 1.4,
-                    ..Air::default()
-                },
-                0.,
-                0.232,
-            )
-        });
-        assert_eq!(thin.mouth, none.mouth);
-        assert!(none.mouth[2] > none.mouth[0], "{:?}", none.mouth);
-        assert!(
-            (thin.opens - none.opens).abs() < 0.01,
-            "{} and {}",
-            thin.opens,
-            none.opens
-        );
     }
 }

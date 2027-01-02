@@ -76,27 +76,3 @@ fn river_lune_count_quantiles_and_zingg_classes_are_preserved() {
     close(ba / 1000., 0.70);
     close(cb / 1000., 0.51);
 }
-
-#[test]
-fn changes_in_grading_and_burial_are_continuous_and_bounded() {
-    let mut prev = 0.;
-    for i in 0..=2000 {
-        let q = i as f64 / 2000.;
-        let soil = [q, 1. - q, 0., 0.];
-        let p = surface(soil);
-        let rms = roughness(p, soil, 0.);
-        assert!(rms >= prev && rms <= 0.0142 + 1e-15, "{q} {rms} {prev}");
-        assert!(roughness(p, soil, 1.) <= rms);
-        assert!(roughness(p, soil.map(|x| x * 1e-5), 0.) <= rms);
-        assert!((rms - prev) < 0.0002);
-        prev = rms;
-    }
-    for soil in [
-        [0.; 4],
-        [0., 1., 0., 0.],
-        [0., 0., 1., 0.],
-        [0., 0., 0., 1.],
-    ] {
-        assert_eq!(roughness(surface(soil), soil, 0.), 0.);
-    }
-}

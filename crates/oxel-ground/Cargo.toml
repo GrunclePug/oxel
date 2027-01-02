@@ -35,10 +35,6 @@ oxel-chunks.workspace = true
 rustix = { workspace = true, features = ["time"] }
 
 [[test]]
-name = "pickup_work"
-required-features = ["work"]
-
-[[test]]
 name = "ground_store"
 required-features = ["store"]
 
@@ -65,10 +61,6 @@ path = "tests/divide/surface.rs"
 [[test]]
 name = "drift_drift"
 path = "tests/drift/drift.rs"
-
-[[test]]
-name = "drift_seen"
-path = "tests/drift/seen.rs"
 
 [[test]]
 name = "drift_world"

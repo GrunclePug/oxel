@@ -35,8 +35,6 @@ Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depe
 
 - All unit and integration tests (`gate`, `rest`, `world`): `cargo test -p oxel-bodies`
 - Single integration suite: `cargo test -p oxel-bodies --test cloth_rest`
-- Drape timing and optional software-rendered PNGs: `cargo run --release -p oxel-bodies --example cloth_drape -- ball 32 240 4` (args: `ball|box|pile points hz seconds [image_dir]`)
-- Step-size convergence benchmark (Linux): `cargo run --release -p oxel-bodies --example cloth_pace`
 
 ## Data and sources
 

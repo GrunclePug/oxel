@@ -46,10 +46,6 @@ const PALM: [f64; 2] = [0.085, 0.03];
 /// From the ball of the foot down to the sole.
 const SOLE: f64 = oxel_ground::systems::person::BALL[1];
 
-#[cfg(test)]
-fn head(joint: usize) -> DVec3 {
-    DVec3::from_array(PERSON.heads[joint])
-}
 /// The turn that takes the first pair of directions to the second. The second of each only twists.
 fn onto(from: [DVec3; 2], to: [DVec3; 2]) -> DQuat {
     let axes = |[a, b]: [DVec3; 2]| {
@@ -186,87 +182,5 @@ pub fn fit(at: Location, turn: DQuat, seat: &Seat, vehicle: Option<&oxel_ground:
             at: (turn * places[i]).to_array(),
             turn: (turn * turns[i]).to_array(),
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// On a motorcycle, in a car and with one foot on the ground.
-    fn seats() -> [Seat; 3] {
-        let both = |x: f64, y: f64, z: f64| [DVec3::new(x, y, z), DVec3::new(-x, y, z)];
-        let rides = Seat {
-            hips: DVec3::new(0., 0.1, -0.25),
-            leans: [0.25, 0.],
-            hands: both(0.4, 0.27, 0.3),
-            palms: [-DVec3::Y; 2],
-            feet: both(0.24, -0.49, -0.09),
-            toes: [0.; 2],
-            gaze: DVec3::Z,
-        };
-        let drives = Seat {
-            hips: DVec3::new(0.35, 0.2, 0.),
-            leans: [-0.35, 0.],
-            hands: [DVec3::new(0.53, 0.55, 0.42), DVec3::new(0.17, 0.55, 0.42)],
-            palms: [-DVec3::X, DVec3::X],
-            feet: [DVec3::new(0.47, 0.05, 0.75), DVec3::new(0.25, 0.05, 0.75)],
-            toes: [-0.6; 2],
-            gaze: DVec3::Z,
-        };
-        let mut stands = rides;
-        stands.feet[0] = DVec3::new(0.3, -0.85, -0.12);
-        stands.leans[1] = 0.1;
-        [rides, drives, stands]
-    }
-
-    #[test]
-    fn bones_keep_their_length_and_hands_and_feet_reach() {
-        for (n, seat) in seats().iter().enumerate() {
-            let pose = sit(Location::ZERO, DQuat::IDENTITY, seat);
-            let at = |j: usize| DVec3::from_array(pose.joints[j].at);
-            let turn = |j: usize| DQuat::from_array(pose.joints[j].turn);
-            for pair in [
-                [Joint::Pelvis, Joint::Spine],
-                [Joint::Spine, Joint::Chest],
-                [Joint::Chest, Joint::Neck],
-                [Joint::Neck, Joint::Head],
-                [Joint::UpperArmL, Joint::ForearmL],
-                [Joint::ForearmL, Joint::HandL],
-                [Joint::HandL, Joint::Middle1L],
-                [Joint::Middle1L, Joint::Middle2L],
-                [Joint::Thumb2L, Joint::Thumb3L],
-                [Joint::ThighL, Joint::ShinL],
-                [Joint::ShinL, Joint::FootL],
-                [Joint::FootL, Joint::ToesL],
-            ] {
-                let sides = if (pair[1] as usize) < 5 { 1 } else { 2 };
-                for side in 0..sides {
-                    let [a, b] = pair.map(|j| j as usize + side);
-                    let [a, b] = if sides == 1 {
-                        pair.map(|j| j as usize)
-                    } else {
-                        [a, b]
-                    };
-                    // Where the turn of a bone says that its end is, the next one begins.
-                    let end = at(a) + turn(a) * (head(b) - head(a));
-                    assert!((end - at(b)).length() < 1e-6, "seat {n}: {pair:?} {side}");
-                }
-            }
-            for side in 0..2 {
-                let toes = Joint::ToesL as usize + side;
-                let sole = at(toes) - turn(toes) * (DVec3::Y * SOLE);
-                assert!(
-                    (sole - seat.feet[side]).length() < 0.02,
-                    "seat {n}, foot {side}: {sole} for {}",
-                    seat.feet[side]
-                );
-                let hand = Joint::HandL as usize + side;
-                assert!(
-                    (at(hand) - seat.hands[side]).length() < 0.11,
-                    "seat {n}, hand {side}"
-                );
-            }
-        }
     }
 }

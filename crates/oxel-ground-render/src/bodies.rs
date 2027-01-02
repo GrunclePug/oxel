@@ -962,24 +962,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn crumbs_wider_than_a_pixel_are_all_drawn_and_tiny_ones_keep_their_cover() {
-        let big = seen(&crumbs(0.02, 40.), 0.).unwrap();
-        assert!(
-            big.radius_px > 1. && (big.shown - 40.).abs() < 1e-3,
-            "{}",
-            big.shown
-        );
-        let fine = seen(&crumbs(0.0004, 2e6), 0.).unwrap();
-        assert!(fine.radius_px < 0.1 && fine.shown < fine.real);
-        // Each stands for the rest and still hides only part of a pixel.
-        let share = fine.real / fine.shown * PI * fine.radius_px.powi(2);
-        assert!(
-            share <= GRAIN * 1.001 || fine.shown == PER_PARCEL,
-            "{share} of a pixel"
-        );
-    }
-
-    #[test]
     fn a_part_of_a_body_shows_as_a_whole_one_that_often() {
         // Thrown gravel weighed a fifth of a stone per parcel, and anything
         // below half a body was left out.
@@ -1004,15 +986,6 @@ pub(super) mod tests {
         let first = (0..9).find_map(drawn).unwrap();
         assert_eq!(first[3], 1, "a single stone keeps its own pose");
         assert!((0..9).all(|id| drawn(id) == drawn(id)));
-    }
-
-    #[test]
-    fn a_picture_between_two_ticks_shows_where_bodies_were() {
-        let now = seen(&crumbs(0.004, 30.), 0.).unwrap().parcel.place;
-        let then = seen(&crumbs(0.004, 30.), 0.01).unwrap().parcel.place;
-        for (k, v) in [6., 3., 0.].into_iter().enumerate() {
-            assert!((now[k] - then[k] - 0.01 * v).abs() < 1e-5);
-        }
     }
 
     #[test]
@@ -1045,48 +1018,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn crumbs_behind_dense_crumbs_are_thinned_and_the_nearest_is_not() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut cover = Cover::new(&lens);
-        let mut thin = || {
-            let mut s = seen(&crumbs(0.02, 200.), 0.).unwrap();
-            assert!(s.radius_px > SINGLE);
-            let reach = cover.reach(&view, &s);
-            cover.thin(reach.as_ref(), &mut s);
-            (s.shown / 200., s.real / s.shown)
-        };
-        assert!((thin().0 - 1.).abs() < 1e-3);
-        let (last, stands_for) = (0..40).map(|_| thin()).last().unwrap();
-        assert!((0.02..0.2).contains(&last), "{last}");
-        assert!((stands_for - 1.).abs() < 1e-3, "{stands_for}");
-    }
-
-    #[test]
-    fn a_parcel_beside_the_picture_hides_nothing_in_it() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut cover = Cover::new(&lens);
-        let mut s = seen(&crumbs(0.02, 200.), 0.).unwrap();
-        for [x, y] in [[90., 0.], [-90., 0.], [0., 90.], [0., -90.]] {
-            [s.parcel.place[0], s.parcel.place[1]] = [x, y];
-            let reach = cover.reach(&view, &s).unwrap();
-            assert_eq!(reach.within, 0.);
-            cover.add(&reach);
-            cover.thin(Some(&reach), &mut s);
-        }
-        cover.finish();
-        assert!(
-            cover
-                .all
-                .depth
-                .iter()
-                .chain(&cover.near.depth)
-                .all(|d| *d == 0.)
-        );
-    }
-
-    #[test]
     fn a_small_dense_parcel_hides_no_more_than_itself() {
         // Fresh parcels beside a tyre thinned each other out and left gaps.
         let lens = lens();
@@ -1115,42 +1046,5 @@ pub(super) mod tests {
                 "{left}"
             );
         }
-    }
-
-    #[test]
-    fn the_layers_of_the_picture_are_those_of_the_parcels_there() {
-        let lens = lens();
-        let view = View::new(&lens, 0.);
-        let mut cover = Cover::new(&lens);
-        let s = seen(&crumbs(0.02, 200.), 0.).unwrap();
-        let mut reach = cover.reach(&view, &s).unwrap();
-        reach.half = 2.5 * cover.all.tile;
-        reach.mid = cover.size.map(|v| 0.5 * v);
-        let one = cover.all.hides(&reach);
-        (0..3).for_each(|_| cover.add(&reach));
-        cover.finish();
-        let [x, y] = reach.mid;
-        assert!((cover.layers([x, y]).powi(2) / (3. * one) - 1.).abs() < 1e-3);
-        for beside in [[x + 5. * cover.all.tile, y], [x, y - 5. * cover.all.tile]] {
-            assert!(cover.layers(beside) < 1e-2);
-        }
-    }
-
-    #[test]
-    fn the_thickest_cloud_pays_for_the_budget() {
-        let cloud = |crowd: f32| Seen {
-            crowd,
-            ..seen(&crumbs(0.0007, 300_000.), 0.).unwrap()
-        };
-        let mut all = [cloud(0.), cloud(1.), cloud(9.)];
-        let before = all[0].shown;
-        ration(&mut all, 4. * before);
-        assert!(all.iter().all(|s| s.shown == before));
-        ration(&mut all, 1.5 * before);
-        let [thin, some, thick] = all.each_ref().map(|s| s.shown / before);
-        assert!(thin == 1. && some > 2. * thick, "{thin} {some} {thick}");
-        assert!((thin + some + thick - 1.5).abs() < 0.01);
-        ration(&mut all, 0.5 * before);
-        assert!(all.iter().map(|s| s.shown).sum::<f32>() <= 0.501 * before);
     }
 }

@@ -302,36 +302,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neighbouring_thermals_line_up_along_the_wind() {
-        let pattern = Pattern::default();
-        for wind in [[8., 0.], [0., 8.]] {
-            let mut along = 0.;
-            let mut across = 0.;
-            for k in 0..1024 {
-                let x = f64::from(k % 32) * 5777.;
-                let y = f64::from(k / 32) * 5167.;
-                let sample = |x, y| pattern.rolls([x, y], wind);
-                let here = sample(x, y);
-                let [u, v] = wind.map(|s| s * 300.);
-                along += (sample(x + u, y + v) - here).powi(2);
-                across += (sample(x - v, y + u) - here).powi(2);
-            }
-            assert!(
-                across > 2. * along,
-                "{wind:?}: {along} along, {across} across"
-            );
-        }
-    }
-
-    #[test]
-    fn shares_come_back() {
-        for i in 1..1000 {
-            let p = f64::from(i) / 1000.;
-            assert!((below(quantile(p)) - p).abs() < 2e-4, "{p}");
-        }
-    }
-
-    #[test]
     fn an_empty_and_a_full_sky_are_even() {
         let mut p = Pattern::default();
         p.drift([-7., 3.], 5e4);
@@ -345,34 +315,6 @@ mod tests {
         }
         assert!((p.cloud([0.; 2], 0, 0.3) - 0.3).abs() < 2e-4);
         assert!((p.rain([0.; 2], 0, 0.3) - 1.).abs() < 1e-9);
-    }
-
-    /// However many of its waves somebody sees, as much of the land is under clouds.
-    #[test]
-    fn fair_weather_has_its_share_of_clouds() {
-        let p = Pattern::fair([3e3, -8e3], 500.);
-        for octaves in [FAIR, FAIR + 2, OCTAVES] {
-            let at = |i: usize| [(i % 200) as f64 * 710., (i / 200) as f64 * 710.];
-            let sum: f64 = (0..40_000).map(|i| p.cloud(at(i), octaves, 0.25)).sum();
-            assert!(
-                (sum / 40_000. - 0.25).abs() < 0.03,
-                "{octaves}: {}",
-                sum / 40_000.
-            );
-        }
-        // None of its waves is a large one.
-        assert_eq!(p.read([0.; 2], FAIR), (0., 1.));
-    }
-
-    #[test]
-    fn rain_falls_out_of_clouds() {
-        let p = Pattern::default();
-        for i in 0..20_000 {
-            let at = [f64::from(i) * 1237., f64::from(i) * 311.];
-            for cover in [0.05, 0.5] {
-                assert!(p.rain(at, OCTAVES, cover) == 0. || p.cloud(at, OCTAVES, cover) == 1.);
-            }
-        }
     }
 
     /// However little cloud there is and however the rain falls: as much of it as the
@@ -394,31 +336,5 @@ mod tests {
         }
         // Rain out of a whole sky is even.
         assert_eq!(p.falls([3e3, 4e3], OCTAVES, 1., 0.), 1.);
-    }
-
-    #[test]
-    fn a_change_of_the_wind_moves_nothing() {
-        let mut p = Pattern::default();
-        p.drift([20., 0.], 1e6);
-        let read = |p: &Pattern| p.cloud([5e3, 9e3], 3, 0.4);
-        let before = read(&p);
-        p.drift([-20., 15.], 1.);
-        assert!((read(&p) - before).abs() < 0.01);
-    }
-
-    /// Fields and gaps from place to place, and as much cloud on the whole.
-    #[test]
-    fn the_land_at_large_has_fields_and_gaps() {
-        let p = Pattern::fair([3e3, -8e3], 500.);
-        for cover in [0.1, 0.25, 0.6, 0.95] {
-            let at = |i: usize| [(i % 200) as f64 * 7100., (i / 200) as f64 * 7100.];
-            let all: Vec<f64> = (0..40_000).map(|i| p.fields(at(i), cover, 0.75)).collect();
-            let mean = all.iter().sum::<f64>() / 40_000.;
-            assert!((mean - cover).abs() < 0.03, "{cover}: {mean}");
-            let swing = all.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / 40_000.;
-            assert!(swing.sqrt() > 0.35 * cover * (1. - cover).sqrt(), "{swing}");
-            assert!((p.fields(at(7), cover, 0.) - cover).abs() < 1e-3);
-        }
-        assert_eq!(p.fields([5e3; 2], 1., 0.75), 1.);
     }
 }

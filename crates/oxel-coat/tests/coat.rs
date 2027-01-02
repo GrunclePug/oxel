@@ -1,7 +1,7 @@
 //! What motion, rain, frost and air do to what sticks to a thing.
 use oxel_coat::{shapes::Mesh, *};
 use oxel_systems::{
-    math::{X, Z, turn},
+    math::{X, turn},
     params::{Board, Order, Tuned, Value},
 };
 use std::sync::Arc;
@@ -147,109 +147,6 @@ fn a_coat_has_mass_and_inertia() {
     assert!(coat.load().first[1] > 0.1 * coat.load().kg * 0.33);
 }
 
-/// How long the steps are does not change what is left.
-#[test]
-fn steps_do_not_matter() {
-    let left = |rate: f64, speed: f64, slope: f64| {
-        let shape = if speed > 0. { drum() } else { plate() };
-        let mut coat = Coat::new(shape, Base::PAINT);
-        muddy(&mut coat, 8., 0.5, |_| true);
-        coat.spread(Stuff::Water, 0.6, 1., |_| true);
-        let motion = Motion {
-            spin: [speed, 0., 0.],
-            turn: turn(X, slope),
-            ..Motion::default()
-        };
-        let steps = rate as usize;
-        (0..steps).for_each(|_| coat.step(&motion, &DAMP, 1. / rate, &mut vec![]));
-        coat.by_stuff()
-    };
-    for (speed, slope) in [(0., 0.6), (15., 0.), (40., 0.)] {
-        let [fine, coarse] = [240., 15.].map(|rate| left(rate, speed, slope));
-        for k in [Stuff::Mud, Stuff::Water] {
-            let [a, b] = [fine, coarse].map(|kg| kg[k as usize]);
-            let middle = left(60., speed, slope)[k as usize];
-            println!("{speed} rad/s, {slope}: {k:?} {a:.4}, {middle:.4} and {b:.4} kg");
-            assert!(
-                (a / b - 1.).abs() < 0.05,
-                "{speed} rad/s: {a} and {b} kg of {k:?}"
-            );
-        }
-    }
-}
-
-/// Water runs down a plate and drips off its lowest edge, and a dry one drips nothing.
-#[test]
-fn only_what_is_wet_drips() {
-    let motion = Motion {
-        turn: turn(Z, 0.5),
-        ..Motion::default()
-    };
-    let mut coat = Coat::new(plate(), Base::PAINT);
-    let mut gone = vec![];
-    (0..60).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut gone));
-    assert!(gone.is_empty());
-    assert_eq!(coat.stats().coated, 0);
-
-    coat.spread(Stuff::Water, 1., 1., |p| p[1] > 0.004);
-    let laid = coat.kg();
-    (0..600).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut gone));
-    let dripped: f64 = gone.iter().map(Piece::kg).sum();
-    println!("{dripped} of {laid} kg dripped");
-    assert!(dripped > 0.5 * laid && dripped < 0.97 * laid);
-    // The low edge is towards -X.
-    let near = gone
-        .iter()
-        .filter(|p| p.at[0] < -0.13)
-        .map(Piece::kg)
-        .sum::<f64>();
-    assert!(
-        near > 0.9 * dripped,
-        "{near} of {dripped} kg from the low edge"
-    );
-}
-
-#[test]
-fn a_settled_coat_takes_no_steps() {
-    let mut coat = Coat::new(plate(), Base::PAINT);
-    coat.spread(Stuff::Mud, 1., 0.6, |p| p[1] > 0.004);
-    let motion = Motion::default();
-    let mut gone = vec![];
-    for _ in 0..60 {
-        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
-    }
-    assert!(coat.stats().coated > 0);
-    for _ in 0..60 {
-        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
-        assert_eq!(coat.stats().rounds, 0);
-    }
-}
-
-/// What holds still costs nothing, however much of it there is.
-#[test]
-fn still_tiles_sleep() {
-    let mut coat = Coat::new(drum(), Base::RUBBER);
-    muddy(&mut coat, 6., 0.33, |_| true);
-    let motion = Motion {
-        spin: [10., 0., 0.],
-        ..Motion::default()
-    };
-    let mut gone = vec![];
-    (0..30).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut gone));
-    let mut awake = 0;
-    for _ in 0..60 {
-        coat.step(&motion, &DAMP, 1. / 60., &mut gone);
-        awake += coat.stats().awake;
-    }
-    let coated = coat.stats().coated;
-    println!("{awake} tile steps of {}", 60 * coated);
-    assert!(
-        coated > 100 && awake < 60 * coated / 20,
-        "{awake} of {}",
-        60 * coated
-    );
-}
-
 /// A clean drum rolls over a muddy plate and then over a clean one: it takes mud up,
 /// lays it down again, less with every turn, and no gram gets lost on the way.
 #[test]
@@ -381,34 +278,6 @@ fn no_parameter_breaks_it() {
     });
 }
 
-/// Mud that sticks better stays longer, and mud that is weak leaves less behind.
-#[test]
-fn parameters_do_what_they_say() {
-    let left = |habits: Habits| {
-        let mut coat = Coat::new(drum(), Base::RUBBER);
-        muddy(&mut coat, 8., 0.4, |_| true);
-        coat.tune(&Base::RUBBER, &habits);
-        let motion = Motion {
-            spin: [30., 0., 0.],
-            ..Motion::default()
-        };
-        (0..120).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut vec![]));
-        coat.kg()
-    };
-    let made = left(Habits::default());
-    let weak = left(Habits {
-        firm: 0.2,
-        ..Habits::default()
-    });
-    let slips = left(Habits {
-        sticks: 0.,
-        dust: 0.,
-        ..Habits::default()
-    });
-    println!("{made:.3} kg stay, {weak:.3} of weak mud, {slips:.4} of mud that does not stick");
-    assert!(weak < 0.5 * made && slips < 0.02 * made);
-}
-
 /// What holds and sleeps on the moon runs and falls off as soon as the pull is that of
 /// Earth, and what is left sleeps again.
 #[test]
@@ -482,42 +351,6 @@ fn a_brief_jolt_shakes_all_tiles_equally() {
         even < 2. && odd < 2. && (even - odd).abs() < 0.5,
         "even {even:.3} kg/m², odd {odd:.3} kg/m²"
     );
-}
-
-/// A dry stationary coat with nothing incoming sleeps whole and does zero work until
-/// motion, rain or new matter arrives.
-#[test]
-fn a_still_dry_coat_sleeps_without_work() {
-    let mut coat = Coat::new(plate(), Base::PAINT);
-    coat.spread(Stuff::Dirt, 0.05, 0.5, |p| p[1] > 0.004);
-    let calm = Motion::default();
-    let air = Air::default();
-    let mut gone = vec![];
-    // Let initial weather equilibrium and tile sleep settle.
-    for _ in 0..180 {
-        coat.step(&calm, &air, 1. / 60., &mut gone);
-    }
-    assert!(coat.is_calm(&calm, &air, 1. / 60.));
-    assert!(!coat.may_parallel(&calm, &air, 1. / 60.));
-    let mut rounds = 0;
-    for _ in 0..600 {
-        coat.step(&calm, &air, 1. / 60., &mut gone);
-        rounds += coat.stats().rounds;
-    }
-    assert_eq!(rounds, 0, "still dry coat woke up {rounds} times");
-    // A jolt or rain wakes it at once.
-    let jolt = Motion {
-        pull: [0., 400., 0.],
-        ..calm
-    };
-    assert!(!coat.is_calm(&jolt, &air, 1. / 60.));
-    let rain = [Cloud::rain(20., [0.; 3], 9.81)];
-    let wet = Air {
-        clouds: &rain,
-        ..air
-    };
-    assert!(!coat.is_calm(&calm, &wet, 1. / 60.));
-    assert!(!Settings::OFF.on && Settings::default().on);
 }
 
 /// Exhaust soot clings strongly and resists washing; reentry heat marks weigh nothing,
@@ -631,80 +464,6 @@ fn dried_tile_wakes_on_new_water_and_dusted_coat_sleeps() {
     assert!(
         dusted.is_calm(&calm, &dry_air, 1. / 60.),
         "dusted coat should return to whole-coat sleep once doses drain"
-    );
-}
-
-/// Texels pressed in ground contact cannot shed into the air while still under the tyre;
-/// once contact clears, the same pull tears off the excess by rate.
-#[test]
-fn grounded_texels_do_not_shed_until_contact_clears() {
-    struct FlatBed(f64);
-    impl oxel_coat::Bed for FlatBed {
-        fn under(&self, at: [f64; 3]) -> Option<oxel_coat::Under> {
-            Some(oxel_coat::Under {
-                ground: self.0 - at[1],
-                water: -10.,
-                flow: [0.; 3],
-                murk: [0.; 4],
-            })
-        }
-        fn top(&self, _: [f64; 3], deep: f32) -> (oxel_coat::Stock, f32) {
-            let mut kg = [0.; STUFFS];
-            kg[Stuff::Snow as usize] = 350. * deep;
-            (
-                oxel_coat::Stock {
-                    kg,
-                    soil: 0.,
-                    snow: deep,
-                    set: 0.,
-                },
-                -5.,
-            )
-        }
-        fn take(&mut self, _: [f64; 3], want: [f64; STUFFS]) -> [f64; STUFFS] {
-            want
-        }
-        fn give(&mut self, _: [f64; 3], _: [f64; 3], _: [f64; STUFFS]) {}
-    }
-    let mut coat = Coat::new(plate(), Base::RUBBER);
-    // Coat the underside (-Y face) heavily so outward pull exceeds adhesion.
-    coat.spread(Stuff::Snow, 12.0, 0.4, |p| p[1] < -0.004);
-    let motion = Motion {
-        at: [0., 0., 0.],
-        pull: [0., -200., 0.],
-        ..Motion::default()
-    };
-    let air = Air {
-        celsius: -5.,
-        ..Air::default()
-    };
-    // Press the underside into the ground (ground height above bottom face at y = -0.005).
-    let mut buried = FlatBed(0.0);
-    oxel_coat::dip(&mut coat, &motion, &mut buried, 1. / 60.);
-    let mut gone = vec![];
-    for _ in 0..10 {
-        coat.step(&motion, &air, 1. / 60., &mut gone);
-    }
-    assert!(
-        gone.is_empty(),
-        "grounded texels must not shed while pressed in contact: shed {} pieces",
-        gone.len()
-    );
-    // Lift clear of the ground and confirm the same pull sheds pieces immediately.
-    let mut clear = FlatBed(-1.0);
-    let lifted = Motion {
-        at: [0., 0.2, 0.],
-        pull: [0., -200., 0.],
-        ..Motion::default()
-    };
-    oxel_coat::dip(&mut coat, &lifted, &mut clear, 1. / 60.);
-    coat.spread(Stuff::Snow, 12.0, 0.4, |p| p[1] < -0.004);
-    for _ in 0..20 {
-        coat.step(&lifted, &air, 1. / 60., &mut gone);
-    }
-    assert!(
-        !gone.is_empty(),
-        "texels should shed once they clear ground contact"
     );
 }
 

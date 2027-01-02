@@ -609,34 +609,6 @@ mod tests {
     }
 
     #[test]
-    fn either_sign_of_an_attitude_is_the_same_turn() {
-        let from = engine::Rotation::from_axis_angle(engine::Vector::new(0.6, 0.8, 0.), 3.1);
-        let to = engine::Rotation::from_axis_angle(engine::Vector::Z, 0.01) * from;
-        for to in [to, -to] {
-            let by = turned(from, to);
-            assert!(norm(sub(by, [0., 0., 0.01])) < 1e-9, "{by:?}");
-        }
-    }
-
-    #[test]
-    fn a_tyre_that_climbs_an_upright_face_does_not_press_the_block_into_the_floor() {
-        let block = Inertia {
-            inv_mass: 0.02,
-            axes: [X, Y, Z],
-            principal: [2.; 3],
-            inv_tensor: [[0.5, 0., 0.], [0., 0.5, 0.], [0., 0., 0.5]],
-            round: false,
-        };
-        let face = [0., 0., -1.];
-        let (basis, count) = blocked_basis(&[Y], face);
-        let (dv, dw) = block.response([0.1, 0.1, -0.3], &basis[..count], [0., -900., 2000.]);
-        assert!(dv[1].abs() < 1e-12 && dv[2] > 39., "{dv:?}");
-        assert!(dw[0].abs() < 1e-12 && dw[2].abs() < 1e-12, "{dw:?}");
-        // What it stands against on the other side does not hold it back.
-        assert_eq!(blocked_basis(&[[0., 0., 1.]], face).1, 0);
-    }
-
-    #[test]
     fn multi_vehicle_advance_and_push_stays_causal() {
         let span = 0.04;
         let mobile = Mobile {

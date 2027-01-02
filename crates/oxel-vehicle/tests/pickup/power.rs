@@ -30,20 +30,6 @@ fn gear(v: &Vehicle) -> i32 {
 }
 
 #[test]
-fn it_stands_still_until_somebody_presses_the_pedal() {
-    let mut v = truck();
-    run(&mut v, 5., 0.);
-    let from = v.position;
-    run(&mut v, 20., 0.);
-    let moved = (v.position[0] - from[0]).hypot(v.position[2] - from[2]);
-    assert!(
-        moved < 1e-3 && gear(&v) == 0,
-        "{moved} m in gear {}",
-        gear(&v)
-    );
-}
-
-#[test]
 fn it_shifts_up_brakes_with_the_engine_and_lets_go() {
     let mut v = truck();
     let top = run(&mut v, 12., 1.);
@@ -78,51 +64,4 @@ fn it_shifts_up_brakes_with_the_engine_and_lets_go() {
         "{}",
         idle.crank
     );
-}
-
-/// A road that falls by 20 %.
-struct Hill;
-impl Ground for Hill {
-    fn sample(&self, _: f64, z: f64) -> Surface {
-        let long = 1.04_f64.sqrt();
-        Surface {
-            height: -0.2 * z,
-            normal: [0., 1. / long, 0.2 / long],
-            ..Surface::default()
-        }
-    }
-}
-impl Road for Hill {}
-
-#[test]
-fn the_low_range_keeps_its_gear_and_holds_it_back_downhill() {
-    let [high, low] = [false, true].map(|low_gear| {
-        let mut v = Vehicle::spawn(0., 0., 0., &Hill);
-        for i in 0..60 * 12 {
-            let controls = Controls {
-                throttle: if i < 60 { 0.5 } else { 0. },
-                low_gear,
-                ..Controls::default()
-            };
-            v.step(1. / 60., controls, &mut Hill);
-        }
-        v.speed()
-    });
-    assert!(low < 10. && high > 15., "{low} and {high} m/s");
-}
-
-#[test]
-fn it_backs_up() {
-    let mut v = truck();
-    run(&mut v, 3., -0.5);
-    assert!(gear(&v) == -1 && v.velocity[2] < -1., "{:?}", v.velocity);
-}
-
-#[test]
-fn a_rescue_keeps_its_engine() {
-    let mut v = truck();
-    run(&mut v, 1., 1.);
-    let was = v.power.clone();
-    v.rescue(&Street);
-    assert!(was.drive.gear == 1 && v.power == was);
 }

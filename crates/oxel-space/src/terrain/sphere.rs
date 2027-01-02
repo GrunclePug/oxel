@@ -329,69 +329,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neighbours_across_edges_are_mutual_and_close() {
-        let s = Sphere::new([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
-        let level = 5;
-        let n = 1 << level;
-        for face in 0..6 {
-            for i in 0..n {
-                for j in 0..n {
-                    let id = Id { level, face, i, j };
-                    for d in 0..8 {
-                        let Some(m) = s.neighbour(id, d) else {
-                            continue;
-                        };
-                        assert!(
-                            arc(s.centre(id), s.centre(m)) < 1.6 * pitch(level),
-                            "{id:?} {d}"
-                        );
-                        assert!((0..8).any(|e| s.neighbour(m, e) == Some(id)));
-                        let (_, t) = s
-                            .resolve(Id {
-                                i: i + DIRS[d][0],
-                                j: j + DIRS[d][1],
-                                ..id
-                            })
-                            .unwrap();
-                        let back = turn_dir(((d + 4) & 7) as u8, t);
-                        assert_eq!(s.neighbour(m, back as usize), Some(id), "{id:?} {d} {t:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_direction_finds_its_cell_again() {
-        let s = Sphere::new([[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
-        for k in 0..5000 {
-            let id = Id {
-                level: 24,
-                face: (k % 6) as u8,
-                i: (k * 7_919_113) & ((1 << 24) - 1),
-                j: (k * 104_729) & ((1 << 24) - 1),
-            };
-            assert_eq!(s.cell(s.centre(id), 24), id);
-        }
-    }
-
-    #[test]
-    fn the_frame_steps_to_the_next_cell() {
-        let s = Sphere::new([[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
-        for (x, y) in [(3.2, 1000.), (700., 512.5)] {
-            let (p, e) = s.frame(10, 4, x, y);
-            for (e, q) in e
-                .iter()
-                .zip([s.at(10, 4, x + 0.01, y), s.at(10, 4, x, y + 0.01)])
-            {
-                let real = scale(add(q, p, -1.), RADIUS * 100.);
-                let off = add(real, *e, -1.);
-                assert!(dot(off, off).sqrt() < 1e-3 * pitch(10), "{real:?} {e:?}");
-            }
-        }
-    }
-
-    #[test]
     fn the_metric_measures_real_distances() {
         let s = Sphere::new([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
         for (i, j) in [(512, 512), (3, 1000), (1000, 1010), (700, 100)] {

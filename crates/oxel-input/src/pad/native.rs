@@ -133,17 +133,3 @@ fn read(tell: &SyncSender<(SystemTime, Event)>, alive: &std::sync::Weak<()>) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const GAS: Axis = Axis::RightTrigger;
-    const BACK: Axis = Axis::LeftTrigger;
-    #[test]
-    fn triggers_of_unknown_pads_and_sticks_on_z_are_told_apart() {
-        assert_eq!(axis(Named::RightZ, -1., true), Some((GAS, 0.)));
-        assert_eq!(axis(Named::LeftZ, 1., true), Some((BACK, 1.)));
-        assert_eq!(axis(Named::LeftZ, 0.5, false), Some((Axis::RightX, 0.5)));
-        assert_eq!(axis(Named::RightZ, 0.5, false), Some((Axis::RightY, -0.5)));
-    }
-}

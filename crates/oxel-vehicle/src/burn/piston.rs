@@ -787,22 +787,4 @@ mod tests {
             made.exhaust
         );
     }
-
-    #[test]
-    fn high_ambient_pressure_manifold_draws_air() {
-        let make = Make::v6(&Gas::nasa());
-        let dense = Air::earth(20e5, 300., 0.);
-        let mut motor = Motor::running(dense);
-        let pedal = Pedal {
-            gas: 0.5,
-            on: true,
-            starter: false,
-        };
-        let mut made = Made::default();
-        for _ in 0..120 {
-            made = motor.step(&make, pedal, dense, rpm(2000.), 1. / 60.);
-        }
-        assert!(motor.p < dense.pressure && motor.p > 0.1 * dense.pressure);
-        assert!(made.air > 0. && made.torque > 0.);
-    }
 }

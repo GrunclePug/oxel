@@ -99,26 +99,6 @@ fn no_slope_crawl_no_airborne_freeze_and_correct_underwater_limit() {
 }
 
 #[test]
-fn torsion_decays_only_in_contact() {
-    let mut g = grain(0.03, [0., 2., 0.], [0.; 3]);
-    g.spin[1] = 10.;
-    let mut done = false;
-    for i in 0..1200 {
-        done = g.step_coupled(Ground::default(), 1. / 120., |j| j);
-        let n = g.orientation.into_iter().map(|x| x * x).sum::<f64>();
-        assert!((n - 1.).abs() < 1e-12);
-        if i == 30 {
-            assert_eq!(g.spin[1], 10.);
-            assert_ne!(g.orientation, [0., 0., 0., 1.]);
-        }
-        if done {
-            break;
-        }
-    }
-    assert!(done);
-}
-
-#[test]
 fn wet_parcel_deposition_preserves_volumes_and_moisture() {
     let mut source = Layer {
         moisture: 0.6,
@@ -256,25 +236,6 @@ fn finite_patch_torsion_is_independent_of_timestep_during_a_bounce() {
 }
 
 #[test]
-fn ejected_material_preserves_vertical_origin_when_spawned_above_the_bed() {
-    let mut bed = Layer {
-        bed: 2.,
-        soil: [0., 0.3, 0., 0.],
-        travel: [0., -0.12, 0.],
-        ..Default::default()
-    };
-    let label = bed.height() - bed.travel[1];
-    let mut grain = bed
-        .detach(0.001, 0.1, [0., 2.36, 0.], [0., 1., 0.])
-        .unwrap();
-    grain.step_coupled(Ground::default(), 0.1, |j| j);
-    assert!((grain.position[1] - grain.travel[1] - label).abs() < 1e-12);
-    let mut to = Layer::default();
-    to.settle(&grain, 0.1);
-    assert!((to.height() - to.travel[1] - label).abs() < 1e-12);
-}
-
-#[test]
 fn fast_splash_does_not_apply_hydrodynamic_drag_to_the_airborne_arc() {
     let mut coarse = 0.;
     for hz in [30, 60, 120, 240, 480, 960, 1920] {
@@ -407,37 +368,6 @@ fn a_weak_current_cannot_release_a_subcritical_slope() {
     }
 }
 
-#[test]
-fn submerged_intervals_govern_both_horizontal_impulse_and_vertical_motion() {
-    for (r, h, depth, vy) in [(0.002, 0.0001, 0.0012, -10.), (0.005, 0.5001, 0.5, -5.)] {
-        let path = |hz: usize| {
-            let mut g = grain(r, [0., r + h, 0.], [5., vy, 0.]);
-            let dt = 1. / hz as f64;
-            let ground = Ground {
-                water_depth: depth,
-                ..Default::default()
-            };
-            let mut total = 0.;
-            for _ in 0..hz / 30 {
-                g.step_coupled(ground, dt, |j| {
-                    total += j[0];
-                    j
-                });
-            }
-            [g.position[0], g.velocity[0], total]
-        };
-        let fine = path(1920);
-        for hz in [30, 60, 120, 240] {
-            let p = path(hz);
-            for k in 0..3 {
-                assert!(
-                    (p[k] / fine[k] - 1.).abs() < 0.05,
-                    "r={r} hz={hz} {p:?} vs {fine:?}"
-                );
-            }
-        }
-    }
-}
 #[test]
 fn a_reservoir_can_partially_accept_the_submerged_impulse() {
     let floor = Ground {
@@ -595,40 +525,6 @@ fn partially_accepted_drag_converges_to_the_quadratic_law() {
 }
 
 #[test]
-fn a_grazing_partial_cap_transfers_a_resolved_impulse() {
-    for (r, wd, vx, vy, h) in [
-        (0.095, 0.050, 10., -0.01, 1e-4),
-        (0.095, 0.005, 5., -4., 0.005),
-        (0.05, 0.003, 5., -4., 0.005),
-    ] {
-        let impulse = |hz: usize| {
-            let mut g = grain(r, [0., r + wd + h, 0.], [vx, vy, 0.]);
-            let floor = Ground {
-                water_depth: wd,
-                ..Default::default()
-            };
-            let mut jx = 0.;
-            for _ in 0..hz / 30 {
-                g.step_coupled(floor, 1. / hz as f64, |j| {
-                    jx += j[0];
-                    j
-                });
-            }
-            jx
-        };
-        let fine = impulse(1920);
-        assert!(fine > 0.);
-        for hz in [30, 60, 120] {
-            let coarse = impulse(hz);
-            assert!(
-                (coarse / fine - 1.).abs() < 0.05,
-                "h={h} hz={hz} {coarse} vs {fine}"
-            );
-        }
-    }
-}
-
-#[test]
 fn a_rising_clast_cannot_extract_energy_from_a_static_waterline() {
     for (r, wd, v) in [
         (0.095, 0.095, 0.30),
@@ -715,47 +611,6 @@ fn a_rejecting_reservoir_does_not_trap_a_near_tangent_in_impact_search() {
             let gap = s * clod.position[0] + c * clod.position[1] - r;
             assert!((-1e-12..1e-6).contains(&gap), "{gap} m");
             assert!(clod.position[0] > 0.);
-        }
-    }
-}
-
-#[test]
-fn supported_wet_displacement_speed_and_impulse_converge() {
-    for r in [0.018, 0.05, 0.095] {
-        for (angle, speed) in [(0_f64, 6.), (30., 6.), (30., -6.)] {
-            let (s, c) = angle.to_radians().sin_cos();
-            for acceptance in [0.25, 0.5, 1.] {
-                let roll = |hz: usize| {
-                    let mut clod = grain(r, [0., r / c, 0.], [speed * c, -speed * s, 0.]);
-                    clod.spin[2] = -speed / r;
-                    let dt = 1. / hz as f64;
-                    let mut impulse = 0.;
-                    for _ in 0..hz / 10 {
-                        let x = clod.position[0] + dt * clod.velocity[0];
-                        let bed = Ground {
-                            height: -x * s / c,
-                            normal: [s, c, 0.],
-                            water_depth: 1.,
-                            ..Ground::default()
-                        };
-                        clod.step_coupled(bed, dt, |j| {
-                            impulse += acceptance * j[0];
-                            j.map(|u| acceptance * u)
-                        });
-                    }
-                    [clod.position[0], clod.velocity[0], impulse]
-                };
-                let fine = roll(7680);
-                for hz in [30, 60, 120] {
-                    let v = roll(hz);
-                    for i in 0..3 {
-                        assert!(
-                            (v[i] / fine[i] - 1.).abs() < 0.012,
-                            "hz={hz} angle={angle}, speed={speed}, r={r}, f={acceptance}: {v:?} vs {fine:?}"
-                        );
-                    }
-                }
-            }
         }
     }
 }

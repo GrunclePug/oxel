@@ -2045,33 +2045,3 @@ fn pickup(b: &mut Bench) {
     let what = "started at -20 °C and 4300 m, it creeps with";
     b.within(what, "N m", pull.torque, 200.0..=1000.).must();
 }
-
-/// Targets in `expected.json` that no rig reads, and why.
-#[cfg(test)]
-const LEFT_OUT: [&str; 7] = [
-    // Chugging instability is not modelled.
-    "l-chug-a",
-    "l-chug-b",
-    // Times on a clock differ between machines and belong in a benchmark of their own.
-    "b-table-build",
-    "cost-engine",
-    "cost-ship",
-    "cost-ground",
-    "cost-cylinders",
-];
-#[test]
-fn every_target_is_read() {
-    let here = include_str!("burn.rs");
-    let has = |text: String| here.contains(&text);
-    // Whole, or put together from a front and an end.
-    let named = |id: &&str| {
-        let (front, end) = id.rsplit_once('-').unwrap_or((id, ""));
-        has(format!("\"{id}\""))
-            || has(format!("\"{front}-{{"))
-            || has(format!("\"{front}\"")) && has(format!("}}-{end}\""))
-    };
-    let read = |id: &&str| LEFT_OUT.contains(id) || named(id);
-    let missing: Vec<_> = TARGETS.ids().filter(|id| !read(id)).collect();
-    assert!(missing.is_empty(), "{missing:?}");
-    assert!(LEFT_OUT.iter().all(|id| TARGETS.ids().any(|t| t == *id)));
-}

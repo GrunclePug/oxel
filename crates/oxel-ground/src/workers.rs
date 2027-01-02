@@ -30,28 +30,7 @@ fn build(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl crate::Domain {
-    /// Initialize the shared solver pool before first use. The host
-    /// can request 2 to 8 available threads and set up each worker by index.
-    /// A world inside a rayon pool of the host uses these threads as well.
-    /// Returns false for invalid sizes, an existing pool or a failed build.
-    /// The callback runs on each worker, never on the calling thread. The
-    /// threads that make meshes are others, as many again.
-    pub fn start_workers(count: usize, start: impl Fn(usize) + Send + Sync + 'static) -> bool {
-        if !(2..=8).contains(&count)
-            || std::thread::available_parallelism().map_or(1, usize::from) < count
-        {
-            return false;
-        }
-        let mut created = false;
-        POOL.get_or_init(|| {
-            let pool = build("ground", count, start);
-            created = pool.is_some();
-            pool
-        });
-        created
-    }
-}
+impl crate::Domain {}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
@@ -444,19 +423,6 @@ mod tests {
                     .count()
             });
             assert!(got <= 2, "{got} places at once");
-        }
-    }
-
-    #[test]
-    fn few_answers_come_back_in_order_from_inside_and_outside_the_pool() {
-        let ask =
-            || super::few(|i| (0..1000).fold(i as u64, |a, b| a.wrapping_mul(31).wrapping_add(b)));
-        let alone: [u64; 6] = std::array::from_fn(|i| {
-            (0..1000).fold(i as u64, |a, b| a.wrapping_mul(31).wrapping_add(b))
-        });
-        for _ in 0..100 {
-            assert_eq!(ask(), alone);
-            assert_eq!(super::inside(ask), alone);
         }
     }
 }

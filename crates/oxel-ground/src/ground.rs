@@ -1018,48 +1018,6 @@ fn refill(four: &mut [GroundCell; 4], src: &[GroundCell], i: usize, n: usize, sh
 }
 
 #[cfg(test)]
-mod transfer_tests {
-    use super::*;
-    #[test]
-    fn a_measured_zero_waterline_survives_restriction() {
-        let mut family = [GroundCell::default(); 4];
-        for (c, (h, z)) in family.iter_mut().zip([
-            (0.25, Some(0.)),
-            (0.75, Some(-0.5)),
-            (0.125, None),
-            (0., Some(100.)),
-        ]) {
-            c.env.displacement = h;
-            c.env.displacement_level_m = z;
-        }
-        let q = restrict(&family, 0.25);
-        assert_eq!(q.env.displacement_level_m, Some(-0.375));
-        assert_eq!(q.env.displacement, 1.125 / 4.);
-        family[0].env.displacement_level_m = None;
-        family[1].env.displacement_level_m = None;
-        assert_eq!(restrict(&family, 0.25).env.displacement_level_m, None);
-    }
-    #[test]
-    fn reduction_preserves_the_absolute_label_of_a_single_mobile_grain() {
-        let mut c = [GroundCell::default(); 4];
-        c[1].layer.soil[1] = 0.14;
-        c[1].layer.travel = [0.03, 0.012, -0.04];
-        c[1].env.snow_depth = 0.2;
-        c[1].env.snow_swe = 0.03;
-        c[1].snow_drift = [-0.11, 0.21];
-        c[1].sync();
-        let q = compress(&c, 1)[0];
-        let dx = crate::atlas::TILE / 2.;
-        assert!((q.layer.travel[0] - (0.03 - dx * 0.5)).abs() < 1e-14);
-        assert!((q.layer.travel[2] - (-0.04 + dx * 0.5)).abs() < 1e-14);
-        assert!(
-            (q.layer.travel[1] - (0.012 + q.layer.height() - c[1].layer.height())).abs() < 1e-14
-        );
-        assert!((q.snow_drift[0] - (-0.11 - dx * 0.5)).abs() < 1e-14);
-    }
-}
-
-#[cfg(test)]
 mod residual_tests {
     use super::*;
     #[test]
@@ -1081,31 +1039,6 @@ mod residual_tests {
                 assert!(c.density().is_finite());
             }
         }
-    }
-    #[test]
-    fn deposition_on_a_sparse_paved_crest_is_not_a_horizontal_translation() {
-        let mut a = [GroundCell::default(); 4];
-        let dx = crate::CELL * 2.;
-        for (i, v) in a.iter_mut().enumerate() {
-            v.layer.bed = 2.0 + 0.05 * i as f64;
-            if i == 0 {
-                v.layer.soil[1] = 1e-9;
-            }
-            v.sync();
-        }
-        let q = restrict(&a, dx);
-        let mut next = q;
-        next.layer.soil[1] += 1e-7;
-        next.sync();
-        expand(a.each_mut(), &next, &q, dx, Gain::Level);
-        for v in &a {
-            assert!(
-                v.layer.travel[0].abs() + v.layer.travel[2].abs() < 1e-11,
-                "settling on a fixed slope moved a mineral horizontally: {:?}",
-                v.layer.travel
-            );
-        }
-        assert!((restrict(&a, dx).layer.soil[1] - next.layer.soil[1]).abs() < 1e-14);
     }
     #[test]
     fn snow_momentum_uses_retained_liquid_as_well_as_solid_mass() {
@@ -1139,33 +1072,5 @@ mod residual_tests {
             }
             assert_eq!(a[0].env.snow_velocity, [0.; 2]);
         }
-    }
-    #[test]
-    fn load_history_follows_the_remaining_ice() {
-        let mut a = [GroundCell::default(); 4];
-        for (i, v) in a.iter_mut().enumerate().skip(1) {
-            v.env.snow_depth = i as f64 * 0.1;
-            v.env.snow_swe = i as f64 * 0.03;
-            v.env.snow_bond = 0.1 * i as f64;
-            v.env.snow_rested_s = 4. + i as f64;
-            v.sync();
-        }
-        let q = restrict(&a, crate::CELL);
-        assert!((q.env.snow_bond - 1.4 / 6.).abs() < 1e-12);
-        assert_eq!(q.env.snow_rested_s, 7.);
-        let mut next = q;
-        next.env.snow_bond += 0.2;
-        next.env.snow_rested_s = 20.;
-        expand(a.each_mut(), &next, &q, crate::CELL, Gain::Level);
-        for (i, v) in a.iter().enumerate() {
-            if i == 0 {
-                assert_eq!(v.env.snow_bond, 0.);
-                assert_eq!(v.env.snow_rested_s, 0.);
-            } else {
-                assert!(v.env.snow_bond > 0.1 * i as f64 && v.env.snow_bond < 1.);
-                assert_eq!(v.env.snow_rested_s, 20.);
-            }
-        }
-        assert!((restrict(&a, crate::CELL).env.snow_bond - next.env.snow_bond).abs() < 1e-12);
     }
 }

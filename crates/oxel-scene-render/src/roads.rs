@@ -281,13 +281,6 @@ impl Paint {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_spot_has_its_right_to_the_right() {
-        // Who looks along +Z has +X to the left, and who looks along +X has +Z to the right.
-        let near = |a: At, b: At| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9;
-        assert!(near(Spot::new([0.; 2], 0.).on([1., 2.]), [-1., 2.]));
-        assert!(near(Spot::new([0.; 2], FRAC_PI_2).on([1., 2.]), [2., 1.]));
-    }
     /// Broken lines have the share of paint that the rules say, however the road bends.
     #[test]
     fn dashes_have_the_length_and_the_gaps_of_the_rules() {

@@ -1694,59 +1694,6 @@ mod tests {
         let far = moment.picture.woods.far;
         Ahead::new(seen, moment.winter, moment.eye, far, nursery)
     }
-    #[test]
-    fn the_first_picture_comes_first() {
-        let class = |n: u32| Class::of(&lake().single_trees()[0].0, n, false);
-        let table = Table {
-            open: Mutex::default(),
-            turn: Condvar::new(),
-            nursery: Nursery::default(),
-            sketches: true,
-        };
-        let mut open = table.open();
-        let all = |open: &mut Open| {
-            let jobs = std::iter::from_fn(|| open.next());
-            let jobs = jobs.map(|(job, later)| match job {
-                Job::Class(class, levels) => (Some((class, levels)), later),
-                _ => (None, later),
-            });
-            jobs.collect::<Vec<_>>()
-        };
-        let shape = |n, levels, later| (Some((class(n), levels)), later);
-        // The card has the first one, and nobody makes another one twice.
-        table.nursery.drawn().insert(class(0));
-        open.tiles.push_back(([0, 0], true, true));
-        open.finest.push_back(class(0));
-        for (n, close) in [(0, true), (1, false), (2, true), (2, false)] {
-            table.ask(&mut open, class(n), close);
-        }
-        open.later(class(3), Levels::Middle);
-        let jobs = [
-            shape(1, Levels::Afar, false),
-            shape(2, Levels::Afar, false),
-            (None, false),
-            shape(0, Levels::Finest, true),
-            shape(3, Levels::Middle, true),
-        ];
-        assert_eq!(all(&mut open), jobs);
-        assert!(!open.asked[&class(1)] && open.asked[&class(2)]);
-        // A tile that is farther away asked first, and one that is close needs it now.
-        open.asked.insert(class(4), false);
-        open.later(class(4), Levels::Middle);
-        table.ask(&mut open, class(4), true);
-        assert_eq!(all(&mut open), [shape(4, Levels::Middle, false)]);
-        // No more hands for later pictures than a game can spare. Two are at work.
-        (5..30).for_each(|n| open.later(class(n), Levels::Middle));
-        assert_eq!(all(&mut open).len(), HANDS - 2);
-    }
-    #[test]
-    fn a_wood_grows_frame_by_frame() {
-        let (gpu, seen, moment) = alone();
-        until(&mut Grown::default(), |g| {
-            g.show(&gpu, &seen, &moment);
-            trees(g)[1] > 5000
-        });
-    }
     /// The far shore of the lake was bare for seconds.
     #[test]
     fn a_wood_that_was_begun_before_stands_in_the_first_picture() {

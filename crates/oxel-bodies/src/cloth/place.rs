@@ -331,11 +331,6 @@ impl Clothes {
     pub fn lay_wet(&self, world: &Domain, cloth: Slot, net: &Net, wet: &mut Vec<f32>) -> bool {
         self.see(world, cloth, |c, _| net.lay_wet(c, wet)).is_some()
     }
-    /// Synchronizes `net` with any fabric or eyelet tears on `cloth`. Returns `true` when
-    /// `net` rebuilt its triangles and `hem_edges()`, `false` on an O(1) intact no-op.
-    pub fn sync_net(&self, world: &Domain, cloth: Slot, net: &mut Net) -> bool {
-        self.see(world, cloth, |c, _| net.sync(c)).unwrap_or(false)
-    }
     /// Soaks every vertex of a world cloth to `wetness` (`[0, 1]`), waking it if needed.
     pub fn soak(&self, world: &mut Domain, cloth: Slot, wetness: f32) -> bool {
         self.edit(world, cloth, |c| c.soak(wetness)).is_some()

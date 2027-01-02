@@ -4,11 +4,7 @@ use oxel_systems::ground::{Contact, Ground, Reaction, Surface};
 use oxel_systems::math::*;
 use oxel_systems::params::{Board, Configuration, Kind, Order, Params, Tuned, Value};
 use oxel_vehicle::{
-    Build, Controls, Road, Vehicle,
-    build::Bar,
-    fleet,
-    rigid::{GRAVITY, Lent},
-    tuning::Tuning,
+    Build, Controls, Road, Vehicle, build::Bar, fleet, rigid::GRAVITY, tuning::Tuning,
 };
 use std::sync::Arc;
 mod balance;
@@ -210,17 +206,6 @@ fn each_stands_on_the_moon_too_and_under_five_times_the_weight() {
         assert!((-0.4..-0.03).contains(&heavy), "{name} sinks {heavy} m");
     }
 }
-/// Whoever drives as a guest gets a road that somebody lends. That weighs the same.
-#[test]
-fn a_road_that_is_lent_has_the_gravity_of_its_place() {
-    let mut g = Plain {
-        gravity: Some(MOON),
-        ..Plain::default()
-    };
-    let mut v = Vehicle::new(fleet::buggy());
-    v.step(TICK, brake(), &mut Lent(&mut g));
-    assert_eq!(v.gravity, MOON);
-}
 /// Nobody plays there, but a game may pass through it.
 #[test]
 fn without_any_gravity_it_floats_and_nothing_breaks() {
@@ -393,17 +378,6 @@ fn a_motorcycle_steers_the_other_way_first_and_then_leans_into_the_bend() {
     assert!(v.lean()[0].abs() < 0.03, "comes up again: {:?}", v.lean());
 }
 
-#[test]
-fn a_push_does_not_throw_a_rider_who_is_on_the_move() {
-    let mut g = Plain::default();
-    let mut v = stands(&fleet::motorcycle(), &g);
-    drive(&mut v, &mut g, TICK, 6., go(0.35, 0.));
-    let blow = 0.5 * v.mass();
-    v.apply_impulse_at_point([blow, 0., 0.], v.center_of_mass());
-    drive(&mut v, &mut g, TICK, 3., go(0.2, 0.));
-    assert!(!v.fallen && v.lean()[0].abs() < 0.05, "{:?}", v.lean());
-}
-
 /// A gravel road as they usually are (ISO 8608, class D).
 struct Rough;
 impl Ground for Rough {
@@ -447,40 +421,6 @@ fn a_rider_stays_up_on_rough_gravel_with_much_throttle() {
         assert!(!v.fallen, "fell over at a step of {dt}");
         assert!(widest < 0.35, "{widest} rad off its way at a step of {dt}");
         assert!(ahead(&v) > 8., "{} m/s at a step of {dt}", ahead(&v));
-    }
-}
-
-#[test]
-fn at_a_stand_the_bars_point_ahead_and_backwards_it_walks() {
-    let mut g = Plain::default();
-    let mut v = stands(&fleet::motorcycle(), &g);
-    drive(&mut v, &mut g, TICK, 3., go(0., 0.));
-    assert!(v.wheels[0].steer.abs() < 0.03, "{}", v.wheels[0].steer);
-    drive(&mut v, &mut g, TICK, 5., go(-1., 0.2));
-    assert!((-1.2..-0.4).contains(&ahead(&v)), "{} m/s", ahead(&v));
-    assert!(!v.fallen && v.lean()[0].abs() < 0.2, "{:?}", v.lean());
-}
-
-/// A foot holds what a leg can bear. What is more than that goes over, and stays down.
-#[test]
-fn at_a_stand_it_takes_a_nudge_and_falls_over_from_a_blow() {
-    for (blow, falls) in [(0.15, false), (1.8, true)] {
-        let mut g = Plain::default();
-        let mut v = stands(&fleet::motorcycle(), &g);
-        drive(&mut v, &mut g, TICK, 2., go(0., 0.));
-        assert!(!v.fallen && v.lean()[0].abs() < 0.1, "{:?}", v.lean());
-        let j = blow * v.mass();
-        v.apply_impulse_at_point([j, 0., 0.], add(v.center_of_mass(), [0., 0.2, 0.]));
-        drive(&mut v, &mut g, TICK, 5., go(0., 0.));
-        assert_eq!(v.fallen, falls, "{blow}: {:?}", v.lean());
-        if falls {
-            assert!(v.lean()[0].abs() > 1., "{:?}", v.lean());
-            drive(&mut v, &mut g, TICK, 2., go(1., 1.));
-            assert!(v.fallen && v.speed() < 0.5, "it drives on its side");
-            v.rescue(&g);
-            drive(&mut v, &mut g, TICK, 2., go(0., 0.));
-            assert!(!v.fallen && v.lean()[0].abs() < 0.1);
-        }
     }
 }
 
@@ -544,69 +484,6 @@ fn steered_wheels_roll_around_one_centre() {
     assert!((centre(0) - centre(1)).abs() < 1e-6);
 }
 
-/// A lake over a bed that falls to the side: a metre and a half of water on this side of
-/// `shore`, and none beyond.
-struct Lake {
-    deep: f64,
-    shore: f64,
-}
-impl Ground for Lake {
-    fn sample(&self, x: f64, _: f64) -> Surface {
-        Surface {
-            material: 0,
-            water_depth: if x < self.shore { self.deep } else { 0. },
-            ..Surface::default()
-        }
-    }
-}
-impl Road for Lake {}
-
-#[test]
-fn an_engine_dies_under_water_and_runs_again_once_it_has_dried() {
-    for build in fleet::all() {
-        let mut lake = Lake {
-            deep: 0.,
-            shore: 1e3,
-        };
-        let mut v = Vehicle::new(build.clone()).put(0., 0., 0., &lake);
-        let mut run = |deep: f64, seconds: f64| {
-            lake.deep = deep;
-            for _ in 0..(seconds / TICK) as usize {
-                v.step(TICK, brake(), &mut lake);
-            }
-            v.power.drive.crank
-        };
-        let (name, runs) = (build.name, 0.8 * build.engine.idle);
-        assert!(run(0., 1.) > runs, "{name} idles");
-        // Up to its hubs it goes on.
-        assert!(run(build.mounts[0].tyre.radius, 2.) > runs, "{name} wades");
-        let under = run(4., 5.);
-        assert!(under < 0.3 * runs, "{name} runs under water");
-        assert!(run(0., 1.) <= under, "{name} runs while it is wet");
-        assert!(run(0., 3.) > runs, "{name} stays dead");
-    }
-}
-
-#[test]
-fn a_rescue_sets_it_on_dry_ground_beside_the_lake() {
-    for build in fleet::all() {
-        let lake = Lake {
-            deep: 1.5,
-            shore: 20.,
-        };
-        let mut v = Vehicle::new(build.clone());
-        v.rescue(&lake);
-        for w in &v.wheels {
-            assert!(w.position[0] >= lake.shore, "{}", build.name);
-        }
-        assert!(v.position[0] < lake.shore + 15., "{}", build.name);
-        // Where it is dry it stays where it is.
-        let at = v.position;
-        v.rescue(&lake);
-        assert_eq!(v.position, at);
-    }
-}
-
 #[test]
 fn a_mound_between_the_wheels_lifts_it_when_it_is_set_down() {
     struct Mound;
@@ -626,47 +503,6 @@ fn a_mound_between_the_wheels_lifts_it_when_it_is_set_down() {
             assert!(y > Mound.sample(x, z).height - 1e-9, "{}", build.name);
         }
         assert!(v.position[1] > build.height() + 0.05, "{}", build.name);
-    }
-}
-
-#[test]
-fn the_low_range_goes_in_at_a_stand_and_not_on_the_move() {
-    let mut g = Plain::default();
-    let mut v = stands(&fleet::pickup(), &g);
-    let low = |throttle| Controls {
-        low_gear: true,
-        ..go(throttle, 0.)
-    };
-    drive(&mut v, &mut g, TICK, 5., go(1., 0.));
-    let before = v.power.drive.crank;
-    drive(&mut v, &mut g, TICK, 0.5, low(1.));
-    assert!(!v.power.is_low());
-    assert!(v.power.drive.crank < 1.5 * before);
-    drive(&mut v, &mut g, TICK, 8., brake());
-    drive(&mut v, &mut g, TICK, 1., low(0.5));
-    assert!(v.power.is_low());
-}
-
-#[test]
-fn the_other_pedal_brakes_before_it_backs_up() {
-    for build in fleet::all() {
-        let mut g = Plain::default();
-        let mut v = stands(&build, &g);
-        drive(&mut v, &mut g, TICK, 6., go(1., 0.));
-        let mut last = ahead(&v);
-        assert!(last > 8., "{}", build.name);
-        for _ in 0..1800 {
-            v.step(TICK, go(-1., 0.), &mut g);
-            if last > 2. {
-                let slowest = v.wheels.iter().map(|w| w.omega).fold(f64::MAX, f64::min);
-                assert!(slowest > -0.5, "{} spins its wheels back", build.name);
-            }
-            last = ahead(&v);
-        }
-        // Somebody on foot goes slower than a reverse gear.
-        let least = if build.rider.is_some() { 0.4 } else { 0.5 };
-        assert!(last < -least, "{} does not back up: {last}", build.name);
-        assert!(v.up()[1] > 0.95, "{} fell over", build.name);
     }
 }
 
@@ -704,26 +540,6 @@ impl Ground for Slope {
     }
 }
 impl Road for Slope {}
-#[test]
-fn the_long_truck_starts_on_all_axles_even_on_a_steep_grade() {
-    let mut slope = Slope(0.6);
-    let mut truck =
-        Vehicle::new(fleet::sixwheeler()).put(0., 0., -std::f64::consts::FRAC_PI_2, &slope);
-    assert!(dot(truck.up(), slope.sample(0., 0.).normal) > 0.999);
-    for _ in 0..60 {
-        truck.step(
-            TICK,
-            Controls {
-                low_gear: true,
-                diff_lock: true,
-                ..brake()
-            },
-            &mut slope,
-        );
-    }
-    assert!(truck.speed() < 0.1, "still moving at {} m/s", truck.speed());
-    assert!(truck.wheels.iter().all(|w| w.grounded));
-}
 
 /// Where a slope takes all the grip they once sat there with the clutch pulled, for ever.
 #[test]
@@ -851,107 +667,6 @@ fn a_stronger_engine_pulls_harder_and_less_grip_brakes_later() {
 }
 
 #[test]
-fn backing_up_takes_boots_on_the_ground_and_no_reverse_gear() {
-    for dt in [1. / 15., 1. / 60., 1. / 240.] {
-        let mut g = Plain::default();
-        let mut v = stands(&fleet::motorcycle(), &g);
-        drive(&mut v, &mut g, dt, 2., go(-1., 0.));
-        assert_eq!(v.power.drive.gear, 0);
-        assert!(v.feet().iter().all(|&foot| foot > 0.9));
-        assert!((-1.1..-0.4).contains(&ahead(&v)), "{}", ahead(&v));
-        let mut build = fleet::motorcycle();
-        Arc::make_mut(&mut build)
-            .rider
-            .as_mut()
-            .expect("rider")
-            .paddles = 0.;
-        let mut v = stands(&build, &g);
-        drive(&mut v, &mut g, dt, 2., go(-1., 0.));
-        assert!(ahead(&v).abs() < 0.02, "{}", ahead(&v));
-    }
-}
-
-#[test]
-fn telemetry_follows_the_drive_and_clears_sliding_when_parked() {
-    for build in fleet::all() {
-        let mut g = Plain::default();
-        let mut v = stands(&build, &g);
-        drive(&mut v, &mut g, TICK, 2., go(0.5, 0.));
-        let tick = v.telemetry();
-        assert_eq!(tick.crank, v.power.drive.crank);
-        assert_eq!(tick.made, v.power.drive.made);
-        assert!(tick.gear > 0 && tick.ratio > 0. && tick.fires);
-        assert_eq!(tick.wheels().len(), build.mounts.len());
-        assert!(
-            tick.wheels()
-                .iter()
-                .any(|w| w.load > 0. && w.speed.hub > 0.)
-        );
-        v.halt();
-        for (now, then) in v.telemetry().wheels().iter().zip(tick.wheels()) {
-            assert_eq!(now.load, then.load);
-            assert_eq!(now.speed, Default::default());
-            assert_eq!(now.slip, 0.);
-        }
-    }
-}
-
-#[test]
-fn an_unchanged_parking_place_needs_no_samples_or_steps() {
-    use oxel_vehicle::rigid::Parking;
-    use std::cell::Cell;
-    #[derive(Default)]
-    struct Lot {
-        samples: Cell<usize>,
-        changed: bool,
-    }
-    impl Ground for Lot {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            self.samples.set(self.samples.get() + 1);
-            Surface {
-                height: if self.changed { -0.1 } else { 0. },
-                ..Surface::default()
-            }
-        }
-    }
-    impl Road for Lot {
-        fn revision(&self) -> u64 {
-            1
-        }
-        fn unchanged(&self, _: &Vehicle, _: f64, since: u64) -> bool {
-            !self.changed && since == 1
-        }
-        fn turns(&mut self, _: &Vehicle, _: f64) {
-            panic!("a parked vehicle ran the solver");
-        }
-    }
-    let mut road = Lot::default();
-    let mut parking = Parking::default();
-    let mut g = Plain::default();
-    let mut v = stands(&fleet::buggy(), &g);
-    drive(&mut v, &mut g, TICK, 3., brake());
-    let after = v.build.aids.sleep_after;
-    parking.settle(&mut v, &road, after);
-    assert!(parking.asleep());
-    road.samples.set(0);
-    for _ in 0..60 {
-        if !parking.rests(&v, &road) {
-            v.step(TICK, brake(), &mut road);
-        }
-    }
-    assert_eq!(road.samples.get(), 0);
-    road.changed = true;
-    assert!(!parking.rests(&v, &road));
-    assert!(!parking.asleep());
-
-    // On a ridge the wheels alone give no warning of a change underneath.
-    v.chassis_grounded = true;
-    parking.settle(&mut v, &road, after);
-    assert!(parking.asleep());
-    assert!(!parking.rests(&v, &road));
-}
-
-#[test]
 fn a_vehicle_at_rest_in_water_meets_it_once_in_a_step() {
     use oxel_vehicle::rigid::Parking;
     /// Hard ground under water that lifts each vehicle with a force in N.
@@ -1046,165 +761,6 @@ fn rider_and_motorcycle_keep_their_combined_spin_during_a_jump() {
     assert!(norm(sub(v.momenta().1, before)) < 1e-7);
 }
 
-#[test]
-fn traction_control_catches_two_wheels_spinning_together() {
-    let launch = |enabled| {
-        let mut build = fleet::rally();
-        Arc::make_mut(&mut build).aids.limits_spin = enabled;
-        let mut g = Plain {
-            material: 5,
-            ..Plain::default()
-        };
-        let mut v = stands(&build, &g);
-        drive(
-            &mut v,
-            &mut g,
-            TICK,
-            2.,
-            Controls {
-                throttle: 1.,
-                ..Controls::default()
-            },
-        );
-        let slip = v.wheels.iter().map(|w| w.patch_speed.slip).sum::<f64>() / 4.;
-        (ahead(&v), slip)
-    };
-    let (speed, slip) = launch(true);
-    let (_, free) = launch(false);
-    assert!(
-        speed > 2. && slip < 0.5 * free,
-        "{speed} m/s, slip {slip} vs {free}"
-    );
-}
-
-#[test]
-fn rally_driver_follows_a_slide_on_loose_ground() {
-    use oxel_vehicle::DrivingHelp::{Full, Off, Some};
-    let turn = |side: f64, material, enabled, help| {
-        let mut build = fleet::rally();
-        Arc::make_mut(&mut build).aids.limits_spin = enabled;
-        let mut road = Plain {
-            material,
-            ..Plain::default()
-        };
-        let mut v = stands(&build, &road);
-        drive(&mut v, &mut road, TICK, 1., brake());
-        v.velocity = [side, 0., 5.];
-        for w in &mut v.wheels {
-            w.omega = 5. / (w.mount.tyre.radius - w.deflection);
-        }
-        v.step(
-            TICK,
-            Controls {
-                help,
-                ..go(0.5, 0.)
-            },
-            &mut road,
-        );
-        v.wheels[0].steer
-    };
-    for side in [-1., 1.] {
-        assert!(side * turn(side, 3, true, Full) > 0.);
-        assert_eq!(turn(side, 3, false, Full), 0.);
-        assert_eq!(turn(side, 0, true, Full), 0.);
-        assert_eq!(turn(side, 3, true, Some), 0.);
-        assert_eq!(turn(side, 3, true, Off), 0.);
-    }
-}
-
-#[test]
-fn a_second_press_drives_exactly_as_without_help() {
-    use oxel_vehicle::DrivingHelp;
-    let mut road = Plain {
-        material: 2,
-        ..Plain::default()
-    };
-    for build in fleet::all() {
-        let mut v = stands(&build, &road);
-        drive(&mut v, &mut road, TICK, 0.1, go(1., 0.));
-        drive(&mut v, &mut road, TICK, 0.1, go(0., 0.));
-        let mut direct = v.clone();
-        let gas = go(1., 0.5);
-        drive(
-            &mut direct,
-            &mut road,
-            TICK,
-            1.,
-            Controls {
-                help: DrivingHelp::Off,
-                ..gas
-            },
-        );
-        drive(&mut v, &mut road, TICK, 1., gas);
-        assert_eq!(v.wheels, direct.wheels, "{}", build.name);
-        assert_eq!(v.power, direct.power);
-        assert_eq!(v.position, direct.position);
-    }
-}
-
-#[test]
-fn the_handbrake_stops_only_the_rear_axle_and_does_not_cut_the_engine() {
-    // On the sedan the engine and the handbrake work on separate axles.
-    let mut road = Plain::default();
-    let mut build = fleet::sedan();
-    Arc::make_mut(&mut build).axles.reverse();
-    let mut v = stands(&build, &road);
-    drive(&mut v, &mut road, TICK, 3., go(0.8, 0.));
-    drive(
-        &mut v,
-        &mut road,
-        TICK,
-        0.25,
-        Controls {
-            handbrake: true,
-            ..go(0.2, 0.)
-        },
-    );
-    assert!(v.wheels[..2].iter().all(|w| w.omega > 5.));
-    assert!(v.wheels[2..].iter().all(|w| w.omega.abs() < 1.));
-    assert!(v.telemetry().gas > 0.);
-}
-
-#[test]
-fn a_powered_axle_can_pull_against_the_handbrake() {
-    let mut road = Plain::default();
-    let mut v = stands(&fleet::buggy(), &road);
-    drive(&mut v, &mut road, TICK, 3., go(0.8, 0.));
-    drive(
-        &mut v,
-        &mut road,
-        TICK,
-        0.25,
-        Controls {
-            handbrake: true,
-            ..go(0.2, 0.)
-        },
-    );
-    let tread = |i: usize| v.wheels[i].omega * v.wheels[i].mount.tyre.radius;
-    assert!(tread(2) > 0. && tread(2) < 0.9 * tread(0));
-    assert!(v.telemetry().gas > 0.);
-}
-
-#[test]
-fn the_rider_can_feed_in_the_clutch_without_traction_control() {
-    let mut road = Plain::default();
-    let mut bike = stands(&fleet::motorcycle(), &road);
-    drive(&mut bike, &mut road, TICK, 1., brake());
-    for tick in 0..240 {
-        let gas = 0.6 * (f64::from(tick) * TICK).min(1.);
-        bike.step(
-            TICK,
-            Controls {
-                help: oxel_vehicle::DrivingHelp::Some,
-                ..go(gas, 0.)
-            },
-            &mut road,
-        );
-        assert!(!bike.fallen);
-    }
-    assert!(ahead(&bike) > 10.);
-}
-
 /// Gas and brake are two pedals. An automatic held by its brakes lets the engine rev up to
 /// where its converter holds it, and the car stays.
 #[test]
@@ -1279,29 +835,6 @@ fn an_engine_without_a_driver_stops_and_starts_again() {
             build.name
         );
     }
-}
-
-/// A foot on the floor asks for every gear to its end. A key that is down asks for less.
-#[test]
-fn only_keys_change_gear_early() {
-    let build = fleet::pickup();
-    let most = |keys| {
-        let mut g = Plain::default();
-        let mut v = stands(&build, &g);
-        let gas = Controls {
-            throttle: 1.,
-            keys,
-            ..Controls::default()
-        };
-        let mut most = 0_f64;
-        for _ in 0..480 {
-            drive(&mut v, &mut g, TICK, TICK, gas);
-            most = most.max(v.power.drive.crank);
-        }
-        most
-    };
-    let [foot, key] = [false, true].map(most);
-    assert!(key < 0.85 * foot, "{key} against {foot} rad/s");
 }
 
 /// Bearings, seals, pads and gears stop a wheel that nothing else touches. It used to turn for

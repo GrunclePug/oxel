@@ -24,8 +24,6 @@ default-filter = """not (
     + test(=sea::swell::tests::waves_run_on_as_high_as_they_were)
     + test(/(^|::)rear_tyres_find_what_has_flowed_back$/)
     + test(/(^|::)a_long_ford_keeps_its_water_and_does_not_grow$/)
-    + test(=debris::tests::pace_leads_back_to_where_a_piece_was_a_tick_ago)
-    + test(=shown::tests::a_mesh_made_beside_the_next_tick_is_the_mesh_made_between_ticks)
     + test(/(^|::)a_scheduled_thaw_preserves_a_neighbouring_drop_on_restart$/)
     + test(/(^|::)a_full_coarse_volume_of_meltwater_keeps_its_fine_receiving_faces$/)
     + test(/(^|::)a_prewetted_receiver_keeps_draining_after_the_last_ice_pulse$/)
@@ -44,8 +42,7 @@ default-filter = """not (
 # These measure real milliseconds, so they run alone. The retries cover other
 # work on the same machine.
 [[profile.sim.overrides]]
-filter = """(package(oxel-ground) & binary(stream)) | (package(oxel-systems) & binary(clock))
-    | (package(oxel-lab) & test(/(^|::)thousands_of_stones_cost_next_to_nothing$/))"""
+filter = "package(oxel-ground) & binary(stream)"
 threads-required = "num-test-threads"
 retries = 3
 

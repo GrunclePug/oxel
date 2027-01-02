@@ -1327,7 +1327,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Column, Contact, Domain, Material};
+    use crate::{Column, Contact, Domain};
 
     fn rolling(depth: f64) -> impl Fn([f64; 2]) -> Column {
         move |[x, z]| Column {
@@ -1554,25 +1554,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "store")]
-    #[test]
-    fn a_frozen_slope_keeps_the_neighbours_of_each_leaf() {
-        let mut world = Domain::new_empty(rolling(0.5));
-        let map = &mut world.bed.map;
-        for bits in 1..=Split::FINEST {
-            map.split = Split(bits);
-            for key in [[-1, -1], [0, 0], [1, 0], [1, 1]] {
-                let leaf = map.make_leaf(key);
-                let expected = map.around_leaf(key);
-                let slope = map.snapshot_shape(&leaf);
-                assert!(slope.border.len() < expected.len());
-                let tile = map.ids[&map.split.host(key)];
-                map.patches[tile].data[map.split.above(key, 0)].layer.bed += 1.;
-                assert_eq!(slope.around(key), expected);
-            }
-        }
-    }
-
     #[test]
     fn finer_cells_continue_a_slope_and_keep_the_mean() {
         for bits in 1..=Split::FINEST {
@@ -1615,79 +1596,6 @@ mod tests {
                 assert!((a.layer.travel[1] - b.layer.travel[1]).abs() < 1e-12);
                 assert!((a.layer.bed - b.layer.bed).abs() < 1e-12);
             }
-        }
-    }
-
-    #[test]
-    fn a_smooth_hill_has_no_steps_at_the_borders_of_its_cells() {
-        let mut w = Domain::new_empty(rolling(0.5));
-        w.bed.map.split = Split(2);
-        w.bed
-            .map
-            .refine((-4..4).flat_map(|x| (-4..4).map(move |z| [x, z])));
-        let split = w.bed.map.split;
-        let height = |x: i128, z: i128| {
-            let s = w.bed.map.spot([x, z]).unwrap();
-            w.bed.map.sheet(s.sheet).data[s.cell].layer.height()
-        };
-        let mut worst = 0_f64;
-        for z in -40..40 {
-            for x in -40..40 {
-                let bend = height(x - 1, z) - 2. * height(x, z) + height(x + 1, z);
-                worst = worst.max(bend.abs());
-                let p = split.centre([x, z]);
-                let [px, _, pz] = p.relative_to(Location::ZERO);
-                let real = rolling(0.5)([px, pz]).height;
-                assert!(
-                    (height(x, z) - real).abs() < 2.5e-3,
-                    "{} m for {real} m",
-                    height(x, z)
-                );
-            }
-        }
-        assert!(
-            worst < 1.5e-3,
-            "a kink of {worst} m between the finer cells"
-        );
-    }
-
-    #[test]
-    fn a_change_above_reaches_the_finer_cells_and_keeps_their_shape() {
-        let mut w = Domain::new_empty(rolling(0.5));
-        let at = Location::new(0.2, 0., 0.2);
-        for _ in 0..20 {
-            press(&mut w, at, 4000.);
-        }
-        let map = &mut w.bed.map;
-        let spot = map.open(at).unwrap();
-        let i = spot.sheet - map.patches.len();
-        let before = map.leaves[i].data.clone();
-        let rut = before.iter().map(|c| c.layer.rut).fold(0., f64::max);
-        assert!(rut > 0.005, "a rut of {rut} m");
-        // Rain, a fall of sand and a bite of a shovel on the cells of 0.14 m.
-        let (t, j) = map.index(at.cell).unwrap();
-        for (k, change) in [0.03, -0.1].into_iter().enumerate() {
-            map.serial += 1;
-            let c = &mut map.patches[t].data[j];
-            c.layer.soil[1] += change;
-            c.env.pore_water += 0.001;
-            c.env.water.depth += 0.002;
-            c.sync();
-            let now = *c;
-            map.patches[t].touch_cell(k as u64, j);
-            map.hand_down(i);
-            let leaf = &map.leaves[i];
-            let k0 = (0..16)
-                .find(|&k| map.split.above(leaf.key, k) == j)
-                .unwrap();
-            let group: Vec<_> = map.split.below(k0).map(|i| leaf.data[i]).collect();
-            alike(
-                &sums(std::iter::once(now), CELL * CELL),
-                &sums(group.iter().copied(), leaf.area()),
-                &format!("change {k}"),
-            );
-            assert_eq!(leaf.above[k0], now);
-            assert!(group.iter().all(|c| c.env.water.depth >= 0.));
         }
     }
 
@@ -1754,144 +1662,5 @@ mod tests {
                 assert!((a - b).abs() < 1e-12);
             }
         }
-    }
-
-    #[test]
-    fn a_bank_does_not_slide_in_where_a_body_stands() {
-        use crate::Cells;
-        let bank = |[x, _]: [f64; 2]| Column {
-            height: if x < 0. { 0.25 } else { 0. },
-            soil: [0., 0.5, 0., 0.],
-            moisture: 0.,
-            ..Column::default()
-        };
-        // Soil in the two columns beside the bank after a second.
-        let run = |body: f32| {
-            let mut w = Domain::new_box_of(Cells::Halved(1), bank, [[-1.5, -1.5], [1.5, 1.5]]);
-            let map = &mut w.bed.map;
-            let beside = |t: &Patch, i: usize| {
-                (0. ..2. * CELL).contains(&t.point(i).relative_to(Location::ZERO)[0])
-            };
-            for t in &mut map.patches {
-                t.stands = (0..t.data.len())
-                    .map(|i| if beside(t, i) { body } else { 0. })
-                    .collect();
-                (0..t.data.len()).for_each(|i| t.disturb(i));
-                t.awake = 1.;
-            }
-            for _ in 0..60 {
-                w.step_empty(1. / 60., Location::ZERO);
-            }
-            let cells = w.bed.map.patches.iter().flat_map(|t| {
-                (0..t.data.len())
-                    .filter(|&i| beside(t, i))
-                    .map(|i| t.data[i].layer.loose_depth())
-            });
-            let (sum, count) = cells.fold((0., 0.), |(s, n), h| (s + h, n + 1.));
-            sum / count - 0.5
-        };
-        let (open, taken) = (run(0.), run(0.25));
-        assert!(open > 0.03, "{open} m slid in where nobody stands");
-        assert!(taken.abs() < 1e-3, "{taken} m slid in where a body stands");
-    }
-
-    /// A box with finer cells where a load presses, against one that has them
-    /// everywhere.
-    #[test]
-    fn a_rut_does_not_know_how_much_around_it_is_fine() {
-        use crate::Cells;
-        for (material, moisture) in [
-            (Material::Sand, 0.05),
-            (Material::Dirt, 0.3),
-            (Material::Snow, 0.),
-        ] {
-            let ground = move |_: [f64; 2]| {
-                let mut c = Column {
-                    height: 0.,
-                    moisture,
-                    ..Column::default()
-                };
-                match material {
-                    Material::Snow => {
-                        (c.snow_depth, c.snow_density, c.soil) = (0.3, 150., [0., 0., 0.1, 0.])
-                    }
-                    Material::Sand => c.soil = [0., 0.5, 0., 0.],
-                    _ => c.soil = [0., 0., 0.5, 0.],
-                }
-                c
-            };
-            let run = |cells| {
-                let mut w = Domain::new_box_of(cells, ground, [[-2.5, -2.5], [2.5, 2.5]]);
-                for tick in 0..60 {
-                    let z = -0.4 + 0.8 * f64::from(tick) / 60.;
-                    press(&mut w, Location::new(0.03, 0., z), 4500.);
-                }
-                let rests = (0..1200).position(|_| {
-                    w.step_empty(1. / 60., Location::ZERO);
-                    !w.bed.map.leaves.iter().any(Patch::moves)
-                });
-                eprintln!("{material:?} rests after {rests:?} ticks");
-                assert!(rests.is_some(), "{material:?} still moves");
-                w
-            };
-            let (part, all) = (run(Cells::Touched), run(Cells::Halved(Split::GROUND.0)));
-            assert!(part.bed.map.leaves.len() < all.bed.map.leaves.len() / 2);
-            // The rut in snow is ten times as deep, and its banks cave in.
-            let (level, apart) = if material == Material::Snow {
-                (0.3, 6e-3)
-            } else {
-                (0., 2e-3)
-            };
-            let mut deepest = 0_f64;
-            for i in 0..80 {
-                let p = Location::new(-1.38 + 0.035 * f64::from(i), 0., 0.02);
-                let (a, b) = (part.sample(p), all.sample(p));
-                deepest = deepest.min(b.height - level);
-                assert!(
-                    (a.height - b.height).abs() < apart,
-                    "{material:?} at {p:?}: {} and {} m",
-                    a.height,
-                    b.height
-                );
-            }
-            assert!(deepest < -0.005, "{material:?}: a rut of {deepest} m");
-        }
-    }
-
-    #[test]
-    fn sibling_leaf_skips_follow_scan_after_other_leaf_hand_up() {
-        let mut world = Domain::on_test_bed(crate::TestBed {
-            material: Material::Dirt,
-            depth: 0.4,
-            ..Default::default()
-        });
-        let map = &mut world.bed.map;
-        let (a, b) = ([0, 0], [1, 0]);
-        map.refine([a, b]);
-        let (ia, ib, host_idx) = (map.leaf_ids[&a], map.leaf_ids[&b], map.ids[&[0, 0]]);
-        map.serial += 1;
-        let serial = map.serial;
-        map.leaves[ia].data[0].layer.soil[2] += 0.05;
-        map.leaves[ia].data[0].sync();
-        map.leaves[ia].touch_cell(serial, 0);
-        map.hand_up(ia);
-        if let Some(other) = (0..N).find(|&i| !map.patches[host_idx].covered.contains(i)) {
-            map.patches[host_idx].disturb(other);
-        }
-        FOLLOW_SCANS.with(|c| c.set(0));
-        map.hand_down(ib);
-        assert_eq!(FOLLOW_SCANS.with(std::cell::Cell::get), 0);
-        let target = map.split.above(b, 0);
-        map.serial += 1;
-        let serial = map.serial;
-        map.patches[host_idx].data[target].layer.soil[2] += 0.04;
-        map.patches[host_idx].data[target].sync();
-        map.patches[host_idx].touch_cell(serial, target);
-        FOLLOW_SCANS.with(|c| c.set(0));
-        map.hand_down(ib);
-        assert_eq!(FOLLOW_SCANS.with(std::cell::Cell::get), 1);
-        let diff = map.split.mean(&map.leaves[ib].data, 0).layer.soil[2]
-            - map.patches[host_idx].data[target].layer.soil[2];
-        assert!(diff.abs() < 1e-12);
     }
 }

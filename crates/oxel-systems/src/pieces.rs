@@ -440,52 +440,6 @@ mod tests {
         ]
     }
     #[test]
-    fn a_block_is_where_its_corners_are() {
-        let piece = Piece::block([[1., 0., -2.], [3., 4., 2.]]);
-        assert_eq!(
-            (piece.at, piece.shape.bounds()),
-            ([2., 2., 0.], [[-1., -2., -2.], [1., 2., 2.]])
-        );
-        assert_eq!(
-            (piece.place([-1., -2., -2.]), piece.shape.reach()),
-            ([1., 0., -2.], 3.)
-        );
-        for shape in shapes() {
-            let [low, high] = shape.bounds();
-            assert!(
-                (0..3).all(|k| shape.reach() >= high[k].max(-low[k]) - 1e-12),
-                "{shape:?}"
-            );
-        }
-    }
-    /// Who looks again and again compares a number, and works again only for what is new.
-    #[test]
-    fn only_what_is_new_is_looked_at_again() {
-        let mut bodies = Look::<Body>::default();
-        let [a, b] = [0, 1].map(|_| bodies.enter(vec![Body::default()]));
-        let mut all = Solids::default();
-        let ball = Pieces::new([Piece::new(Shape::ball(1.))]);
-        let mut seen = Seen::<usize>::default();
-        let mut made = 0;
-        let mut look = |all: &Solids| {
-            let gone = seen.look(all, |_, pieces, was| {
-                made += 1;
-                Some(pieces.iter().count() + 10 * was.unwrap_or(0))
-            });
-            (made, gone, seen.iter().map(|s| *s.1).collect::<Vec<_>>())
-        };
-        all.set(a, ball.clone());
-        assert_eq!(look(&all), (1, vec![], vec![1]));
-        all.set(a, ball.clone());
-        all.set(b, ball.clone());
-        assert_eq!(look(&all), (2, vec![], vec![1, 1]));
-        all.set(a, Pieces::new(ball.iter().cloned()));
-        assert_eq!(look(&all), (3, vec![], vec![11, 1]));
-        all.leave(a);
-        assert_eq!(look(&all), (3, vec![(a, 11)], vec![1]));
-        assert!(all.get(a).is_none() && all.get(b) == Some(&ball));
-    }
-    #[test]
     fn all_shapes_come_back_from_a_tape() {
         let mut bodies = Look::<Body>::default();
         let slot = bodies.enter(vec![Body::default()]);

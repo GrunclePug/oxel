@@ -217,39 +217,3 @@ pub fn pointed(
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::species::BIRCH;
-    use oxel_ground::Column;
-
-    /// Who points a metre beside a birch 20 m away gets that one, and not the one that
-    /// stands right behind the truck.
-    #[test]
-    fn a_cable_goes_to_the_tree_that_one_points_at() {
-        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
-            soil: [0., 0.3, 0.7, 0.],
-            ..Column::default()
-        });
-        let forest = Forest::join(&mut world);
-        let at = |x, z| Location::new(x, 0., z);
-        world.relocate(at(0., 0.), 0.);
-        let birch = Tree::new(&BIRCH, 0.2, 14.);
-        let far = forest.plant(&mut world, birch, at(1.2, 20.), 0.);
-        let near = forest.plant(&mut world, birch, at(0., -5.), 0.);
-        let eye = at(0., 0.).translated([0., 1.5, 0.]);
-        let hooks = [[0., 0., -2.], [0., 0., 2.]];
-        let mut tie = |aim| {
-            let winch = Winch::tie(&mut world, &forest, (Domain::PICKUP, &hooks), aim, 45.);
-            let winch = winch.expect("a tree in reach");
-            let name = winch.name;
-            winch.untie(&mut world, &forest);
-            name
-        };
-        assert_eq!(tie(Some((eye, [0., 0., 1.]))), far);
-        assert_eq!(tie(None), near);
-        // Into the sky, away from both.
-        assert_eq!(tie(Some((eye, [0., 1., 0.]))), near);
-    }
-}

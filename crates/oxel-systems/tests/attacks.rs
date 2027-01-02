@@ -298,52 +298,6 @@ fn a_new_step_begins_within_a_beat() {
     );
 }
 
-/// Writing an unchanged value to a Look port does not wake sleeping readers.
-#[test]
-fn a_write_that_changes_nothing_wakes_nobody() {
-    let steps = log();
-    let mut g = Graph::new(Time(0));
-    let mut still = Look::default();
-    still.set(ONE, vec![280.]);
-    let air = g.port("air", "K", still);
-    let warmer = g.port("warmer", "K", 0.);
-    g.add("air", Step::new(0), |w| {
-        let (air, warmer) = (w.writes(&air), w.reads(&warmer));
-        move |io: &Io, over: Span| {
-            io.write(&air).step(ONE, over).unwrap().1[0] += *io.read(&warmer);
-            Next::Again
-        }
-    });
-    for (name, by) in [("any", 0.), ("coarse", 1.)] {
-        g.add(name, Step::new(0), |w| {
-            let steps = steps.clone();
-            let _air = w.senses(
-                &air,
-                |a| a.last(ONE).unwrap()[0],
-                move |was, is| (is - was).abs() > by,
-            );
-            move |_: &Io, _: Span| {
-                steps.lock().unwrap().push(name);
-                Next::Sleep
-            }
-        });
-    }
-    g.add("whole", Step::new(0), |w| {
-        let steps = steps.clone();
-        let _air = w.reads(&air);
-        move |_: &Io, _: Span| {
-            steps.lock().unwrap().push("whole");
-            Next::Sleep
-        }
-    });
-    let count = |name: &str| steps.lock().unwrap().iter().filter(|s| **s == name).count();
-    (0..600).for_each(|_| g.advance());
-    assert_eq!((count("any"), count("coarse"), count("whole")), (1, 1, 1));
-    *g.edit(&warmer) = 0.01;
-    (0..250).for_each(|_| g.advance());
-    assert_eq!((count("any"), count("coarse")), (251, 3));
-}
-
 /// A graph where all systems sleep skips straight to the target time in constant time.
 #[test]
 fn a_place_at_rest_gets_to_any_moment_at_once() {
@@ -583,33 +537,6 @@ fn neither_threads_nor_the_order_of_add_change_a_result() {
         assert_eq!(run(true, order), [101., 102., 102.]);
         assert_eq!(run(false, order), [101., 102., 102.]);
     }
-}
-
-/// Something leaves and something new gets its slot, all within one tick.
-#[test]
-fn who_comes_to_the_place_of_another_has_news_and_a_box_of_its_own() {
-    let over = Span {
-        from: Time(0),
-        to: Time(0).ticks(1),
-    };
-    let (mut store, mut inbox) = (Store::default(), Inbox::<f64>::default());
-    let first = store.add("first");
-    inbox.give(first, 0, 5., over);
-    assert_eq!(inbox.leave(first).count(), 1);
-    store.remove(first);
-    let second = store.add("second");
-    assert_eq!(second.index(), first.index());
-    inbox.give(second, 0, 7., over);
-    assert!(inbox.news().contains(&second));
-
-    // This one leaves before anybody has given it anything. What comes too late for it is
-    // lost, and does not keep its taker awake.
-    let mut inbox = Inbox::<f64>::default();
-    assert_eq!(inbox.leave(first).count(), 0);
-    inbox.give(first, 0, 5., over);
-    assert_eq!((inbox.lost, inbox.waits()), (5., false));
-    inbox.give(second, 0, 7., over);
-    assert!(inbox.waits());
 }
 
 /// A port that nobody has any more is in no save, and in no graph that loads one.

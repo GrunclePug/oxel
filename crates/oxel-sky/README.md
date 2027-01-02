@@ -41,7 +41,7 @@ Precipitation is uniform through the year. The annual temperature wave has one c
 
 - Unit tests: `cargo test -p oxel-sky` (add `-- --ignored` for the long `held_suarez_climate` test).
 - The trade winds of BOMEX (Siebesma et al. 2003) as a long test: `cargo test -p oxel-sky the_trades -- --ignored`.
-- Examples: `billows` (clouds in any weather, with numbers and pictures), `day`, `shower`, `colours`, `cost`, `climate`, `seasons` — e.g. `cargo run -p oxel-sky --example day`.
+- Examples: `climate` (the climate of the weather model, for whoever tunes it) and `seasons` (makes `data/earth-*.f32`).
 
 ## Dependencies and data
 

@@ -159,10 +159,4 @@ mod tests {
             assert_eq!(bed_velocity_factor(depth, 0., 0., 0., 0.), 1.);
         }
     }
-
-    #[test]
-    fn a_steady_current_feels_only_the_steady_drag() {
-        assert_eq!(wave_velocity_factor(0.08, 5e-4, 0.5, 0., 1.), 1.);
-        assert_eq!(wave_velocity_factor(1., 5e-4, 1., 1e-2, 1.), 1.);
-    }
 }

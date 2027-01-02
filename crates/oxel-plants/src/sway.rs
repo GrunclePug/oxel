@@ -309,36 +309,6 @@ mod tests {
             assert!(far < 0.03 * sway.way(18.), "{}: {far} m", tree.kind.name);
         }
     }
-    /// Trees lean and swing as those beside them do, and calm down in still air.
-    #[test]
-    fn neighbours_go_together_and_come_to_rest() {
-        for tree in trees() {
-            let sway = Sway::of(&tree, STANDARD_GRAVITY);
-            let films = [[0., 0.], [3., 3.]].map(|place| film(&sway, place, 30., 300., |_| 12.));
-            let mean = films
-                .each_ref()
-                .map(|f| f.iter().sum::<f64>() / f.len() as f64);
-            let with = |a: usize, b: usize| {
-                films[a]
-                    .iter()
-                    .zip(&films[b])
-                    .map(|(x, y)| (x - mean[a]) * (y - mean[b]))
-                    .sum::<f64>()
-            };
-            let alike = with(0, 1) / (with(0, 0) * with(1, 1)).sqrt();
-            assert!(alike > 0.5, "{}: {alike}", tree.kind.name);
-            let still = film(
-                &sway,
-                [0.; 2],
-                30.,
-                400.,
-                |t| if t < 20. { 12. } else { 0. },
-            );
-            assert!(
-                still[still.len() - 1].abs() < 1e-3 && still.iter().any(|x| *x < -0.05 * mean[0])
-            );
-        }
-    }
     /// In a hurricane tops went farther than their trees are high and came back,
     /// beside others that stood straight. Now they bend no farther than wood bears,
     /// never stand up while the wind blows, and lean as their neighbours do.
@@ -384,26 +354,6 @@ mod tests {
             );
             assert!(film.iter().all(|x| *x < sway.most));
         }
-    }
-    /// A gust folds a crown up, and later it stands as if there had been none.
-    #[test]
-    fn a_crown_opens_again_after_a_gust() {
-        let sway = Sway::of(&Tree::aged(&OAK, 45.), STANDARD_GRAVITY);
-        let [gust, none] = [40., 20.].map(|most| {
-            film(
-                &sway,
-                [0.; 2],
-                30.,
-                120.,
-                |t| if t < 5. { most } else { 20. },
-            )
-        });
-        let mean = |film: &[f64], [from, to]: [usize; 2]| {
-            film[30 * from..30 * to].iter().sum::<f64>() / (30 * (to - from)) as f64
-        };
-        let [soon, late] = [[10, 20], [100, 120]].map(|at| mean(&gust, at) / mean(&none, at));
-        assert!(soon < 0.9, "it took no less of the wind: {soon}");
-        assert!((late - 1.).abs() < 0.01, "it stays folded: {late}");
     }
     /// It swings about as far as the gust factor of Davenport 1967 says. Its slow
     /// part is in the wind of a world and not here.

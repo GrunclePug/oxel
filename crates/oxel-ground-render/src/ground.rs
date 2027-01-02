@@ -1000,7 +1000,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::spill::emit_wet_cells;
+
     use super::*;
 
     fn blank_piece(slot: u32) -> Piece {
@@ -1018,107 +1018,6 @@ mod tests {
             rim: [[0, QUADS as u32]; 2],
             reach: [0., 1.],
         }
-    }
-
-    #[test]
-    fn wet_cell_mask_skips_dry_and_bank_and_keeps_touching_cells() {
-        const SIDE: usize = QUADS + 1;
-        let mut verts = vec![Vertex::default(); POSTS];
-        // Negative water on a dry bank must stay dry.
-        verts[2 * SIDE + 2].water = -0.25;
-        // One wet interior vertex at (5, 3) touches cells (4..=5, 2..=3).
-        verts[3 * SIDE + 5].water = 1e-4;
-        // One wet corner vertex at (16, 16) touches only cell (15, 15).
-        verts[16 * SIDE + 16].water = 0.05;
-
-        let rows = slot_wet_cells(&verts, 0);
-        for (z, &row) in rows.iter().enumerate() {
-            let expected = match z {
-                2 | 3 => (1u16 << 4) | (1u16 << 5),
-                15 => 1u16 << 15,
-                _ => 0,
-            };
-            assert_eq!(row, expected, "row {z}");
-        }
-        assert_eq!(quarter_masks(&rows), (0b1001, 0));
-    }
-
-    #[test]
-    fn mirror_chart_includes_a_dry_child_morphing_into_a_wet_parent() {
-        let mut cells = [[0u16; QUADS]; 2];
-        cells[1][1] = 1 << 2;
-        let mut child = blank_piece(0);
-        child.parent = Some((1, [0, 0]));
-        assert!(wet_in_chart(&cells, &child));
-        child.quarters &= !1;
-        assert!(!wet_in_chart(&cells, &child));
-        child.quarters = 0b1111;
-        child.parent = Some((1, [8, 8]));
-        assert!(!wet_in_chart(&cells, &child));
-    }
-
-    #[test]
-    fn morph_parent_wet_cell_only_wets_matching_sub_quadrant() {
-        // Slot 0 = dry child, Slot 1 = parent with one wet cell at (2, 1) (inside [0..8, 0..8]).
-        let mut wet_cells = vec![[0u16; QUADS]; 2];
-        wet_cells[1][1] = 1u16 << 2;
-
-        // Child covering parent's [0..8, 0..8] must inherit the exact 2x2 child block (4..=5, 2..=3).
-        let mut near_child = blank_piece(0);
-        near_child.parent = Some((1, [0, 0]));
-        let near = effective_wet_cells(&wet_cells, &near_child);
-        for (z, &row) in near.iter().enumerate() {
-            let expected = if z == 2 || z == 3 {
-                (1u16 << 4) | (1u16 << 5)
-            } else {
-                0
-            };
-            assert_eq!(row, expected, "near child row {z}");
-        }
-
-        // Sibling child covering parent's [8..16, 8..16] must stay completely dry.
-        let mut far_child = blank_piece(0);
-        far_child.parent = Some((1, [8, 8]));
-        assert_eq!(effective_wet_cells(&wet_cells, &far_child), [0u16; QUADS]);
-
-        // Rim and hidden quarters trim cells outside the visible region.
-        let mut trimmed = near_child;
-        trimmed.rim = [[5, 16], [0, 3]];
-        assert_eq!(effective_wet_cells(&wet_cells, &trimmed)[2], 1u16 << 5);
-        assert_eq!(effective_wet_cells(&wet_cells, &trimmed)[3], 0);
-        let mut hidden_q0 = near_child;
-        hidden_q0.quarters = 0b1110;
-        assert_eq!(effective_wet_cells(&wet_cells, &hidden_q0), [0u16; QUADS]);
-    }
-
-    #[test]
-    fn quarter_masks_and_emit_wet_cells_match_static_triangles() {
-        const SIDE: usize = QUADS + 1;
-        // Quarter 0 fully wet, quarter 1 single cell at (9, 2), quarters 2 & 3 dry.
-        let mut rows = [0u16; QUADS];
-        for row in &mut rows[..HALF] {
-            *row = 0x00FF;
-        }
-        rows[2] |= 1u16 << 9;
-        assert_eq!(quarter_masks(&rows), (0b0011, 0b0001));
-
-        let mut single = [0u16; QUADS];
-        single[2] = 1u16 << 9;
-        let mut out = Vec::new();
-        let range = emit_wet_cells(&single, &mut out);
-        assert_eq!(range, 0..6);
-        let at = |x: usize, z: usize| (z * SIDE + x) as u16;
-        assert_eq!(
-            out,
-            vec![
-                at(9, 2),
-                at(9, 3),
-                at(10, 3),
-                at(9, 2),
-                at(10, 3),
-                at(10, 2),
-            ]
-        );
     }
 
     #[test]

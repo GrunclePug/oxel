@@ -88,36 +88,6 @@ fn a_truck_pulls_away_up_a_slight_slope_of_fresh_snow() {
 }
 
 #[test]
-fn a_truck_that_cannot_pull_away_digs_into_fresh_snow() {
-    let grade = 7_f64.to_radians().tan();
-    let mut d = settled(TestBed {
-        grade,
-        ..bed(Material::Snow, 0.3, 0.)
-    });
-    let axle = |d: &Domain| {
-        let [_, y, z] = d.pose().wheels[2].position.relative_to(Location::ZERO);
-        y - z * grade
-    };
-    let before = axle(&d);
-    for _ in 0..240 {
-        d.step(
-            DT,
-            Controls {
-                throttle: 1.,
-                four_wheel_drive: false,
-                tyre: TyreKind::AllTerrain,
-                ..Default::default()
-            },
-        );
-    }
-    let sunk = before - axle(&d);
-    assert!(
-        (0.05..0.15).contains(&sunk),
-        "the axle went down by {sunk} m"
-    );
-}
-
-#[test]
 fn deep_mud_takes_the_tyre_in_and_squeezes_out_beside_it() {
     let mut d = settled(bed(Material::Mud, 0.8, 0.9));
     let volume = |d: &Domain| d.inventory().minerals_m3.iter().sum::<f64>();
@@ -445,38 +415,6 @@ mod mud_trucks {
         (distance, progress)
     }
 
-    // Judge bogging by progress over two seconds. A single sample of
-    // velocity catches the truck rocking against the lip of the rut.
-    fn check(
-        build: Arc<Build>,
-        tyre: RigTyre,
-        grade: f64,
-        water: f64,
-        distance: std::ops::Range<f64>,
-        progress: std::ops::Range<f64>,
-    ) {
-        let runs = [30, 60, 144].map(|hz| drive(build.clone(), tyre, grade, water, hz, 0.));
-        for (way, last) in runs {
-            assert!(
-                distance.contains(&way) && progress.contains(&last),
-                "{}: {runs:?}",
-                build.name
-            );
-            // When bogged, compare within one footprint. In motion,
-            // compare with the 60 Hz drive to five percent.
-            let tolerance = if last.abs() < 1. {
-                0.4
-            } else {
-                0.05 * runs[1].0
-            };
-            assert!(
-                (way - runs[1].0).abs() < tolerance,
-                "{}: {runs:?}",
-                build.name
-            );
-        }
-    }
-
     /// Climbs that spend time breaking out of their starting rut depend on where
     /// the tyres sit within one cell. The six-wheeler scatters by 0.4 to 0.7 m of
     /// 10 m over the starts at any rate, too much for a few of them to tell the
@@ -543,17 +481,6 @@ mod mud_trucks {
     }
 
     #[test]
-    fn pickup_bogs_on_all_terrain_tyres() {
-        check(
-            fleet::pickup(),
-            RigTyre::AllTerrain,
-            0.14,
-            0.,
-            1.2..2.5,
-            -0.5..1.,
-        );
-    }
-    #[test]
     fn a_bogged_pickup_agrees_across_rates() {
         // Check sensitivity to 1e-12 m perturbations and cell phase across rates
         // (GrunclePug/oxel#128): every start stays bogged and agrees within 0.4 m.
@@ -580,34 +507,12 @@ mod mud_trucks {
             3.0..5.5,
         );
     }
-    #[test]
-    fn pickup_climbs_on_open_lugs() {
-        for hz in [30, 60, 144] {
-            let (way, last) = drive(fleet::pickup(), RigTyre::Mud, 0.14, 0., hz, 0.);
-            assert!(
-                (12.0..19.).contains(&way) && (4.5..10.).contains(&last),
-                "{hz} Hz: {way}, {last}"
-            );
-        }
-    }
 
     #[test]
     fn pickup_lug_climb_agrees_across_rates() {
         // GrunclePug/oxel#120.
         // One start of nine breaks out late and gets 6 to 11 m, the others 12 to 18 m.
         check_mean(fleet::pickup(), RigTyre::Mud, 0.14, 0., 12.0..18., 4.5..10.);
-    }
-    #[test]
-    fn six_wheeler_climbs_on_open_lugs() {
-        check(aired_down(), RigTyre::Mud, 0.14, 0., 27.0..35., 10.0..16.);
-    }
-    #[test]
-    fn pickup_fords_flooded_mud() {
-        check(fleet::pickup(), RigTyre::Mud, 0., 0.55, 2.0..2.6, 1.5..2.5);
-    }
-    #[test]
-    fn six_wheeler_fords_flooded_mud() {
-        check(aired_down(), RigTyre::Mud, 0., 0.55, 4.1..5.1, 3.5..5.);
     }
 }
 

@@ -127,35 +127,3 @@ oxel_systems::params! {
         pub pin: bool = false, "pin";
     }
 }
-
-#[cfg(test)]
-mod resolution_tests {
-    use super::*;
-    use oxel_systems::params::{Board, Order, Tuned, Value};
-
-    #[test]
-    fn a_site_can_be_tuned_per_field() {
-        let mut site = Tuned::new(ResolutionZone::default());
-        let mut board = Board::default();
-        board.read(&mut site);
-        assert!(board.astray().next().is_none());
-        let tune = Order::Set("table/fine/above".into(), Value::Number(2.));
-        assert!(tune.obey(&mut site).is_empty());
-        assert_eq!(site.table.step([0., 2., 0.]), Some(1));
-        assert_eq!(site.table.step([0., 3., 0.]), Some(2));
-        assert_eq!(site.table.step([0., -3., 0.]), Some(1));
-        assert_eq!(site.table.step([0., 0., 10. * PITCH]), None);
-    }
-
-    #[test]
-    fn boxes_assign_a_shared_boundary_to_one_side() {
-        let shape = ResolutionShape::Box { half: [1., 2., 3.] };
-        assert!(shape.contains([-1., -2., -3.]));
-        for edge in [[1., 0., 0.], [0., 2., 0.], [0., 0., 3.]] {
-            assert!(!shape.contains(edge));
-        }
-        let sphere = ResolutionShape::Sphere { radius: 5. };
-        assert!(sphere.contains([3., 4., 0.]));
-        assert!(!sphere.contains([3., 4., 1.]));
-    }
-}

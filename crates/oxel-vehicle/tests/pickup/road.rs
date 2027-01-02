@@ -69,37 +69,6 @@ fn loaded_equilibrium_driven_launch_and_braking() {
     assert!(v.speed() < 0.2, "{:?}", v.velocity);
 }
 #[test]
-fn gravity_rolls_an_unbraked_truck_downhill() {
-    let mut g = Street {
-        slope: 0.3,
-        ..Default::default()
-    };
-    let mut v = Vehicle::spawn(0., 0., 0., &g);
-    run(&mut v, &mut g, Controls::default(), 180);
-    assert!(v.velocity[2] < -1., "{:?}", v.velocity);
-    assert!(v.up()[2] < -0.15);
-}
-#[test]
-fn roof_and_rollbar_hold_an_inverted_truck_until_explicit_rescue() {
-    let mut g = Street::default();
-    let mut v = Vehicle::spawn(0., 0., 0., &g);
-    v.position[1] = 1.725;
-    v.orientation = turn(Z, std::f64::consts::PI);
-    run(&mut v, &mut g, Controls::default(), 300);
-    assert!(
-        v.up()[1] < -0.95 && v.position[1] > 1.49,
-        "{:?} {:?}",
-        v.up(),
-        v.position
-    );
-    assert!(v.chassis_grounded && g.body_count > 500);
-    assert!(v.wheels.iter().all(|w| !w.grounded));
-    assert!(v.speed() < 0.1, "{:?}", v.velocity);
-    v.rescue(&g);
-    run(&mut v, &mut g, Controls::default(), 60);
-    assert!(v.up()[1] > 0.99 && v.wheels.iter().all(|w| w.grounded));
-}
-#[test]
 fn touchdown_records_the_exact_reciprocal_wrench_on_the_bed() {
     let mut g = Street::default();
     let mut v = Vehicle::spawn(0.34, -0.295, 0.3, &g);

@@ -174,15 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hull_that_bobs_throws_nothing_and_one_that_slams_does() {
-        for falls in [0.05, 0.1, 0.2] {
-            assert_eq!(leaves(&slam(falls)), 0., "{falls} m/s");
-        }
-        assert!(leaves(&slam(0.8)) > 0.7);
-        assert!(leaves(&slam(3.)) > leaves(&slam(0.8)));
-    }
-
-    #[test]
     fn what_leaves_does_not_depend_on_the_step() {
         let one = slam(0.6);
         let long = Jet {

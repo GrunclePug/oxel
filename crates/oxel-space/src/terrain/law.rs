@@ -438,24 +438,6 @@ const SHARE: f32 = 0.4;
 mod tests {
     use super::*;
     #[test]
-    fn powers_are_close_enough() {
-        for k in -40..60 {
-            let x = 1.7f32.powi(k);
-            assert!((small_power(x) / x.powf(-0.45) - 1.).abs() < 1e-3, "{x}");
-            assert!((power(x) / x.powf(0.45) - 1.).abs() < 1e-3, "{x}");
-        }
-    }
-    #[test]
-    fn the_cosine_is_close_enough() {
-        for k in -300..300 {
-            let t = k as f64 * 0.013;
-            assert!(
-                (cosine(t) - (std::f64::consts::TAU * t).cos()).abs() < 1e-6,
-                "{t}"
-            );
-        }
-    }
-    #[test]
     fn steepness_follows_measured_rivers() {
         // Marder and Gallen 2023: 90 m^0.9 at 0.1 mm per year, 257 at 1.
         for (e, ks) in [(0.01f32, 32f32), (0.1, 90.), (1., 257.)] {

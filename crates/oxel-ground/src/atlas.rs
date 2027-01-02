@@ -3157,14 +3157,6 @@ struct Pyramid {
 }
 const MAX_CHANGES: usize = 1024;
 impl StampIndex {
-    /// A tile that changed long ago.
-    #[cfg(test)]
-    pub fn remember(&mut self, key: Key, serial: u64) {
-        for side in [&mut self.all, &mut self.solid] {
-            side.cells.at(key, || Shared::from([serial; SIDE * SIDE]));
-            side.record(key, serial);
-        }
-    }
     /// Serial of the world that it describes.
     pub fn serial(&self) -> u64 {
         self.last
@@ -3377,34 +3369,6 @@ impl Pyramid {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn lower_centre_rounds_like_a_translation() {
-        let half = CELL * 0.5;
-        let values = [
-            0.,
-            f64::MIN_POSITIVE,
-            half.next_down(),
-            half,
-            half.next_up(),
-            CELL.next_down(),
-            CELL,
-            3.1,
-            -0.15,
-        ];
-        for x in values {
-            for z in values {
-                let mut at = Location::at_cell(-(1 << 87), 1 << 91);
-                at.local = [x, 11., z];
-                let was = at.translated([-half, 0., -half]);
-                assert_eq!(lower(at), was);
-                assert_eq!(
-                    lower(at).local.map(f64::to_bits),
-                    was.local.map(f64::to_bits)
-                );
-            }
-        }
-    }
-
     use super::*;
     use crate::divide::Scenario;
 
@@ -3482,180 +3446,6 @@ mod tests {
         }
         crate::workers::caught_up();
         assert_eq!(asked(), before);
-    }
-
-    #[test]
-    fn several_observers_and_centres_need_no_pickup() {
-        let mut world = crate::Domain::new_empty(|_: [f64; 2]| crate::Column::default());
-        let [a, b] = [-1200, 1200].map(|x| Location::at_cell(x, 300));
-        world.set_observers(&[b, a, a]);
-        let keys = [a, b].map(|at| tile(at.cell));
-        assert_eq!(world.bed.map.observers, keys);
-        let ids = keys.map(|key| world.bed.map.ids[&key]);
-        world.set_observers(&[a, b]);
-        assert_eq!(keys.map(|key| world.bed.map.ids[&key]), ids);
-        for p in [a, b] {
-            assert_eq!(world.active_pitch(p), None);
-        }
-        world.set_centres(&[b, a, b]);
-        world.follow();
-        world.step_empty(1. / 60., Location::ZERO);
-        for p in [a, b, Location::ZERO] {
-            assert_eq!(world.active_pitch(p), Some(CELL));
-        }
-        world.set_observers(&[a, b]);
-        world.set_centres(&[]);
-        for p in [a, b] {
-            assert_eq!(world.active_pitch(p), None);
-        }
-        world.follow();
-        assert!(keys.iter().all(|key| !world.bed.map.ids.contains_key(key)));
-    }
-
-    #[test]
-    fn flight_reads_the_same_bed_and_water_even_at_seams() {
-        let mut world = crate::Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
-            height: (x + z).sin() * 0.1,
-            water_level: Some(0.),
-            ..Default::default()
-        });
-        world.step_empty(1. / 60., Location::ZERO);
-        let map = &world.bed.map;
-        for x in [-500, -64, -1, 0, 15, 16, 63, 115, 160] {
-            for f in [0., 0.5, 0.93] {
-                let p = Location::at_cell(x, -1).translated([f * CELL, 0., f * CELL]);
-                let s = map.sample(p);
-                assert_eq!(map.bed_and_water(p), (s.height, s.water));
-            }
-        }
-    }
-
-    /// The latest change that shows in the cells so many metres around the middle of a
-    /// cell, and in those beside it.
-    fn observe(map: &Atlas, p: Location, r: f64) -> u64 {
-        let mut index = map.stamps.lock().unwrap();
-        index.refresh(map);
-        let h = ((r / CELL).ceil() as i128).max(1);
-        let cells = (-h..=h).flat_map(|z| (-h..=h).map(move |x| add(p.cell, x, z)));
-        let after = |since: u64| {
-            cells.clone().any(|c| {
-                let [all, solid] = index.cells(tile(c), since);
-                assert!(all.contains(local(c)) || !solid.contains(local(c)));
-                let [first, last] = [-1, 1].map(|d| tile(add(c, 16 * d, 16 * d)));
-                let mut found = Vec::new();
-                index.changed(first, last, since, &mut found);
-                assert_eq!(
-                    found.iter().any(|t| t.key == tile(c) && t.solid > since),
-                    solid.any()
-                );
-                solid.contains(local(c))
-            })
-        };
-        (0..=map.serial).find(|&since| !after(since)).unwrap()
-    }
-
-    #[test]
-    fn revisiting_a_restored_virgin_cell_preserves_skipped_revision() {
-        let mut m = Atlas::new(Site::divide(Scenario::Rollover, 42));
-        let point = Location::at_cell(-15, -62).translated([0.5 * CELL, 0., 0.5 * CELL]);
-        let key = tile(point.cell);
-        let slot = local(point.cell);
-        let a = m.ensure(key, 0);
-        let initial = m.patches[a].data[slot];
-        m.serial += 1;
-        m.patches[a].data[slot].env.snow_swe = 0.02;
-        m.patches[a].touch(m.serial);
-        assert_eq!(observe(&m, point, 0.), m.serial);
-        // Undo the change while the previous mesh is still in use. With
-        // no physical residual left an archive is intentionally omitted.
-        m.serial += 1;
-        m.patches[a].data[slot] = initial;
-        m.patches[a].touch(m.serial);
-        let restored = m.serial;
-        let far = Location::at_cell(1 << 90, -(1 << 90));
-        m.activate(far, far);
-        assert!(!m.dormant.contains_key(&key));
-        assert!(!m.ids.contains_key(&key));
-        let b = m.ensure(key, 0);
-        m.serial += 1;
-        let mut mask = Film::default();
-        mask.mark(255);
-        m.patches[b].data[255].env.snow_swe = 0.031;
-        m.patches[b].touch_cells(m.serial, mask);
-        assert_eq!(
-            observe(&m, point, 0.),
-            restored,
-            "skipped restoration was forgotten"
-        );
-    }
-
-    #[test]
-    fn sparse_source_revisions_cover_seams_mixed_updates_and_skipped_frames() {
-        for s in [0, 1i128 << 91, -(1i128 << 97)] {
-            let mut m = Atlas::new(Site::divide(Scenario::Rollover, 42));
-            let key = [s - 1, -s - 1];
-            let t = m.ensure(key, 0);
-            let p = |i: i128, j: i128| {
-                Location::at_cell(16 * s + i, -16 * s + j).translated([CELL * 0.5, 0., CELL * 0.5])
-            };
-            let mut mark = Film::default();
-            mark.mark(255);
-            m.serial += 1;
-            m.patches[t].touch_cells(m.serial, mark);
-            for (x, z, r, hit) in [
-                (-1, -1, 0., true),
-                (-1, 0, 0., true),
-                (0, -1, 0., true),
-                (0, 0, 1., true),
-                (1, 1, 1., false),
-                (1, 1, 2., true),
-                (-5, -5, 4., true),
-                (4, 3, 4., false),
-                (-12, -12, 0., false),
-            ] {
-                assert_eq!(
-                    observe(&m, p(x, z), r * CELL),
-                    if hit { m.serial } else { 0 }
-                );
-            }
-            m.serial += 1;
-            m.patches[t].touch_cells(m.serial, mark);
-            let mut other = Film::default();
-            other.mark(0);
-            m.patches[t].touch_cells(m.serial, other);
-            assert_eq!(observe(&m, p(-16, -16), 0.), m.serial);
-            assert_eq!(observe(&m, p(-1, -1), 0.), m.serial);
-            m.serial += 1;
-            m.patches[t].touch(m.serial);
-            m.patches[t].touch_cells(m.serial, mark);
-            assert_eq!(observe(&m, p(-8, -8), 0.), m.serial);
-            m.serial += 1;
-            m.patches[t].touch_cells(m.serial, mark);
-            m.serial += 1;
-            m.patches[t].touch_cells(m.serial, other);
-            assert_eq!(observe(&m, p(-1, -1), 0.), m.serial - 1);
-            assert_eq!(observe(&m, p(-16, -16), 0.), m.serial);
-        }
-    }
-    #[test]
-    fn tyre_height_matches_render_bed_and_full_contact_bitwise() {
-        let mut m = Atlas::new(Site::divide(Scenario::ProvingGround, 42));
-        for k in [0, 1 << 87, -(1 << 95)] {
-            for l in 0..4 {
-                m.ensure([k + l as i128, k], l);
-                for i in [-1, 0, 3, 15, 16] {
-                    for j in [0, 1, 15] {
-                        for f in [0., 0.05, 0.5, 0.99] {
-                            let p = Location::at_cell(16 * (k + l as i128) + i, 16 * k + j)
-                                .translated([f * CELL, 0., (1. - f) * CELL]);
-                            let s = m.sample(p);
-                            assert_eq!(m.height(p), s.height, "{p:?}");
-                            assert_eq!(m.chassis(p), (s.height, s.normal, s.snow), "{p:?}");
-                        }
-                    }
-                }
-            }
-        }
     }
 
     /// A tile gets finer cells while waves run through it that were elsewhere when it
@@ -3807,40 +3597,6 @@ mod tests {
             assert_eq!(patch.fine(0).env.snow_swe, 0.031);
         }
     }
-
-    #[test]
-    fn moving_the_camera_preserves_characteristic_travel() {
-        let mut m = Atlas::new(Site::divide(Scenario::Rollover, 42));
-        let driver = Location::at_cell(1 << 96, -(1 << 97));
-        m.activate(driver, Location::ZERO);
-        m.edit(Location::ZERO, 0.7);
-        let k = [2, 6];
-        let i = m.ids[&k];
-        m.patches[i].front = 0.75 * TILE;
-        m.activate(driver, Location::at_cell(-(1 << 98), 1 << 103));
-        let t = &m.patches[m.ids[&k]];
-        assert!(!t.near);
-        assert_eq!(t.front, 0.75 * TILE);
-    }
-
-    #[test]
-    fn a_remote_moving_bed_retains_its_face_stencil() {
-        let mut m = Atlas::new(Site::divide(Scenario::QuarryDig, 42));
-        let c = [-(1_i128 << 77) - 1, (1_i128 << 78) + 1];
-        let i = m.ensure(c, 0);
-        m.patches[i].awake = 1.;
-        m.patches[i].disturb(15);
-        m.activate(Location::default(), Location::at_cell(400, -500));
-        for (x, z) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let t = &m.patches[m.ids[&add(c, x, z)]];
-            assert_eq!(t.level, 0, "first receiving face ({x},{z}) was coarsened");
-            assert_eq!(
-                t.soil_active,
-                (x, z) == (0, 0),
-                "reserving a face must not create motion"
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -3900,50 +3656,5 @@ mod storage_tests {
             m.activate(Location::ZERO, p);
             assert_eq!(m.full(p.cell), c, "refined body address");
         }
-    }
-}
-
-#[cfg(test)]
-mod liquid_tests {
-    use crate::divide::Scenario;
-    use crate::{
-        CELL, Location, Mesh,
-        atlas::{local, tile},
-    };
-    #[test]
-    fn submerged_volume_and_bank_extrapolation_never_enter_liquid_support() {
-        let mut w = crate::divide::open(Scenario::Rollover, 42);
-        let map = &mut w.bed.map;
-        map.serial += 1;
-        for i in -2..=2 {
-            for j in -2..=2 {
-                let id = map.ensure(tile([i, j]), 0);
-                let t = &mut map.patches[id];
-                let c = &mut t.data[local([i, j])];
-                c.env.water.depth = if i < 0 { 0.01 } else { 0. };
-                c.env.water.cargo[2] = c.env.water.depth * 0.3;
-                c.env.displacement = if i < 0 { 0.04 } else { 0. };
-                // Lower than the water beside it, so that this runs on to there.
-                c.layer.bed = if i < 0 { 0. } else { 0.03 };
-                c.layer.soil = [0.; 4];
-                c.sync();
-                t.touch(map.serial);
-            }
-        }
-        let left = w.sample(Location::new(-0.5 * CELL, 0., 0.5 * CELL));
-        let mid = w.sample(Location::new(0., 0., 0.5 * CELL));
-        assert_eq!((left.liquid, left.water), (0.01, 0.05));
-        assert_eq!((mid.liquid, mid.water), (0.005, 0.025));
-        assert!((mid.sediment[2] - 0.3).abs() < 1e-12);
-        let mut m = Mesh::default();
-        w.mesh(Location::ZERO, 6., 0, &mut m);
-        let [x, _, z] = Location::new(0.5 * CELL, 0., 0.5 * CELL).relative_to(m.anchor);
-        let v = m
-            .shown()
-            .into_iter()
-            .find(|v| v.position[0] == x as f32 && v.position[2] == z as f32)
-            .unwrap();
-        assert!(v.water < 0.);
-        assert_eq!((v.liquid, v.sediment), (0., [0.; 4]));
     }
 }

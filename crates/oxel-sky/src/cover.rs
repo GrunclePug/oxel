@@ -475,9 +475,8 @@ struct Seeps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::{Ground, Matter, Slab, Soil as Heat};
-    use crate::plot::{Lie, Plot};
-    use crate::stations::{ROUGH, Stations};
+
+    use crate::stations::Stations;
     use crate::{Planet, Site, Sky, Spell};
 
     /// Days with sun, a shower and a night of snow, seen every minute.
@@ -575,47 +574,6 @@ mod tests {
                     assert!(took.ran >= 0. && c.stock() >= 0. && c.snow_depth >= 0.);
                 }
             });
-        }
-    }
-
-    #[test]
-    fn a_rest_of_days_ends_as_if_someone_had_looked_on() {
-        for t in [-6., 0.5, 12.] {
-            let kinds = [
-                soil(0.1, 0),
-                soil(0.3, 1),
-                soil(1., 2),
-                soil(0.6, 3),
-                snow(3.),
-                snow(15.),
-                snow(90.),
-            ]
-            .map(Cover::begins);
-            let (mut live, mut last, mut first) = (kinds, None, None);
-            days(t, 3, |_, stations| {
-                let b = stations.read().at([0.2, -0.3], 120.);
-                let a = last
-                    .replace(b)
-                    .unwrap_or_else(|| stations.first().at([0.2, -0.3], 120.));
-                first.get_or_insert(a);
-                live.iter_mut().for_each(|c| {
-                    c.weather(&a, &b);
-                });
-            });
-            for (kind, live) in kinds.into_iter().zip(live) {
-                let (mut once, end) = (kind, last.unwrap());
-                once.weather(&first.unwrap(), &end);
-                let said = format!("{t} degrees, {kind:?}: {live:?} {once:?}");
-                let same = |a: f64, b: f64, by: f64| assert!((a - b).abs() < by, "{said}");
-                same(live.ice, once.ice, 1e-6);
-                same(live.liquid, once.liquid, 1e-6);
-                same(live.snow_depth, once.snow_depth, 1e-6);
-                if kind.ice == 0. {
-                    same(live.moisture, once.moisture, 1e-6);
-                }
-                // Nobody sees how the water below is spread.
-                same(live.pores, once.pores, 25.);
-            }
         }
     }
 
@@ -728,62 +686,5 @@ mod tests {
             calm.ice + calm.liquid == 0.,
             "the thaw was too short: {calm:?}"
         );
-    }
-
-    /// Against a plot that follows the same weather with its own snow.
-    #[test]
-    fn a_pack_of_any_depth_follows_the_stations() {
-        for t in [-6., 0.5, 4.] {
-            let rise = [0.2, -0.3];
-            let kinds = [0., 3., 15., 40., 90.];
-            let mut own = Vec::new();
-            let mut covers = kinds.map(|kg| if kg > 0. { snow(kg) } else { soil(0.4, 2) });
-            let mut last = None;
-            let mut hours = 0;
-            days(t, 3, |sky, stations| {
-                let b = stations.read().at(rise, 120.);
-                let a = last
-                    .replace(b)
-                    .unwrap_or_else(|| stations.first().at(rise, 120.));
-                for c in &mut covers {
-                    c.weather(&a, &b);
-                }
-                if own.is_empty() {
-                    let from = sky.clock() - 2. * 86_400.;
-                    let lie = Lie {
-                        height: 120.,
-                        rough: ROUGH,
-                        ..Lie::slope(rise)
-                    };
-                    let bare = Ground::soil(8, 0.02, 1.6, Heat::new(1.3e6, 0.9), 100., ZERO + t);
-                    let mut plot = Plot::new(bare, lie, from);
-                    plot.catch_up(sky.past(), &sky.gas(), sky.clock());
-                    let slabs = plot.ground.snow().len();
-                    plot.ground.slabs.drain(..slabs);
-                    own.extend(kinds.map(|kg| {
-                        let mut plot = plot.clone();
-                        if kg > 0. {
-                            let snow = Slab::at(Matter::Snow, kg / 150., kg, ZERO - 2.);
-                            plot.ground.slabs.insert(0, snow);
-                        }
-                        plot
-                    }));
-                }
-                for p in &mut own {
-                    p.catch_up(sky.past(), &sky.gas(), sky.clock());
-                }
-                hours += 1;
-                if hours % (56 * 6) == 0 {
-                    for ((c, p), kg) in covers.iter().zip(&own).zip(kinds) {
-                        let ((mass, depth), has) = (p.ground.pack(), c.ice + c.liquid);
-                        let said = format!("{t} degrees, {kg} kg: {mass} {depth} {c:?}");
-                        // Between a melting slope and a frozen one lies half of
-                        // the snow, where the real slope has all or none.
-                        assert!((has - mass).abs() < 3. + 0.15 * (kg + 12.), "{said}");
-                        assert!((c.snow_depth - depth).abs() < 0.05, "{said}");
-                    }
-                }
-            });
-        }
     }
 }

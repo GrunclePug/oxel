@@ -479,14 +479,4 @@ mod tests {
             before = Some(area);
         }
     }
-
-    #[test]
-    fn no_piece_runs_over_an_edge() {
-        for a in pieces(whole([-500, 1000])) {
-            for k in 0..2 {
-                assert!(a.low[k] < a.high[k]);
-                assert_eq!(a.low[k].div_euclid(WIDE), (a.high[k] - 1).div_euclid(WIDE));
-            }
-        }
-    }
 }

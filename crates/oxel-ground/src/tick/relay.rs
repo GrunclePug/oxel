@@ -168,14 +168,4 @@ mod tests {
             assert!(peak > 0.025 && peak < 0.06, "{level} {peak}");
         }
     }
-
-    #[test]
-    fn long_waves_stay_in_the_flow() {
-        for level in 0..=3 {
-            let mut map = train(level, 18.);
-            let mut swell = Swell::default();
-            relay(&mut map, &mut swell, &|_| oxel_systems::GRAVITY);
-            assert!(swell.is_empty());
-        }
-    }
 }

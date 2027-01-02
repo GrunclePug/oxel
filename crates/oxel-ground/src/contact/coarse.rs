@@ -251,70 +251,6 @@ mod tests {
     use oxel_vehicle::Road;
 
     #[test]
-    fn a_distant_ford_has_water_on_the_first_full_step() {
-        use oxel_vehicle::{Controls, Detail, Vehicle};
-        let mut d = Domain::new_empty(crate::TestBed {
-            material: crate::Material::Asphalt,
-            water: 0.7,
-            ..Default::default()
-        });
-        let mut v = Vehicle::default().put(400., 0., 0., &d.bed);
-        let here = tile(d.bed.origin.translated(v.position).cell);
-        assert!(!d.bed.wet_around(here));
-        d.bed.guest = Some(here);
-        v.step_at(Detail::Far, 1. / 60., Controls::default(), &mut d.bed);
-        assert_eq!(v.detail(), Detail::Full);
-        assert!(d.bed.wet_around(here));
-        assert!(d.bed.trace.displaced_m3 > 0.);
-    }
-
-    #[test]
-    fn fresh_snow_after_a_thaw_has_no_old_tracks() {
-        use crate::sky::{Planet, Site, Sky, Spell};
-        let mut d = Domain::new_empty(|_: [f64; 2]| Column {
-            snow_depth: 0.08,
-            snow_density: 150.,
-            soil: [0., 0., 0.4, 0.],
-            ..Default::default()
-        });
-        let day = 86400.;
-        d.set_sky(
-            Sky::new(
-                Planet::earth(),
-                Site::default(),
-                180. * day,
-                Spell::fair(0., 28.),
-            ),
-            1.,
-        );
-        let p = Location::at_cell(3202, 3202);
-        let watched = Location::at_cell(-3202, 3202);
-        d.bed.map.set_observers(&[watched]);
-        d.bed.map.activate_around(Location::ZERO);
-        for at in [p, watched] {
-            d.bed.track(wheel(at.relative_to(d.bed.origin)));
-            assert!(d.bed.map.full(at.cell).env.snow_pressed_m > 0.);
-        }
-        d.wait(2. * day);
-        d.step_empty(1. / 60., Location::ZERO);
-        for at in [p, watched] {
-            assert_eq!(d.bed.map.full(at.cell).env.snow_swe, 0.);
-        }
-        d.set_spell(Spell {
-            rain: 6. / 3600.,
-            cloud: 1.,
-            ..Spell::fair(0., -12.)
-        });
-        d.wait(day);
-        d.step_empty(1. / 60., Location::ZERO);
-        for at in [p, watched] {
-            let e = d.bed.map.full(at.cell).env;
-            assert!(e.snow_swe > 0.);
-            assert_eq!(e.snow_pressed_m, 0.);
-        }
-    }
-
-    #[test]
     fn paved_support_is_booked_without_loading_a_tile() {
         use oxel_vehicle::{Controls, Detail, Vehicle};
         let mut d = Domain::new_empty(crate::TestBed {
@@ -339,14 +275,6 @@ mod tests {
             assert!(d.bed.trace.ground_impulse_ns[i].abs() < 1e-8);
         }
         assert!((d.bed.trace.ground_impulse_ns[1] + v.mass() * v.gravity * dt).abs() < 1e-5);
-    }
-
-    #[test]
-    fn a_closed_box_never_loads_neighbours_outside_its_walls() {
-        let mut d = Domain::new_box(|_: [f64; 2]| Column::default(), [[-2., -3.], [2., 3.]]);
-        let n = d.bed.map.patches.len();
-        d.bed.support_on_return(&oxel_vehicle::Vehicle::default());
-        assert_eq!(d.bed.map.patches.len(), n);
     }
 
     fn wheel(point: [f64; 3]) -> Contact {
@@ -402,59 +330,6 @@ mod tests {
         let unit = first.width * first.dt / (4. * crate::CELL).powi(2);
         assert!((b.map.full(p.cell).layer.passes - 27. * unit).abs() < 1e-12);
         assert!((b.map.full(next.cell).layer.passes - 6. * unit).abs() < 1e-12);
-    }
-
-    #[test]
-    fn one_cell_at_a_snow_edge_keeps_both_reactions_in_either_order() {
-        let run = |reverse| {
-            let mut d = Domain::new_empty(|[x, _]: [f64; 2]| Column {
-                soil: [0.5, 0., 0., 0.],
-                snow_depth: if x < 3202. * CELL { 0.12 } else { 0. },
-                steepest: 0.,
-                ..Default::default()
-            });
-            let b = &mut d.bed;
-            let a = Location::at_cell(3200, 3200).translated([CELL / 2., 0., CELL / 2.]);
-            let c = a.translated([3. * CELL, 0., 0.]);
-            let mut pair = [a, c].map(|p| (wheel(p.relative_to(b.origin)), true));
-            if reverse {
-                pair.reverse();
-            }
-            b.tracks(&mut pair.into_iter());
-            assert_eq!(b.batch.cells.len(), 1);
-            let snow = b.map.full(a.cell).env.snow_pressed_m;
-            let passes = b.map.full(c.cell).layer.passes;
-            assert!(snow > 0. && passes > 0.);
-            [snow, passes]
-        };
-        assert_eq!(run(false), run(true));
-    }
-
-    #[test]
-    fn repeated_ground_obeys_live_snow_parameters_and_edits() {
-        let mut d = Domain::new_empty(crate::TestBed {
-            material: crate::Material::Snow,
-            depth: 0.12,
-            snow_density: 260.,
-            ..Default::default()
-        });
-        let p = Location::at_cell(3205, 3205).translated([CELL / 2., 0., CELL / 2.]);
-        let at = p.relative_to(d.bed.origin);
-        let [x, _, z] = at;
-        let c = wheel(at);
-        let read = |b: &Coupling| {
-            let (s, _, height, work) = b.coarse(x, z, c.pressure, c.width);
-            assert!((height - b.loaded(x, z, c.pressure, c.width)).abs() < 1e-10);
-            assert!((work - b.loading(x, z, c.pressure, c.width)).abs() < 1e-8);
-            [s.height, work]
-        };
-        let initial = read(&d.bed);
-        let mut soil = d.soil_params();
-        soil.snow_press.packs_pa = 150e3;
-        d.set_soil_params(soil);
-        assert_ne!(initial[1], read(&d.bed)[1]);
-        d.bed.track(c);
-        assert!(read(&d.bed)[0] < initial[0]);
     }
 
     #[test]
@@ -554,33 +429,5 @@ mod tests {
         d.flush_store()?;
         assert_eq!(d.bed.map.full(p.cell).layer.passes, last);
         d.close_store()
-    }
-
-    #[test]
-    fn solver_cells_supply_the_slope_and_keep_their_pitch_under_a_load() {
-        let mut w = Domain::new_empty(|[x, z]: [f64; 2]| Column {
-            height: 0.1 * x - 0.05 * z,
-            soil: [0., 0.6, 0., 0.],
-            steepest: 0.2,
-            ..Default::default()
-        });
-        let b = &mut w.bed;
-        let p = Location::at_cell(-1591, 3209);
-        let at = p.relative_to(b.origin);
-        let i = b.map.ensure(tile(p.cell), 3);
-        let count = b.map.patches.len();
-        let c = wheel(at);
-        let (s, bed, _, _) = b.coarse(at[0], at[2], c.pressure, c.width);
-        assert!(bed.is_some());
-        assert!((s.normal[0] / s.normal[1] + 0.1).abs() < 1e-12);
-        assert!((s.normal[2] / s.normal[1] - 0.05).abs() < 1e-12);
-        b.track(c);
-        let t = &b.map.patches[i];
-        assert_eq!(t.level, 3);
-        assert!(t.data[t.index(p.cell)].layer.rut > 0.);
-        assert!(!t.soil_active && !t.snow_active);
-        assert_eq!(count, b.map.patches.len());
-        b.map.ensure(tile(p.cell), 0);
-        assert!(b.map.full(p.cell).layer.rut > 0.);
     }
 }

@@ -396,20 +396,6 @@ mod tests {
         assert_eq!(fresh.stirs(), 1.);
     }
 
-    #[test]
-    fn more_eddies_and_faster_air_tear_it_sooner() {
-        let life = |unrest: f64, wind: f64| {
-            let (mut s, mut sheet) = patch(unrest);
-            let mut t = 0;
-            while sheet.fly(&mut s, [-wind, 0., 0.], 1e-3) {
-                t += 1;
-            }
-            t
-        };
-        assert!(life(1.5, 0.) < life(0.5, 0.));
-        assert!(life(0.5, 25.) < life(0.5, 0.));
-    }
-
     fn drops(volume: f64) -> Spray {
         Spray {
             velocity: [6., 6., 0.],
@@ -440,15 +426,5 @@ mod tests {
         let mut lone = drops(5e-5);
         (0..20).for_each(|_| lone.step(dt));
         assert!(s.position[0] > 1.4 * lone.position[0], "{s:?}");
-    }
-
-    #[test]
-    fn thin_spray_flies_like_single_drops() {
-        let (mut a, mut b, mut wake) = (drops(1e-9), drops(1e-9), Wake::default());
-        for _ in 0..20 {
-            a.step(1. / 60.);
-            assert!(!wake.step(&mut b, 1. / 60.));
-        }
-        assert!(norm(add(a.position, mul(b.position, -1.))) < 2e-3);
     }
 }

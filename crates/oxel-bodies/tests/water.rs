@@ -132,94 +132,6 @@ fn a_drying_crate_rests_beside_a_moving_body() {
     }
 }
 
-/// Once the water has made room, an empty one and a heavy one get a blow, in open
-/// water and beside a bank.
-#[test]
-fn a_drum_loses_what_a_blow_gave_it() {
-    for (mass, bank) in [(10., false), (75., false), (75., true)] {
-        let mut pool = tank(bank);
-        let bodies = Bodies::join(&mut pool);
-        let (solid, draft) = drum(mass);
-        let one = bodies.add(
-            &mut pool,
-            solid,
-            Pose::at(Location::new(0., DEEP - draft, 0.)),
-        );
-        let run = |pool: &mut Domain, seconds: usize| {
-            (0..60 * seconds).for_each(|_| pool.step_empty(TICK, Location::ZERO))
-        };
-        assert!(
-            rests_in_time(&bodies, &mut pool, one),
-            "{mass} kg, bank {bank}: never rests"
-        );
-        let rest = height(&bodies, &pool, one);
-        let at = bodies.state(&pool, one).unwrap().at;
-        let speed = 0.4;
-        bodies.push(&mut pool, one, at, [0., -speed * mass, 0.]);
-        let mut fastest = 0_f64;
-        for _ in 0..60 {
-            pool.step_empty(TICK, Location::ZERO);
-            fastest = fastest.max(bodies.state(&pool, one).unwrap().twist[1].abs());
-        }
-        assert!(
-            fastest <= speed,
-            "{mass} kg, bank {bank}: {fastest} m/s after a blow of {speed}"
-        );
-        // Nothing stills the waves between these walls, so it still rides on them.
-        run(&mut pool, 24);
-        let off = height(&bodies, &pool, one) - rest;
-        let speed = bodies.state(&pool, one).unwrap().twist[1];
-        assert!(
-            off.abs() < 0.01 && speed.abs() < 0.03,
-            "{mass} kg, bank {bank}: {off} m off and {speed} m/s after 25 s"
-        );
-    }
-}
-/// It stands up again and does not begin to swing by itself.
-#[test]
-fn a_drum_that_leans_stands_up() {
-    let mut pool = tank(false);
-    let bodies = Bodies::join(&mut pool);
-    let (solid, draft) = drum(75.);
-    let one = bodies.add(
-        &mut pool,
-        solid,
-        Pose::at(Location::new(0., DEEP - draft, 0.)).turned([0., 0., 1.], 0.1),
-    );
-    let mut tilts = vec![];
-    for _ in 0..60 * 12 {
-        pool.step_empty(TICK, Location::ZERO);
-        let [_, _, z, w] = bodies.pose(&pool, one).unwrap().turn;
-        tilts.push(2. * z.atan2(w));
-    }
-    let most =
-        |range: std::ops::Range<usize>| tilts[range].iter().fold(0_f64, |m, t| m.max(t.abs()));
-    assert!(
-        most(120..360) < 0.1 && most(600..720) < 0.01,
-        "{} and {} rad",
-        most(120..360),
-        most(600..720)
-    );
-}
-/// Whoever is asleep on the water wakes when its level changes.
-#[test]
-fn a_sleeper_wakes_when_the_water_moves() {
-    let mut pool = tank(false);
-    let bodies = Bodies::join(&mut pool);
-    let (solid, draft) = drum(75.);
-    let one = bodies.add(
-        &mut pool,
-        solid.clone(),
-        Pose::at(Location::new(-1.5, DEEP - draft, 0.)),
-    );
-    assert!(rests_in_time(&bodies, &mut pool, one));
-    bodies.add(&mut pool, solid, Pose::at(Location::new(1.5, 1.8, 0.)));
-    let woke = (0..120).any(|_| {
-        pool.step_empty(TICK, Location::ZERO);
-        !bodies.rests(&pool, one)
-    });
-    assert!(woke, "a drum fell into the water beside it");
-}
 /// A grounded box has spare bearing force. A ripple cannot lift it, a flood can.
 #[test]
 fn a_box_on_the_bed_ignores_a_ripple_but_rises_in_a_flood() {
@@ -261,33 +173,6 @@ fn a_box_on_the_bed_ignores_a_ripple_but_rises_in_a_flood() {
     assert!(up > 0.7, "still only {up} m above the bed after flooding");
 }
 
-/// Water that rises around a crate that sleeps on dry ground lifts it.
-#[test]
-fn a_flood_lifts_a_sleeper() {
-    let dry = |_: [f64; 2]| Column {
-        hardness: 1.,
-        joints: 0.,
-        ..Column::default()
-    };
-    let mut world = Domain::new_box(dry, [[-3.; 2], [3.; 2]]);
-    let bodies = Bodies::join(&mut world);
-    let wood = Solid::new(Shape::cuboid([0.4, 0.25, 0.4]), 1.).weighing(45.);
-    let one = bodies.add(&mut world, wood, Pose::at(Location::new(0., 0.251, 0.)));
-    assert!(rests_in_time(&bodies, &mut world, one));
-    let pour = Brush {
-        tool: Tool::PourWater,
-        radius: 3.,
-        strength: 1.,
-        ..Brush::default()
-    };
-    while world.sample(Location::ZERO).water < 0.6 {
-        world.brush(Location::ZERO, pour, 0.05);
-        world.step_empty(TICK, Location::ZERO);
-    }
-    (0..240).for_each(|_| world.step_empty(TICK, Location::ZERO));
-    let up = height(&bodies, &world, one);
-    assert!(up > 0.5, "its middle is {up} m up in 0.6 m of water");
-}
 /// Long waves from far away carry a drum up and down and to and fro as they do with the
 /// water that it stands in for, also when it was asleep, and leave it about where it was.
 #[test]

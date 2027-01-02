@@ -26,7 +26,3 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
-
-[[example]]
-name = "commits"
-required-features = ["disk"]

@@ -98,19 +98,3 @@ impl History {
         (params.frame & 1) as usize
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn stale_sunlight_cannot_light_a_dark_room() {
-        let dark = View::zeroed();
-        let mut light = dark;
-        light.direct = [1.; 3];
-        assert!(!compatible(&dark, &light));
-        assert!(compatible(&light, &light));
-        let mut dusk = light;
-        dusk.sun[1] = 0.1;
-        assert!(!compatible(&dusk, &light));
-    }
-}

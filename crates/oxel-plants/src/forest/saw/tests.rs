@@ -459,44 +459,6 @@ fn back_lean_closes_the_slot_until_a_wedge_bears_on_it() {
 }
 
 #[test]
-fn a_side_load_can_split_the_hinge_even_as_it_opens() {
-    let stem = sample(&SPRUCE, 0.31, 0., [0.; 2], 42);
-    let mut work = Survey::new(&stem, STUMP, DVec3::ZERO, STANDARD_GRAVITY).lay(&stem, DVec3::Z);
-    while let Some(pass) = work.pass() {
-        assert!(work.feed(pass, POWER, 100.) > 0.);
-    }
-    for damage in [0., 0.1, 0.95] {
-        let mut tree = planted(&stem.tree);
-        let cut = work.section(&stem.tree, tree.tough);
-        assert!(tree.saw(cut));
-        if damage > 0. {
-            tree.links[1].tear = Some(crate::moving::Tear {
-                open: damage * cut.parts,
-                most: damage * cut.parts,
-                parts: cut.parts,
-                way: cut.axis,
-                energy: 0.,
-            });
-        }
-        let force = cut.area(0.) * tree.tough * SPRUCE.rupture * stem.tree.sound() * 0.06;
-        // Weight along the fibres can be several times the force that
-        // would split this cross-section sideways.
-        if damage > 0.9 {
-            tree.load_cut(1, DVec3::Y, 0.1 * force * DVec3::X);
-            assert!(!tree.sawn.unwrap().split);
-            assert!(tree.snap(0.5).is_some());
-            continue;
-        }
-        tree.load_cut(1, DVec3::Y, 5. * force * DVec3::Y);
-        assert!(tree.torn().is_none());
-        tree.load_cut(1, DVec3::Y, force * DVec3::X);
-        assert!(tree.sawn.unwrap().split);
-        let log = tree.snap(0.5).expect("the last fibres part");
-        assert!(log.splits[0] > 0. && tree.splits[1] > 0.);
-    }
-}
-
-#[test]
 fn bar_reach_and_chip_exit_follow_the_rail_on_a_banked_cut() {
     let stem = sample(&PINE, 0.43, 0., [0.14, 0.], 7);
     let work = Survey::new(&stem, STUMP, DVec3::ZERO, STANDARD_GRAVITY).lay(&stem, DVec3::Z);

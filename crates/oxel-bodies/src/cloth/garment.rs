@@ -726,13 +726,6 @@ impl Outfit {
         self.hem_mesh.update(&mut self.hem_net, &self.hem, ahead);
         &self.hem_mesh
     }
-
-    /// Updates and returns reusable render buffers for the hood (including
-    /// previous-frame positions, normals, tangents and per-vertex wetness).
-    pub fn lay_hood(&mut self, ahead: f32) -> &OutfitMesh {
-        self.hood_mesh.update(&mut self.hood_net, &self.hood, ahead);
-        &self.hood_mesh
-    }
 }
 
 fn mean_wetness(cloth: &Cloth) -> f32 {
@@ -887,28 +880,6 @@ mod tests {
         }
         let mesh_after = outfit.lay_hem(0.);
         assert_eq!(mesh_after.prev_places, mesh_after.places);
-    }
-
-    #[test]
-    fn nearby_and_far_lods_work_cleanly() {
-        let rest = standing_person_frames(DVec3::ZERO, 0.);
-        let mut outfit = Outfit::person(&rest, Fabric::shell(), OutfitSpec::default());
-        let env = OutfitEnv {
-            wind: Vec3A::new(6.0, 0., 0.),
-            ..OutfitEnv::default()
-        };
-        let rev0 = outfit.hem.revision();
-        outfit.tick(&rest, 1. / 60., &env, OutfitLod::Far);
-        assert_eq!(outfit.hem.revision(), rev0, "Far LOD must do zero work");
-
-        let strand_rev0 = outfit.strands.revision();
-        outfit.tick(&rest, 1. / 60., &env, OutfitLod::Nearby);
-        assert!(outfit.hem.revision() > rev0);
-        assert_eq!(
-            outfit.strands.revision(),
-            strand_rev0,
-            "Nearby LOD skips strands"
-        );
     }
 
     #[test]

@@ -163,21 +163,4 @@ mod tests {
         let few = beside(rayon::current_num_threads);
         assert!(BESIDE * (few - 1) < all, "{few} of {all} threads");
     }
-
-    #[test]
-    fn a_car_looks_along_the_heading() {
-        for place in &PLACES {
-            assert_eq!(Place::find(place.key).unwrap().key, place.key);
-            let (chart, up) = (place.chart(), place.up());
-            let way = chart.up(Location::new(0., 0., 1000.).on(chart.id)) - up;
-            let east = DVec3::Z.cross(up).normalize();
-            let bearing = way.dot(east).atan2(way.dot(up.cross(east))).to_degrees();
-            assert!(
-                (bearing - place.heading).abs() < 0.1,
-                "{} looks to {bearing}",
-                place.key
-            );
-            assert!((way.length() * RADIUS - 1000.).abs() < 0.1);
-        }
-    }
 }

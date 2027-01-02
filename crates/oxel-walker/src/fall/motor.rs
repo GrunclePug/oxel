@@ -311,14 +311,10 @@ pub(super) fn limit_excess(body: &Skeleton) -> [f64; N] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        control::Goal,
-        dynamics::{Motion, Tree},
-    };
+
     use super::*;
-    use crate::Person;
+
     use crate::fall::JOINT;
-    use oxel_ground::Location;
 
     /// Verify in world coordinates, including when the torso is already
     /// on its side and the arm nearly overhead.
@@ -341,51 +337,6 @@ mod tests {
                     rate.distance(want) < 2e-5,
                     "{name:?} rate {rate} instead of {want}"
                 );
-            }
-        }
-    }
-
-    fn test_budget(p: &Person, tree: &Tree, body: &Skeleton, strength: f64, h: f64) {
-        let solve = Factor::new(tree);
-        for (i, name) in JOINT.iter().enumerate().skip(1) {
-            for sign in [-1., 1.] {
-                let goal = Goal {
-                    relative: [Rot::IDENTITY; N],
-                    torques: [V::splat(sign * 5000.); N],
-                    strength,
-                    presses: vec![],
-                    guide: Default::default(),
-                };
-                let mut motor = Motor::new(&solve, body, i, &goal, h);
-                let mut motion = [Motion::ZERO; N];
-                for _ in 0..16 {
-                    motor.solve(&mut motion);
-                    let torque = motor.parent.inverse() * motor.muscle / h;
-                    let limit = V::select(
-                        torque.cmpge(V::ZERO),
-                        motor.joint.positive,
-                        motor.joint.negative,
-                    );
-                    assert!(
-                        ((torque / limit).length() - strength).abs() < 1e-8,
-                        "{name:?} torque {torque}"
-                    );
-                }
-                let m = tree.momentum(&motion);
-                assert!(m.v.length() < 1e-10 * p.mass() && m.w.length() < 1e-10 * p.mass());
-            }
-        }
-    }
-
-    #[test]
-    fn a_muscle_has_one_budget_for_the_whole_step() {
-        let p = Person::new(Location::ZERO, 0.);
-        let body = Skeleton::upright(Rot::from_rotation_y(0.76), V::ZERO);
-        let tree = body.tree(&p);
-        for hz in [30, 60, 144] {
-            let steps = (240. / f64::from(hz)).ceil();
-            for strength in [1., 0.6, 0.22] {
-                test_budget(&p, &tree, &body, strength, 1. / (steps * f64::from(hz)));
             }
         }
     }

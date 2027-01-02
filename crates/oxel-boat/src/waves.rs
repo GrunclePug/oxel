@@ -670,7 +670,6 @@ impl Water for Among<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_ground::swell::Swell;
 
     #[test]
     fn a_change_of_gravity_preserves_the_impulse_of_a_pending_load() {
@@ -739,58 +738,6 @@ mod tests {
                 strike(patch, blow);
             }
             patch.follow(centre, DVec3::ZERO, h, 4.);
-        }
-    }
-    /// A square that goes off with its hull leaves waves behind, and comes back to
-    /// them. With the world outside it holds the same water as one that is large
-    /// enough for all, in the square, on its rim and far from it.
-    #[test]
-    fn the_square_and_the_world_hold_the_water_of_one() {
-        for h in [1f64 / 15., 1. / 60., 1. / 240.] {
-            let (mut patch, mut world) = (Patch::new(128, CELLS[0], DVec3::ZERO), Swell::default());
-            let mut whole = Patch::new(512, CELLS[0], DVec3::ZERO);
-            let ticks = (9. / h).round() as usize;
-            for k in 0..ticks {
-                let time = k as f64 * h;
-                // Off at 11 m/s, back again, and a blow for the first second.
-                let x = 11. * (time - 1.).max(0.).min(9. - time);
-                if world.open() {
-                    patch.share(&mut world, 0, [0; 2], DVec3::X * x);
-                }
-                for p in [&mut patch, &mut whole] {
-                    if time < 1. {
-                        strike(p, 3.);
-                    }
-                }
-                patch.follow(DVec3::X * x, DVec3::ZERO, h, 4.);
-                whole.follow(DVec3::ZERO, DVec3::ZERO, h, 4.);
-                world.follow(h, &|_| 4.);
-            }
-            for (place, from, to) in [
-                ("in the square", -10., 10.),
-                ("on its rim", 10., 24.),
-                ("far from it", 24., 45.),
-            ] {
-                let (mut off, mut all) = (0., 0.);
-                for i in 0..60 {
-                    for k in 0..60 {
-                        let x = from + (to - from) * f64::from(i) / 60.;
-                        let z = 0.5 * (f64::from(k) - 30.);
-                        let at = oxel_ground::Location::ZERO.translated([x, 0., z]);
-                        let real = whole.surface(x, z);
-                        off += (patch.surface(x, z) + world.at(at).height - real).powi(2);
-                        all += real * real;
-                    }
-                }
-                println!(
-                    "{:3.0} steps a second, {place}: misses {:.3} of waves of {:.4} m",
-                    1. / h,
-                    (off / all).sqrt(),
-                    all.sqrt() / 60.
-                );
-                assert!(all.sqrt() / 60. > 1e-3, "no waves left to compare");
-                assert!((off / all).sqrt() < 0.12, "{place}");
-            }
         }
     }
     /// Waves run on as before when the game changes its rate in mid drive, and

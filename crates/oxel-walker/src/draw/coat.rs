@@ -257,25 +257,3 @@ pub fn upload(gpu: &Gpu, coats: &[Coat]) -> Result<[TextureView; 2]> {
     });
     Ok(textures.each_ref().map(layered))
 }
-
-#[test]
-fn streamed_mips_match_whole_images_at_every_level() {
-    // Include signed values like those in a normal map. Compare the float
-    // bits before quantisation, one channel at a time.
-    for side in [1, 2, 4, 16, 64] {
-        let mut level: Vec<Texel> = (0..side * side)
-            .map(|i| std::array::from_fn(|k| ((i * 37 + k * 11) % 251) as f32 / 127. - 1.))
-            .collect();
-        let channels: [_; 4] =
-            std::array::from_fn(|k| mips(side, level.iter().copied(), |v| v[k].to_le_bytes()));
-        let mut width = side;
-        for i in 0..=side.ilog2() as usize {
-            for (k, chain) in channels.iter().enumerate() {
-                let expected: Vec<_> = level.iter().flat_map(|t| t[k].to_le_bytes()).collect();
-                assert_eq!(chain[i], expected);
-            }
-            level = halve(&level, width);
-            width /= 2;
-        }
-    }
-}

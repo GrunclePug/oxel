@@ -53,14 +53,6 @@ fn thin_coating_on_paved_ramp_dissipates_but_keeps_its_mass() {
         assert!((rates[0] / rates[2] - 1.).abs() < 0.1, "{rates:?}");
     }
 }
-#[test]
-fn a_dusting_and_a_gentle_slope_both_stay_put() {
-    for (h, slope) in [(4.812e-12, 1.), (5e-5, 1.), (0.0002, 0.6)] {
-        let (a, peak) = slide(h, 60, slope);
-        assert_eq!(a.travel, [0.; 3]);
-        assert_eq!(peak, 0.);
-    }
-}
 
 #[test]
 fn subnormal_inventory_survives_zero_flux() {

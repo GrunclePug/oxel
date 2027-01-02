@@ -41,25 +41,6 @@ pub enum Request {
     Leave,
 }
 
-/// A reliable introduction precedes use of a handle in this session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Update<'a, Address> {
-    Welcome {
-        protocol: u16,
-        epoch: u64,
-        seed: u64,
-        generator: u32,
-    },
-    Place {
-        handle: u32,
-        address: Address,
-    },
-    /// Unmodified bytes from the store, including its version.
-    Record(&'a [u8]),
-    State(Snapshot),
-    Gone(u32),
-}
-
 pub mod loopback;
 pub mod transport;
 

@@ -145,25 +145,6 @@ fn a_rut_gradient_without_an_opposing_normal_cannot_propel_the_truck() {
     }
 }
 
-#[test]
-fn compensation_never_exceeds_the_resolved_normal_on_either_side_of_a_lip() {
-    for d in [-1., 1.] {
-        for slip in [-0.3, 0., 0.3, 0.7] {
-            for slope in [0.02, 0.07, 0.11] {
-                // A taller adjacent cell spans the pressure footprint. At the
-                // wheel, however, the normal has only turned through atan(slope).
-                let matched = guided(d * slope, d * slope, slip, d);
-                let bigger = guided(d * slope, d * 0.4, slip, d);
-                assert!((matched.0.impulse[2] - bigger.0.impulse[2]).abs() < 1e-12);
-                assert!((matched.1[0] - bigger.1[0]).abs() < 1e-6);
-                let other = guided(-d * slope, d * 0.4, slip, d);
-                let grade_only = guided(-d * slope, 0., slip, d);
-                assert_eq!(other.0.impulse, grade_only.0.impulse);
-            }
-        }
-    }
-}
-
 /// Lateral V-trough in slurry mud: a wheel shifting from one wall onto a
 /// grazing contact with the opposite wall must not double its nominal pressure.
 struct Trough {

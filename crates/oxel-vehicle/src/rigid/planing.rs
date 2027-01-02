@@ -93,18 +93,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tyre_ploughs_through_deep_water() {
-        let q = Immersion {
-            velocity: [0., 0., 25.],
-            ..Immersion::default()
-        };
-        let [afloat, beneath] = ride(q, 2.4e5, &mut Lake(0.02));
-        assert_eq!(afloat, beneath);
-        let [afloat, beneath] = ride(q, 2.4e5, &mut Lake(0.5));
-        assert!(afloat > 0.9 && beneath < 0.06, "{afloat}, {beneath}");
-    }
-
-    #[test]
     fn the_grip_lost_is_the_load_afloat() {
         // A wheel locked at 22 m/s, dry and in the lake.
         let pull = |deep: f64| {

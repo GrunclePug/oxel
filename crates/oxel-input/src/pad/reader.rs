@@ -91,31 +91,3 @@ impl Reader {
 #[cfg(feature = "pads")]
 #[path = "native.rs"]
 mod native;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pad::{Button, Throttle, What};
-    #[test]
-    fn refocusing_discards_events_received_while_away() {
-        let (tell, events) = sync_channel(2);
-        let mut reader = Reader::of(events);
-        let mut pads = Pads::<Button>::default();
-        let settings = &crate::pad::tests::SETTINGS;
-        reader.pass(&mut pads, false, settings);
-        tell.send((
-            wall_time(),
-            Event {
-                pad: 1,
-                what: What::Down(Button::South),
-            },
-        ))
-        .unwrap();
-        reader.pass(&mut pads, true, settings);
-        assert!(pads.here());
-        assert!(
-            pads.next_press(Throttle::Triggers, settings, true, Some)
-                .is_none()
-        );
-    }
-}

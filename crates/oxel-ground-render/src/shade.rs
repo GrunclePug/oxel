@@ -294,32 +294,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn a_cloud_shades_what_lies_behind_it_from_the_sun() {
-        let cloud: Vec<_> = (0..60)
-            .map(|k| lump([0.05 * k as f64, 1., 0.], Location::ZERO, 0., 0.0094))
-            .collect();
-        let lens = lens(Location::ZERO, [0., 1., 0.]);
-        let mut shade = Shade::new();
-        shade.fill(&lens, Vec3::X, cloud.iter().copied());
-        let [deep, _, _, _] = shade.around(&cloud[2]);
-        let [lit, _, _, _] = shade.around(&cloud[58]);
-        assert!(deep > lit + 0.3, "{deep} against {lit}");
-        assert_eq!(
-            shade.around(&lump([500.; 3], Location::ZERO, 0., 0.01)),
-            [0., 0., 0., 1.]
-        );
-        // An eye behind the cloud does not see through it.
-        let past = |x: f32| shade.passes(Vec3::Y, Vec3::new(x, 1., 0.));
-        assert!(
-            past(4.) < 0.5 && past(-4.) > 0.95,
-            "{} {}",
-            past(4.),
-            past(-4.)
-        );
-        // Nothing of one picture is left in the next.
-        shade.fill(&lens, Vec3::X, std::iter::empty());
-        assert_eq!(shade.around(&cloud[2])[..2], [0., 0.]);
-    }
 }

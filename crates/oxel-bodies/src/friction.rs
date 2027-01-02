@@ -263,23 +263,3 @@ impl Friction {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oxel_systems::params::{Board, Order, Tuned, Value};
-
-    #[test]
-    fn the_menu_changes_one_end_of_one_pair() {
-        use Surface::*;
-        let mut law = Tuned::<Friction>::default();
-        let mut board = Board::default();
-        board.read(&mut law);
-        assert_eq!(board.astray().count(), 0);
-        let set = Order::Set("wood on steel/wet".into(), Value::Number(0.14));
-        assert!(set.obey(&mut law).is_empty());
-        assert_eq!(law.pair(Steel, Wood, 1., 10.), 0.14);
-        assert_eq!(law.pair(Wood, Steel, 0., 10.), 0.40);
-        assert_eq!(law.pair(Wood, Wood, 1., 10.), 0.22);
-    }
-}

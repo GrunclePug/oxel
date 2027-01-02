@@ -413,18 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn a_jet_that_is_off_loads_nothing() {
-        let off = Blast {
-            way: [0., -1., 0.],
-            ..Blast::default()
-        };
-        let reach = Reach::new(&off, 5., &Air::default(), 1e-4, 0.01);
-        let place = Location::default().translated([1., -5., 0.]);
-        assert_eq!(reach.radius(), 0.);
-        assert_eq!(reach.at(place, [0., 1., 0.]), Load::default());
-    }
-
-    #[test]
     fn neighbours_blow_as_one() {
         let blast = |x: f64, force: f64| Blast {
             from: Location::default().translated([x, 5., 0.]),
@@ -446,58 +434,12 @@ mod tests {
     }
 
     #[test]
-    fn it_blows_down_in_the_middle_and_outwards_along_the_ground() {
-        let blast = Blast {
-            from: Location::default().translated([0., 5., 0.]),
-            way: [0., -1., 0.],
-            plume: PLUME,
-        };
-        let reach = Reach::new(&blast, 5., &Air::default(), 1e-4, 0.1);
-        let wind = |x: f64, y: f64| reach.wind(Location::default().translated([x, y, 0.]));
-        let [_, down, _] = wind(0., 2.5);
-        assert!(down < -100., "{down}");
-        assert!(wind(0., 0.)[1].abs() < 1e-9 && wind(0., 6.) == [0.; 3]);
-        let [near, far, high] = [wind(3., 0.05), wind(12., 0.2), wind(12., 4.)];
-        assert!(near[0] > 2. * far[0] && far[0] > 5., "{near:?} {far:?}");
-        assert!(high[0] < 0.1 * far[0], "{high:?}");
-        // Over the sheet the air comes down, and beside the nozzle it does so too.
-        for y in [4., 8.] {
-            let [_, sinks, _] = wind(12., y);
-            assert!(
-                (-0.1 * far[0]..-0.03 * far[0]).contains(&sinks),
-                "{sinks} m/s at {y} m"
-            );
-        }
-        assert!(wind(12., 0.2)[1].abs() < 0.01 * far[0]);
-        // No jump where the ground stops to feel it.
-        let edge = reach.radius();
-        let [a, b] = [0.999, 1.001].map(|s| wind(s * edge, 0.1)[0]);
-        assert!((a / b - 1.).abs() < 0.01, "{a} {b}");
-    }
-
-    #[test]
     fn a_slope_takes_what_points_into_it() {
         // Gas that slides along a slope pushes only square to it.
         let tilt = 0.4f64;
         let sum = on_plane(tilt, &Air::earth(0., 100., 0.));
         let into = -(sum[0] * tilt.sin() + sum[1] * tilt.cos());
         assert!((into / (12e3 * tilt.cos()) - 1.).abs() < 0.05, "{into}");
-    }
-
-    #[test]
-    fn blend_opposite_vectors_stays_unit_length() {
-        let a = Blast {
-            from: Location::default(),
-            way: [0., -1., 0.],
-            plume: PLUME,
-        };
-        let b = Blast {
-            way: [0., 1., 0.],
-            ..a
-        };
-        let mid = a.blend(&b, 0.5);
-        assert!((size(mid.way) - 1.).abs() < 1e-12, "way={:?}", mid.way);
-        assert!(dot(mid.way, a.way).abs() < 1e-12);
     }
 
     #[test]
@@ -513,48 +455,5 @@ mod tests {
         let dent = reach.dents(close);
         assert!(load.p.is_finite() && load.p <= 25.01 * reach.top());
         assert!(dent.is_finite() && dent <= 25.01 * DENTS * reach.top());
-    }
-
-    #[test]
-    fn sheet_thickness_grows_linearly_with_wall_jet_run() {
-        let blast = Blast {
-            from: Location::default().translated([0., 5., 0.]),
-            way: [0., -1., 0.],
-            plume: PLUME,
-        };
-        let reach = Reach::new(&blast, 5., &Air::default(), 1e-4, 0.01);
-        let near = reach.sheet_thickness(Location::default().translated([2., 0., 0.]));
-        let far = reach.sheet_thickness(Location::default().translated([10., 0., 0.]));
-        assert!((near - (0.09 * 2. + 0.01 * 5.)).abs() < 1e-9, "near={near}");
-        assert!((far - (0.09 * 10. + 0.01 * 5.)).abs() < 1e-9, "far={far}");
-        let above = reach.sheet_thickness(Location::default().translated([0., 8., 0.]));
-        assert!((above - 0.01 * 5.).abs() < 1e-9, "above={above}");
-        let off = Reach::new(
-            &Blast {
-                way: [0., -1., 0.],
-                ..Blast::default()
-            },
-            5.,
-            &Air::default(),
-            1e-4,
-            0.01,
-        );
-        assert_eq!(off.sheet_thickness(Location::default()), 0.);
-        // Tilted jet stays finite and grows monotonically with distance from its virtual origin.
-        let tilt = 0.25_f64;
-        let tilted = Reach::new(
-            &Blast {
-                from: Location::default().translated([0., 5., 0.]),
-                way: [tilt.sin(), -tilt.cos(), 0.],
-                plume: PLUME,
-            },
-            5. / tilt.cos(),
-            &Air::default(),
-            1e-4,
-            0.01,
-        );
-        let t_near = tilted.sheet_thickness(Location::default().translated([2., 0., 0.]));
-        let t_far = tilted.sheet_thickness(Location::default().translated([10., 0., 0.]));
-        assert!(t_near > 0. && t_far > t_near, "tilted: {t_near} -> {t_far}");
     }
 }

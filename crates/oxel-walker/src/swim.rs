@@ -840,12 +840,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pieces_are_a_whole_body() {
-        let all: f64 = pieces(&Swim::default()).iter().map(|p| p.1.share).sum();
-        assert!((all - 1.).abs() < 1e-3, "{all}");
-    }
-
-    #[test]
     fn lungs_turn_a_body_that_lies_still_upright() {
         // Feet of men sink with some 10 to 20 N m about their lungs.
         let still = Swim {

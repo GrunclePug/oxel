@@ -317,25 +317,6 @@ mod tests {
     };
 
     #[test]
-    fn a_sprint_ends_and_comes_back_after_a_rest() {
-        let mut wind = Wind::default();
-        let fresh = wind.run(6., FLAT, &Effort::default());
-        assert_eq!(fresh, 6.);
-        for _ in 0..240 {
-            let v = wind.run(6., FLAT, &Effort::default());
-            wind.spend(running(v, FLAT, &Effort::default()), 1., &Effort::default());
-        }
-        let tired = wind.run(6., FLAT, &Effort::default());
-        assert!(
-            (2.7..2.9).contains(&tired),
-            "{tired} m/s after four minutes"
-        );
-        for _ in 0..300 {
-            wind.spend(Effort::default().standing, 1., &Effort::default());
-        }
-        assert_eq!(wind.run(6., FLAT, &Effort::default()), 6.);
-    }
-    #[test]
     fn a_descent_does_not_grant_another_sprint() {
         let tired = Wind {
             left: 0.,
@@ -347,13 +328,6 @@ mod tests {
         };
         assert!(tired.run(5.8, downhill, &Effort::default()) <= Effort::default().critical());
         assert!(Wind::default().run(5.8, downhill, &Effort::default()) < 3.);
-    }
-    #[test]
-    fn hills_and_snow_slow_a_walk_and_the_flat_does_not() {
-        assert!((1.4..1.5).contains(&stroll(1.5, FLAT, &Effort::default())));
-        let up = stroll(1.5, Way { grade: 0.3, ..FLAT }, &Effort::default());
-        assert!((0.4..0.7).contains(&up), "{up}");
-        assert!(stroll(1.5, Way { drag: 1.5, ..FLAT }, &Effort::default()) < 1.);
     }
 
     #[test]

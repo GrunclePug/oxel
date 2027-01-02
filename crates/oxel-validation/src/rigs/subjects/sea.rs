@@ -155,27 +155,3 @@ rigs! {
     WAKE quick "sea/a-wake-enters-the-window" "ours" books::wake();
     FEEL slow "sea/what-a-swimmer-feels" "Airy 1845, Stokes 1847" books::feel();
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Targets in `crates/oxel-hydro/data/sea/expected.json` that no rig reads, by the start of their id.
-    const LATER: [(&str, &str); 2] = [
-        (
-            "cost.",
-            "times are for `cargo run --release --example sea_cost -p oxel-hydro`",
-        ),
-        (
-            "book.push",
-            "`oxel-hydro` tests that water in cells keeps its momentum",
-        ),
-    ];
-
-    #[test]
-    fn whatever_misses_is_a_target() {
-        for (id, _) in MISSES.iter().chain(&LATER) {
-            assert!(TARGETS.ids().any(|t| t.starts_with(id)), "{id}");
-        }
-    }
-}

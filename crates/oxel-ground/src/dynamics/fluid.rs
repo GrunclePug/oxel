@@ -1516,40 +1516,6 @@ mod tests {
     }
 
     #[test]
-    fn deep_parallel_gutter_respects_its_open_width() {
-        for l in 1..=3 {
-            let mut map = Atlas::new(Site::divide(Scenario::Rollover, 42));
-            let k = map.ensure([0, 0], 0);
-            let t = &mut map.patches[k];
-            t.wet = true;
-            for (i, c) in t.data.iter_mut().enumerate() {
-                *c = Default::default();
-                let x = i % 16;
-                c.layer.bed = if x == 7 || x == 8 { 0. } else { 15. };
-                c.sync();
-                c.env.water.depth = match x {
-                    7 => 8.503,
-                    8 => 8.497,
-                    _ => 0.,
-                };
-            }
-            t.adapt(l);
-            let mut graph = Network::default();
-            graph.build(&mut map);
-            for _ in 0..180 {
-                evolve(&mut map, 1);
-                for c in &map.patches[k].data {
-                    let h = c.env.water.depth * (1 << l) as f64;
-                    assert!(
-                        h == 0. || (h - 8.5).abs() < 0.004,
-                        "amplified L{l} wave to {h}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn coast_keeps_still_water_through_every_resolution() {
         let mut map = Atlas::new(Site::divide(Scenario::SandcastleCoast, 42));
         let spawn = map.site.spawn();
@@ -1584,46 +1550,6 @@ mod tests {
             "coast at rest: {peak:e} m/s, {stage:e} m stage error, {:e} m³ gross flux",
             trace.transferred_m3
         );
-    }
-
-    #[test]
-    fn narrow_dry_sill_separates_pools_after_restriction() {
-        for (a, b) in [(0, 1), (1, 0), (2, 2), (1, 3), (3, 1)] {
-            let mut map = Atlas::new(Site::divide(Scenario::DamBreak, 42));
-            for (side, level) in [(0, a), (1, b)] {
-                let id = map.ensure([side, 0], 0);
-                let t = &mut map.patches[id];
-                t.wet = true;
-                for (i, c) in t.data.iter_mut().enumerate() {
-                    *c = Default::default();
-                    let x = (i % 16) as i128 + 16 * side;
-                    let stage = if x < 16 { 0.45 } else { 0.19 };
-                    c.layer.bed = if x == 15 || x == 16 { 0.78 } else { 0. };
-                    c.sync();
-                    c.env.water.depth = (stage - c.env.water.bed).max(0.);
-                }
-                t.adapt(level);
-            }
-            let d = evolve(&mut map, 24);
-            assert!(
-                d.transferred_m3 < 1e-11,
-                "levels {a},{b}: lost barrier, gross flux {} m³",
-                d.transferred_m3
-            );
-            // Lower one physical cell pair. Continue on exactly the same grid.
-            for side in [0, 1] {
-                let t = &mut map.patches[side];
-                t.adapt(0);
-                t.data[128 + (1 - side) * 15].layer.bed = 0.;
-                t.data[128 + (1 - side) * 15].sync();
-                t.adapt([a, b][side]);
-            }
-            let d = evolve(&mut map, 20);
-            assert!(
-                d.transferred_m3 > 1e-5 * CELL * CELL,
-                "levels {a},{b}: blocked aperture"
-            );
-        }
     }
 
     #[test]

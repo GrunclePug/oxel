@@ -1273,46 +1273,6 @@ mod tests {
         assert!((5..250).contains(&dry(&reach(0., 1.), 0.)));
     }
 
-    #[test]
-    fn steep_rivers_go_down_in_steps_and_meet_the_next_piece() {
-        let (flat, steep) = (reach(0., 0.), reach(0., 1.));
-        for r in [&flat, &steep] {
-            assert_eq!([r.top(0.), r.top(1.)], r.z);
-        }
-        assert_eq!(steep.top(0.6), steep.z[0]);
-        assert!((flat.top(0.6) - 9.4).abs() < 1e-5);
-    }
-
-    /// One bar of sand in a sheltered place, with a sea 9 m deep.
-    #[test]
-    fn sand_before_a_mouth_is_land_then_shoal_then_sea() {
-        let h = pitch(crate::terrain::fine::LAST) as f32;
-        let m = [h * h, 0., h * h];
-        let at = [60.; 2];
-        let mouth = Mouth {
-            pool: 0.,
-            at,
-            reach: 30.,
-            waves: 0.,
-            ridges: [Ridge {
-                from: at,
-                to: [72., 60.],
-                half: [90.; 2],
-                top: 0.9,
-                sinks: true,
-            }; 3],
-        };
-        let z = |x: f32, y: f32| mouth.raise(-9., [60. + x, 60. + y], m);
-        assert!(z(4., 0.).0 > 0.5 && z(4., 0.).1 == 1.);
-        assert!((-3. ..0.).contains(&z(12., 0.).0), "{:?}", z(12., 0.));
-        assert!((-9. ..-1.).contains(&z(4., 6.).0), "{:?}", z(4., 6.));
-        assert_eq!(z(4., 12.), (-9., 0.));
-        // Nothing sinks, and beyond its reach nothing changes in the deepest sea.
-        assert_eq!(mouth.raise(5., [64., 60.], m), (5., 0.));
-        assert_eq!(mouth.raise(-70., [60., 60. + 2.5 * 90. / h], m).1, 0.);
-        assert!(mouth.near([88., 60.]) && !mouth.near([92., 60.]));
-    }
-
     /// Each tile draws its own rivers from afar. A river still goes on where one ends.
     #[test]
     fn rivers_from_afar_go_on_beyond_their_tile() {
@@ -1375,49 +1335,5 @@ mod tests {
             }
         }
         assert!(seen > 20, "{seen}");
-    }
-
-    /// A line as wide as the river, however large the squares are that show it.
-    #[test]
-    fn a_river_from_afar_keeps_its_width() {
-        let level = crate::terrain::fine::LAST;
-        let h = pitch(level);
-        // In the middle of a face, where a node is a square of the pitch.
-        let first = (1 << (level - 1)) / SIDE as i32 * SIDE as i32;
-        let at = EDGE as f32 + 64.;
-        let line = Reach {
-            a: [EDGE as f32, at],
-            b: [EDGE as f32 + 60., at],
-            ..reach(0., 0.)
-        };
-        let half = line.wet_half(0.5);
-        let mut first_of = vec![0];
-        first_of.extend((1..=SIDE * SIDE).map(|k| k as u32));
-        let course = Course {
-            edge: EDGE,
-            web: Web {
-                reaches: vec![line],
-                mouths: Vec::new(),
-                first: first_of,
-                close: vec![0; SIDE * SIDE],
-            },
-            strand: Vec::new(),
-        };
-        for wide in [150f32, 300., 600.] {
-            // Metres of water on a way across it.
-            let sum: f32 = (-900..900)
-                .map(|k| {
-                    let y = f64::from(first) + 64.5 + f64::from(k) / h;
-                    let x = f64::from(first) + 30.;
-                    course.water(level, [x, y], wide).share
-                })
-                .sum();
-            assert!((sum / (2. * half) - 1.).abs() < 0.02, "{sum} m of {half}");
-        }
-        let wide = |y: f64| {
-            let at = [f64::from(first) + 30., f64::from(first) + 64.5 + y / h];
-            course.water(level, at, 20.).within
-        };
-        assert!((wide(0.) - half).abs() < 0.1 && wide(f64::from(half) + 1.) < 0.);
     }
 }

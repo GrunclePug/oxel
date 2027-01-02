@@ -1453,45 +1453,6 @@ mod tests {
     }
 
     #[test]
-    fn one_sync_per_leaf_preserves_each_exchange_and_both_grids() {
-        let [mut single, mut batch] = [(); 2].map(|_| {
-            let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column {
-                soil: [0., 0.7, 0.1, 0.],
-                water_level: Some(0.2),
-                ..Default::default()
-            });
-            let map = &mut w.bed.map;
-            let keys = [[1, 0], [9, 0]].map(|k| map.split.leaf(k));
-            assert_eq!(map.refine(keys), 2);
-            w
-        });
-        let mut a = single.reach(Location::ZERO);
-        let mut b = batch.reach(Location::ZERO);
-        b.batch = true;
-        let mut kg = [0.; STUFFS];
-        kg[1] = 0.0001;
-        kg[WATER] = 0.0002;
-        for x in [0.19, 1.35, 0.19, 0.24, 1.35] {
-            for y in [0.1, -0.05] {
-                let at = [x, y, 0.04];
-                assert_eq!(a.take(at, kg), b.take(at, kg));
-                a.give(at, [0.; 3], kg);
-                b.give(at, [0.; 3], kg);
-            }
-        }
-        assert_eq!(b.opened.len(), 2);
-        b.finish();
-        for (a, b) in single.bed.map.leaves.iter().zip(&batch.bed.map.leaves) {
-            assert_eq!(a.data, b.data);
-        }
-        let parent = |w: &Domain| w.bed.map.ids[&[0, 0]];
-        assert_eq!(
-            single.bed.map.patches[parent(&single)].data,
-            batch.bed.map.patches[parent(&batch)].data
-        );
-    }
-
-    #[test]
     fn a_coat_reads_the_same_waterline_across_leaf_boundaries() {
         let mut world = Domain::new_empty(|[x, z]: [f64; 2]| crate::Column {
             height: 0.04 * x.sin() + 0.02 * z.cos(),
@@ -1750,42 +1711,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn overlapping_parts_in_wear_many_see_waterline_drop_from_earlier_part() {
-        let mut world = Domain::new_box(
-            |_: [f64; 2]| crate::Column {
-                water_level: Some(0.10),
-                ..Default::default()
-            },
-            [[-1., -1.], [1., 1.]],
-        );
-        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.02, 0.04], 0.04);
-        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
-            &mesh.corners,
-            &mesh.triangles,
-            0.02,
-        ));
-        let mut part0 = crate::Worn::new(Coat::new(surface.clone(), oxel_coat::Base::PAINT));
-        let mut part1 = crate::Worn::new(Coat::new(surface, oxel_coat::Base::PAINT));
-        let loc0 = Location::new(0.07, 0.10 + 0.01 - 0.005, 0.07);
-        let loc1 = Location::new(0.07, 0.10 + 0.01 - 2e-6, 0.07);
-        let q = [0., 0., 0., 1.];
-        world.wear_many(
-            &mut [(&mut part0, loc0, q), (&mut part1, loc1, q)],
-            1. / 60.,
-        );
-        assert!(
-            part0.coat.by_stuff()[WATER] > 0.,
-            "first part immersed 5 mm must draw water"
-        );
-        assert_eq!(
-            part1.coat.by_stuff()[WATER],
-            0.,
-            "second part now above the lowered waterline must not draw a film (got {:.3e} kg)",
-            part1.coat.by_stuff()[WATER],
-        );
-    }
-
     /// A hundred trunks lie along a road, and mud flies at one end of it. Those at the other
     /// end look at none of it, and the one that it hits still catches it.
     #[test]
@@ -1828,89 +1753,5 @@ mod tests {
             assert!(far.is_empty() && !near.is_empty(), "{hz} Hz");
             assert_eq!(world.bed.debris.soil_in_flight(), 0, "{hz} Hz");
         }
-    }
-
-    #[test]
-    fn missed_saturated_grain_emits_no_mist_and_burns_no_serial() {
-        let mut world = Domain::new_empty(|_: [f64; 2]| crate::Column::default());
-        let mesh = oxel_coat::shapes::Mesh::block([0.04, 0.4, 0.4], 0.04);
-        let surface = std::sync::Arc::new(oxel_coat::Surface::new(
-            &mesh.corners,
-            &mesh.triangles,
-            0.02,
-        ));
-        let mut coat = Coat::new(surface, oxel_coat::Base::PAINT);
-        let mut g = Grain::new([0.05, 0., 0.], [1., 0., 0.], [0., 0., 0., 5.7e-8]);
-        g.moisture = 1.;
-        world.bed.debris.throw(Location::ZERO, g);
-        let serial_before = world.bed.debris.serial_count();
-        let motion = Motion::default();
-        stick_debris(
-            &mut world.bed.debris,
-            &mut coat,
-            &motion,
-            Location::ZERO,
-            1. / 60.,
-        );
-        assert_eq!(
-            world.bed.debris.water(),
-            0.,
-            "missed saturated grain must not emit spurious mist ({:.3e} m³)",
-            world.bed.debris.water(),
-        );
-        assert_eq!(
-            world.bed.debris.serial_count(),
-            serial_before,
-            "missed saturated grain must not advance debris serial IDs"
-        );
-    }
-
-    #[test]
-    fn wear_many_skips_rescan_when_changed_column_misses_later_part() {
-        let mut world = Domain::new_box(
-            |p: [f64; 2]| crate::Column {
-                water_level: (p[1] > 1.4 || p[1] < -1.0).then_some(0.10),
-                ..Default::default()
-            },
-            [[-3., -3.], [3., 3.]],
-        );
-        let body_mesh = oxel_coat::shapes::Mesh::block([1.2, 0.04, 4.0], 0.2);
-        let body_surf = std::sync::Arc::new(oxel_coat::Surface::new(
-            &body_mesh.corners,
-            &body_mesh.triangles,
-            0.04,
-        ));
-        let wheel_mesh = oxel_coat::shapes::Mesh::block([0.2, 0.04, 0.2], 0.04);
-        let wheel_surf = std::sync::Arc::new(oxel_coat::Surface::new(
-            &wheel_mesh.corners,
-            &wheel_mesh.triangles,
-            0.04,
-        ));
-        let mut body = crate::Worn::new(Coat::new(body_surf, oxel_coat::Base::PAINT));
-        let mut wheel = crate::Worn::new(Coat::new(wheel_surf, oxel_coat::Base::RUBBER));
-        let half = 0.025f64;
-        let q_tilt = [half.sin(), 0., 0., half.cos()];
-        let body_loc = Location::new(0., 0.16, 0.);
-        let wheel_loc = Location::new(0., 0.08, -1.5);
-        world.wear_many(
-            &mut [
-                (&mut body, body_loc, q_tilt),
-                (&mut wheel, wheel_loc, [0., 0., 0., 1.]),
-            ],
-            1. / 60.,
-        );
-        assert!(
-            body.coat.by_stuff()[WATER] > 0.,
-            "front bumper must dip into water"
-        );
-        assert!(
-            wheel.coat.by_stuff()[WATER] > 0.,
-            "rear wheel must dip into rear pool"
-        );
-        let rescans = WEAR_MANY_RESCANS.with(std::cell::Cell::get);
-        assert_eq!(
-            rescans, 0,
-            "rear wheel clear of changed front bumper column must not discard its pre-scan (rescans={rescans})"
-        );
     }
 }

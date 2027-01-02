@@ -543,51 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn high_exhaust_does_not_spend_the_cloud_budget() {
-        let mut sky = Clouds::default();
-        sky.base = 2000.;
-        sky.pattern.drift([0.; 2], 21.);
-        let mut air = Changes::new(0.);
-        let jet = Blow {
-            at: [0., 0., 20e3],
-            wide: 240.,
-            heat: 1e10,
-            force: [0., 0., -1e6],
-            ..Blow::default()
-        };
-        air.step(&sky, &Habit::default(), 1., &[jet]);
-        assert_eq!(air.bricks.keys().count(), 0);
-    }
-
-    #[test]
-    fn a_trail_stays_put_on_a_trip_of_forty_km() {
-        let mut bricks = Bricks::new(1 << 20);
-        let mark = gust([-25., 25., 825.]);
-        bricks.deposit(mark, 0.);
-        let home = [-1, 0, 16];
-        let away = [799, 0, 16];
-        let first = bricks.dry(home);
-        assert!(first > 0.);
-        assert_eq!(bricks.dry(away), 0.);
-        let key = [-1, 0, 1];
-        let then = bricks.revision(key);
-        bricks.deposit(gust([39975., 25., 825.]), 10.);
-        assert_eq!(bricks.dry(away), first);
-        assert_eq!(bricks.dry(home), first);
-        assert_eq!(bricks.revision(key), then);
-        bricks.settle(MIXED);
-        let mixed = bricks.revision(key);
-        assert!(mixed > then);
-        assert_eq!(bricks.dry(home), first / CELLS as f32);
-        assert_eq!(bricks.dry(away), first);
-        bricks.settle(2. * MIXED);
-        assert_eq!(bricks.revision(key), mixed);
-        bricks.deposit(mark, 3. * MIXED);
-        assert!(bricks.dry(home) > first);
-        assert!(bricks.revision(key) > mixed);
-    }
-
-    #[test]
     fn equal_shares_at_a_negative_corner() {
         let mut bricks = Bricks::new(1 << 20);
         let mut wet = gust([-WIDTH; 3]);

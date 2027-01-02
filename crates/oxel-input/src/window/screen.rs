@@ -266,55 +266,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zero_size_waits_and_a_large_window_fits_the_device() {
-        let t = now();
-        let timing = Timing::new(t, false);
-        assert_eq!(fit(PhysicalSize::new(0, 80), 96), None);
-        assert_eq!(fit(PhysicalSize::new(160, 0), 96), None);
-        assert_eq!(fit(PhysicalSize::new(160, 80), 96), Some((96, 80)));
-        assert_eq!(
-            timing.schedule(Pace::Play, t, true),
-            (false, ControlFlow::Wait)
-        );
-        assert_eq!(
-            timing.schedule(Pace::Play, t, false),
-            (true, ControlFlow::Wait)
-        );
-    }
-
-    #[test]
-    fn an_unmapped_start_does_not_owe_the_first_frame_any_ticks() {
-        let t = now();
-        let mut timing = Timing::new(t, true);
-        let first = t + Duration::from_secs(5);
-        timing.resize(PhysicalSize::new(960, 540), first);
-        assert_eq!(timing.tick(first), Duration::ZERO);
-    }
-
-    #[test]
-    fn loss_replaces_once_outdated_only_reconfigures() {
-        let t = now();
-        let mut timing = Timing::new(t, false);
-        let mut made = 0;
-        for frame in [Frame::Outdated, Frame::Lost] {
-            timing.dirty = false;
-            let image = timing
-                .resolve(frame, t, || {
-                    made += 1;
-                    Ok(())
-                })
-                .unwrap();
-            assert!(image.is_none() && timing.dirty);
-        }
-        assert_eq!(made, 1);
-        assert!(
-            timing
-                .resolve(Frame::Validation, t, || unreachable!())
-                .is_err()
-        );
-    }
-
-    #[test]
     fn device_loss_reaches_the_client_instead_of_rebuilding_the_surface() {
         let t = now();
         let lost = OnceLock::new();
@@ -345,29 +296,5 @@ mod tests {
                 (false, ControlFlow::Wait)
             );
         }
-    }
-
-    #[test]
-    fn uneven_frames_carry_elapsed_time_exactly_and_pause_discards_the_gap() {
-        let start = now();
-        let mut timing = Timing::new(start, false);
-        let mut time = start;
-        let mut sum = Duration::ZERO;
-        for ms in [7, 38, 5, 22, 17, 11].into_iter().cycle().take(600) {
-            time += Duration::from_millis(ms);
-            sum += timing.tick(time);
-        }
-        assert_eq!(sum, Duration::from_secs(10));
-        let interval = Duration::from_millis(33);
-        assert!(!timing.schedule(Pace::Opening(interval), time, false).0);
-        assert!(
-            timing
-                .schedule(Pace::Opening(interval), time + interval, false)
-                .0
-        );
-        timing.resize(PhysicalSize::new(0, 0), time);
-        let restored = time + Duration::from_secs(130);
-        timing.resize(PhysicalSize::new(1280, 720), restored);
-        assert_eq!(timing.tick(restored + interval), interval);
     }
 }

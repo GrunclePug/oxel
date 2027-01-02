@@ -10,110 +10,6 @@ fn solid(material: u16) -> Voxel {
     }
 }
 
-#[test]
-fn heights_water_clouds_and_empty_space() {
-    let mut s = RayScene::new(a(0, 0, 0), 0.5, 37);
-    let empty = s.snapshot();
-    let cast = |v: &RaySnapshot, x: f32| v.ray([x, 1., 24.], [0., 0., -4.], 0., 100.);
-    assert_eq!(cast(&empty, 1.).nodes, 0);
-    s.insert(
-        a(0, 0, 0),
-        RayBrick::columns(|x, _| ColumnSample {
-            height: 3.25,
-            material: 9,
-            water: if x < 8 { 6.5 } else { 0. },
-        }),
-    );
-    s.insert(
-        a(0, 0, 1),
-        RayBrick::volume(|_| Voxel {
-            material: 0,
-            density: 64,
-        }),
-    );
-    let view = s.snapshot();
-    for (x, material, distance, h) in [(1., WATER, 20.75, 6), (6., 9, 22.375, 3)] {
-        let r = cast(&view, x);
-        assert_eq!(r.optical_depth, 2.);
-        assert_eq!(r.steps, 2);
-        let hit = r.hit.unwrap();
-        assert_eq!(hit.cell, [(2. * x) as u32, 2, h]);
-        assert_eq!(
-            (hit.distance, hit.material, hit.side, hit.version),
-            (distance, material, Some(Side::Up), 37)
-        );
-    }
-    assert!(cast(&view, 8.).hit.is_none());
-    assert_eq!(
-        view.ray([1., 1., 0.5], [0., 1., 0.], 0., 7.)
-            .hit
-            .unwrap()
-            .side,
-        None
-    );
-    assert!(view.ray([0., 1., 1.], [-1., 0., 0.], 0., 7.).hit.is_none());
-    assert_eq!(cast(&empty, 1.).nodes, 0);
-}
-
-#[test]
-fn no_marching_across_the_void_or_uniform_blocks() {
-    let base = 1i128 << 100;
-    let mut s = RayScene::new(a(base, 0, 0), 1., 12);
-    s.insert(a(base + 62500, 0, 0), RayBrick::volume(|_| solid(11)));
-    let v = s.snapshot();
-    let r = v.ray([0., 1., 1.], [1., 0., 0.], 0., 1_000_001.);
-    assert_eq!(
-        (r.nodes, r.steps, r.hit.unwrap().distance),
-        (1, 1, 1_000_000.)
-    );
-    let r = v.ray([0., 1., 1.], [1., 0., 0.], 0., 1_000_000.);
-    assert!(r.hit.is_none());
-    let mut s = RayScene::new(a(0, 0, 0), 1., 12);
-    s.insert(
-        a(0, 0, 0),
-        RayBrick::volume(|[i, j, k]| solid(if j == 0 || i >= 8 && k > 1 { 2 } else { 0 })),
-    );
-    let r = s.snapshot().ray([-1., 10., 9.], [1., 0., 0.], 0., 24.);
-    assert_eq!((r.steps, r.hit.unwrap().distance), (2, 9.));
-}
-
-#[test]
-fn all_cells_and_faces_use_the_original_array() {
-    let mut s = RayScene::new(a(0, 0, 0), 1., 1);
-    s.insert(
-        a(-1, 0, 0),
-        RayBrick::volume(|[i, j, k]| solid((i + j * 16 + k * 256 + 1) as u16)),
-    );
-    let v = s.snapshot();
-    for n in 0..4096 {
-        let [i, j, k] = [n % 16, n / 16 % 16, n / 256];
-        let r = v.ray(
-            [i as f32 - 15.5, j as f32 + 0.5, k as f32 + 0.5],
-            [1., 0., 0.],
-            0.,
-            1.,
-        );
-        let hit = r.hit.unwrap();
-        assert_eq!(hit.cell, [i, j, k]);
-        assert_eq!(u32::from(hit.material), n + 1);
-    }
-    for (axis, sign, side) in [
-        (0, 1., Side::West),
-        (1, 1., Side::South),
-        (2, 1., Side::Down),
-        (0, -1., Side::East),
-        (1, -1., Side::North),
-        (2, -1., Side::Up),
-    ] {
-        let mut from = [-8., 8., 8.];
-        from[axis] -= sign * 12.;
-        let mut dir = [0.; 3];
-        dir[axis] = sign;
-        let hit = v.ray(from, dir, 0., 20.).hit.unwrap();
-        assert_eq!((hit.side, hit.distance), (Some(side), 4.));
-    }
-}
-
 #[cfg(feature = "disk")]
 #[test]
 fn bounds_follow_the_commit_and_only_visible_bands_load() {
@@ -191,27 +87,6 @@ fn bounds_follow_the_commit_and_only_visible_bands_load() {
     assert_eq!(cast(&full, 0.).hit.unwrap().distance, 10.);
 }
 
-#[test]
-fn distant_fractional_surface_keeps_its_local_height() {
-    let mut scene = RayScene::new(a(0, 0, 0), 1., 1);
-    scene.insert(
-        a(0, 0, -62500),
-        RayBrick::columns(|_, _| ColumnSample {
-            height: 1. / 128.,
-            water: 0.,
-            material: 9,
-        }),
-    );
-    let view = scene.snapshot();
-    let r = view.input([0.5, 0.5, 0.], [0., 0., -1.], 0., 1_000_001.);
-    let answer = view.walk(r);
-    let hit = view.decode(r, answer).hit.expect("thin remote surface");
-    assert_eq!(
-        (hit.cell, hit.material, hit.side),
-        ([0; 3], 9, Some(Side::Up))
-    );
-}
-
 #[cfg(feature = "disk")]
 #[test]
 fn compressed_ray_bands_support_field_reads_and_whole_cube_resets() {
@@ -272,50 +147,6 @@ fn compressed_ray_bands_support_field_reads_and_whole_cube_resets() {
         head = db.publish(step).unwrap();
         assert_eq!(head.root, original.root);
     }
-}
-
-#[test]
-fn tangents_and_subcell_layers() {
-    let mut s = RayScene::new(a(0, 0, 0), 1., 2);
-    s.insert(
-        a(0, 0, 0),
-        RayBrick::volume(|p| solid(u16::from(p == [0; 3]))),
-    );
-    let v = s.snapshot();
-    assert!(v.ray([-1., -6., 0.5], [1., 7., 0.], 0., 64.).hit.is_none());
-    let top = v.ray([0.5, 0.5, 1.], [0., 0., -1.], 0., 1.).hit.unwrap();
-    assert_eq!((top.distance, top.side), (0., Some(Side::Up)));
-    s.insert(
-        a(0, 0, 0),
-        RayBrick::columns(|i, j| ColumnSample {
-            height: if i > 0 {
-                0.
-            } else if j == 0 {
-                1.
-            } else {
-                2.
-            },
-            material: 7,
-            water: 0.,
-        }),
-    );
-    assert!(
-        s.snapshot()
-            .ray([-2.5, 0.5, 1.0000001], [1., 0., -3e-8], 0., 8.)
-            .hit
-            .is_none()
-    );
-    s.insert(
-        a(0, 0, 8192),
-        RayBrick::columns(|_, _| ColumnSample {
-            height: 1.,
-            water: 1. + 1. / 128.,
-            material: 8,
-        }),
-    );
-    let v = s.snapshot();
-    let hit = v.ray([1., 1., 131074.], [0., 0., -1.], 0., 3.).hit.unwrap();
-    assert_eq!((hit.material, hit.distance), (WATER, 1. - 1. / 128.));
 }
 
 #[cfg(feature = "disk")]

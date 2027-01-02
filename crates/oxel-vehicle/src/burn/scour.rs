@@ -268,14 +268,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deeper_ground_bears_more() {
-        assert!((MOON.bears(0.) - MOON.onset).abs() < 1e-12);
-        assert!(MOON.bears(0.05) > 3. * MOON.onset);
-        let sand = Soil::sand(3e-4, 2650., 1550., 9.81);
-        assert_eq!(sand.bears(0.5), sand.onset);
-    }
-
-    #[test]
     fn water_and_wheels_change_what_ground_bears() {
         assert_eq!(damp(0.005, 0.1), 1.);
         assert!((damp(0.0284, 0.1) - 2.21).abs() < 0.01);

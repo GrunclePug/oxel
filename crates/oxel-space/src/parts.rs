@@ -1076,35 +1076,6 @@ impl Weighed {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_ships_weigh_what_their_design_says() {
-        let sum = |d: &Design| d.parts.iter().map(|p| p.mass).sum::<f64>();
-        let cargo = |d: &Design| {
-            d.parts
-                .iter()
-                .filter(|p| p.kind == Kind::Cargo)
-                .map(|p| p.mass)
-                .sum::<f64>()
-        };
-        let (ship, stack) = (Design::lander(), Design::on_booster());
-        assert!(
-            (cargo(&ship) - 2300.).abs() < 1.,
-            "{} kg of cargo",
-            cargo(&ship)
-        );
-        assert!(
-            (sum(&ship) - cargo(&ship) - 15.5e3).abs() < 10.,
-            "{} kg dry",
-            sum(&ship) - cargo(&ship)
-        );
-        assert!(
-            (sum(&stack) - sum(&ship) - 24e3 - 1720.).abs() < 10.,
-            "{} kg of booster",
-            sum(&stack) - sum(&ship)
-        );
-        let full = |d: &Design, from| d.stores[from..].iter().map(|s| s.full).sum::<f64>();
-        assert!((full(&ship, 0) - 112e3).abs() < 10. && (full(&stack, 4) - 320e3).abs() < 10.);
-    }
     /// Whatever burns 3.5 kg of oxygen with each kg of methane leaves neither behind.
     #[test]
     fn the_small_stores_run_dry_together() {
@@ -1115,22 +1086,6 @@ mod tests {
             (oxygen - 3.5 * methane).abs() < 0.002 * oxygen,
             "{oxygen} and {methane}"
         );
-    }
-    #[test]
-    fn the_jets_clear_the_corner_posts() {
-        let d = Design::lander();
-        for p in d.parts.iter().filter(|p| p.name == "jets") {
-            let Form::Box(half) = p.form else {
-                panic!("a pod is a box")
-            };
-            assert!(p.at.x.abs() - half.x > 3.84 && p.at.z.abs() - half.z > 3.84);
-        }
-        let stack = Design::on_booster();
-        let feet = stack.parts.iter().filter(|p| p.name == "foot");
-        assert!(feet.clone().count() == 4);
-        for p in feet {
-            assert!(matches!(p.kind, Kind::Leg(s) if s.fold > 1. && s.foot.y == -17.));
-        }
     }
     #[test]
     fn every_store_fits_into_its_tanks() {

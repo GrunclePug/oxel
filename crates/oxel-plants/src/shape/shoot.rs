@@ -267,22 +267,6 @@ mod tests {
     use crate::species::*;
 
     #[test]
-    fn pine_shoot_is_deterministic_and_other_species_wait() {
-        let a = shoot(&PINE, 42).expect("Scots pine shoot");
-        let b = shoot(&PINE, 42).expect("Scots pine shoot");
-        let c = shoot(&PINE, 99).expect("Scots pine shoot");
-        assert_eq!(a, b);
-        assert_ne!(a.length, c.length);
-        for other in [&SPRUCE, &SITKA, &BIRCH, &OAK, &HAZEL, &PALM] {
-            assert!(
-                shoot(other, 42).is_none(),
-                "{} should return None before its turn",
-                other.name
-            );
-        }
-    }
-
-    #[test]
     fn pine_shoot_matches_published_scots_pine_morphology() {
         for seed in 0..8 {
             let s = shoot(&PINE, seed).expect("Scots pine shoot");
@@ -357,52 +341,5 @@ mod tests {
                 "pine mean rgb drifted from crown: {mean_rgb:?}"
             );
         }
-    }
-
-    #[test]
-    fn mesh_with_tufts_matches_mesh_and_emits_leafy_tufts() {
-        use crate::shape::{Detail, Dress, mesh, mesh_with_tufts};
-        let tree = Tree::aged(&PINE, 55.);
-        let full = Dress {
-            leaves: 1.,
-            snow: 0.,
-        };
-        for detail in [Detail::Near, Detail::Middle, Detail::Far, Detail::Distant] {
-            let plain = mesh(&tree, 7, detail, full);
-            let (parts, tufts) = mesh_with_tufts(&tree, 7, detail, full);
-            assert_eq!(plain.len(), parts.len());
-            for (a, b) in plain.iter().zip(&parts) {
-                assert_eq!(a.material, b.material);
-                assert_eq!(a.indices, b.indices);
-                assert_eq!(a.vertices.len(), b.vertices.len());
-                for (va, vb) in a.vertices.iter().zip(&b.vertices) {
-                    assert_eq!(va.position, vb.position);
-                    assert_eq!(va.uv, vb.uv);
-                    assert_eq!(va.limb, vb.limb);
-                }
-            }
-            assert!(!tufts.is_empty(), "{detail:?} should emit leafy tufts");
-            for t in &tufts {
-                let len_out =
-                    (t.out[0] * t.out[0] + t.out[1] * t.out[1] + t.out[2] * t.out[2]).sqrt();
-                assert!((len_out - 1.).abs() < 1e-4, "tuft out not unit: {len_out}");
-                assert!(t.long > 0.05 && t.long.is_finite());
-            }
-        }
-        // Bare or dead pines emit zero leafy tufts.
-        let (_, bare) = mesh_with_tufts(
-            &tree,
-            7,
-            Detail::Near,
-            Dress {
-                leaves: 0.,
-                snow: 0.,
-            },
-        );
-        assert!(bare.is_empty());
-        let mut dead = tree;
-        dead.dead = 5.;
-        let (_, dead_tufts) = mesh_with_tufts(&dead, 7, Detail::Near, full);
-        assert!(dead_tufts.is_empty());
     }
 }

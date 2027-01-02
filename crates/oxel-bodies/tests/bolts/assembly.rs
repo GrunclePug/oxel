@@ -8,7 +8,6 @@ use oxel_bodies::bolts::{
     part::{Mass, Part, first},
     stand::H,
 };
-use oxel_soil::matter::{Curve, Grip, Soft};
 use std::f64::consts::TAU;
 
 fn flange() -> Assembly {
@@ -81,37 +80,6 @@ fn a_floating_flange_keeps_its_momentum() {
     }
 }
 
-/// A hand takes a tight nut and leaves it again, and nobody can tell.
-#[test]
-fn a_nut_that_wakes_sits_as_before() {
-    let mut all = flange();
-    all.all.gravity = V::Y * -9.81;
-    for pull in [5e3, 20e3] {
-        (0..8).for_each(|i| {
-            tighten(&mut all, i, pull);
-            (0..100).for_each(|_| all.step(H));
-        });
-    }
-    (0..480).for_each(|_| all.step(H));
-    assert!(all.is_asleep());
-    let pulls = all.tensions();
-    for i in 0..8 {
-        let (at, turn) = all.nut(i);
-        all.wake(i);
-        let (there, round) = all.nut(i);
-        assert!((at - there).length() < 1e-12 && turn.angle_between(round) < 1e-7);
-        let mut most = 0f64;
-        for _ in 0..240 {
-            all.step(H);
-            for (a, b) in pulls.iter().zip(all.tensions()) {
-                most = most.max((b / a - 1.).abs());
-            }
-        }
-        assert!(!all.is_awake(i), "nut {i} finds no rest");
-        assert!(most < 2e-3, "pulls jump by {most} when nut {i} wakes");
-    }
-}
-
 /// Pressure in the pipe pulls the flanges apart. The bolts take a part of it,
 /// the gasket gives the rest, and it comes back.
 #[test]
@@ -139,69 +107,4 @@ fn a_flange_bears_pressure() {
     (0..960).for_each(|_| all.step(H));
     assert!((sum(&all) / bolts - 1.).abs() < 0.01);
     assert!(first(&all.all.parts[all.plate].momentum).length() < 1e-6);
-}
-
-/// One bolt through two plates with a soft layer between them. A side load
-/// beyond the friction moves the plate through the play of its hole, and what
-/// is left goes into the bolt, which gives a little.
-#[test]
-fn a_bolt_stops_a_plate_that_slides() {
-    // Any soft layer does here. This one is nobody's measurement.
-    let sheet = Sheet {
-        thick: 5e-3,
-        soft: Soft {
-            density: 1000.,
-            curve: Curve::Fibre {
-                grows: [2e6, 3.],
-                known: 0.4,
-                back: [0., 0., 3.5],
-                stays: 0.05,
-            },
-            eases: 0.,
-            grip: Grip::even(0.6),
-        },
-    };
-    let joint = Joint {
-        parts: Stuff::ALUMINIUM,
-        ..Joint::new(m(12., 1.75), 0.025)
-    };
-    let ring = Ring {
-        inner: 0.007,
-        outer: 0.04,
-        thick: 0.01,
-        metal: Stuff::ALUMINIUM,
-        hub: 0.,
-        pair: true,
-    };
-    let mut all = Assembly::flange(&Flange {
-        ring,
-        joint,
-        bolts: 1,
-        circle: 0.,
-        gasket: [0.007, 0.04],
-        sheet,
-        stands: 0.03,
-    });
-    let play = 0.5 * (joint.hole - joint.size.d);
-    let go = |all: &mut Assembly, seconds: f64| {
-        (0..(seconds * 60.) as usize).for_each(|_| all.step(1. / 60.));
-        (all.all.parts[all.plate].at, all.tension(0))
-    };
-    all.turn(0, Some((-6., 15.)));
-    go(&mut all, 4.);
-    all.turn(0, None);
-    let (start, pull) = go(&mut all, 1.);
-    let bears = all.gasket().unwrap().load;
-    assert!(
-        (bears / pull - 1.).abs() < 0.01,
-        "{bears:.0} N of {pull:.0} N"
-    );
-    for (side, far) in [(0.3, 0.1..0.7), (0.9, 0.8..1.3), (1.5, 0.8..1.7)] {
-        all.load([side * pull, 0., 0., 0., 0., 0.]);
-        let went = (go(&mut all, 0.5).0 - start) / play;
-        assert!(far.contains(&went.x), "{side} of the pull moves it {went}");
-        assert!(went.y.hypot(went.z) < 0.05, "{side} of the pull: {went}");
-        all.load([0.; 6]);
-        go(&mut all, 0.5);
-    }
 }

@@ -19,14 +19,6 @@ The finish comes from the triangle. It gives the contact angle, the thickness he
 
 The simulation supplies mass per area and the movement of the panel. Details smaller than a texel are reconstructed in the resting mesh's local metres. Two populations of caps have a broad distribution of radii. Their scales follow spherical-cap volume, and a smooth maximum joins overlapping caps. Features smaller than a pixel fade into the sheen. The transport model moves water between texels. Inside one texel, short winding trails respond to gravity and the relative airflow, arriving at a moving head and fading in its wake. Pinned caps stay in the same places and shrink as their water evaporates. These are sub-texel estimates. Individual drops do not have identities across texels.
 
-## Look at it
-
-```sh
-cargo run --release -p oxel-scene-render --example coat_look -- target/captures/coat drum
-```
-
-`drum` spins mud off, `rain` falls on a dusty plate, and `road` and `field` show a drum that rolls out of a muddy field onto a road.
-
 ## Limits
 
 - No pass of its own for the surfaces that light from the screen needs, so coats take no part in reflections of the screen.

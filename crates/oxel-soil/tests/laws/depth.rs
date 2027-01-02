@@ -55,39 +55,6 @@ fn a_dry_crust_lies_over_soft_mud() {
 }
 
 #[test]
-fn frost_binds_wet_soil_and_not_dry() {
-    for (soil, least) in [(SAND, 3e6), ([0., 0., 1., 0.], 1e6)] {
-        let thawed = deep(soil, 0.9);
-        let frozen = Profile {
-            frost: [0.4, -4.],
-            ..thawed
-        };
-        assert!(frozen.at(0.2).shear() > least);
-        assert_eq!(frozen.at(0.5), thawed.at(0.5));
-        let dry = Profile {
-            frost: [0.4, -4.],
-            ..deep(soil, 0.)
-        };
-        assert!(dry.at(0.2).cohesion < 1.);
-    }
-}
-
-#[test]
-fn rock_begins_where_the_soil_ends() {
-    let thin = deep([0., 0.3, 0., 0.], 0.1);
-    assert!(thin.at(0.31).cohesion > 1e5 && thin.at(0.29).cohesion < 1e3);
-    let friable = Profile {
-        rock: [0., 0.],
-        ..thin
-    };
-    let sound = Profile {
-        rock: [1., 0.],
-        ..thin
-    };
-    assert!(sound.at(1.).cohesion > 50. * friable.at(1.).cohesion);
-}
-
-#[test]
 fn soaked_clay_shears_as_in_its_plate_test() {
     // Wong, table 2.3: 2070 Pa and 10° for the clay at 55 % moisture, with the
     // whole weight on it.

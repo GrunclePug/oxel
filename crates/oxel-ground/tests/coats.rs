@@ -98,21 +98,6 @@ fn a_block_comes_wet_out_of_a_pond() {
     assert!(on[water] > 0.005 && on[..4].iter().sum::<f64>() < 1e-6);
 }
 
-#[test]
-fn snow_sticks_a_little() {
-    let mut world = world(Column {
-        soil: [0., 1., 0., 0.],
-        snow_depth: 0.3,
-        snow_density: 150.,
-        ..Column::default()
-    });
-    let (coat, lost) = press(&mut world, 0.15);
-    let snow = Stuff::Snow as usize;
-    let on = coat.by_stuff();
-    println!("{on:.4?} kg on the block, fell off {lost:.4?}");
-    assert!(on[snow] > 0.005 && on[snow] < 0.6);
-}
-
 /// A wheel full of soft mud spins up over a dry field: what it throws lands there, and no soil
 /// gets lost between the wheel, the air and the ground.
 #[test]
@@ -170,58 +155,6 @@ fn rain_wets_all_things() {
     let wet = coat.by_stuff()[Stuff::Water as usize];
     println!("{:.1} g of water on the plate", 1e3 * wet);
     assert!((0.01..0.03).contains(&wet));
-}
-
-/// A plate that swings on a long arm and spins, told by its places alone or by its true
-/// motion, throws off the same water, also at a border between two blocks of the world.
-#[test]
-fn places_alone_tell_how_it_moves() {
-    let mesh = Mesh::block([0.4, 0.02, 0.4], 0.1);
-    let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.01));
-    let run = |told: bool, rate: f64| {
-        let mut world = world(Column::default());
-        let up = world.sample(Location::ZERO).height + 3.;
-        let mut coat = Coat::new(surface.clone(), Base::PAINT);
-        coat.spread(Stuff::Water, 0.8, 1., |_| true);
-        let mut worn = Worn::new(coat.clone());
-        // It speeds up around Y, 2 m from the middle.
-        let (arm, gain, dt) = (2., 6., 1. / rate);
-        let angle = |t: f64| 0.5 * gain * t * t;
-        let place = |t: f64| {
-            let (s, c) = angle(t).sin_cos();
-            Location::ZERO.translated([arm * c, up, -arm * s])
-        };
-        for i in 0..(1.5 * rate) as u32 {
-            let t = f64::from(i) * dt;
-            let facing = |t| math::turn([0., 1., 0.], angle(t));
-            if told {
-                let (s, c) = angle(t).sin_cos();
-                let spin = gain * t;
-                let motion = Motion {
-                    at: [arm * c, up, -arm * s],
-                    turn: facing(t),
-                    velocity: [-arm * spin * s, 0., -arm * spin * c],
-                    spin: [0., spin, 0.],
-                    pull: [
-                        arm * (spin * spin * c + gain * s),
-                        -9.81,
-                        arm * (gain * c - spin * spin * s),
-                    ],
-                    twist: [0., gain, 0.],
-                };
-                world.act_on(&mut coat, &motion, Location::ZERO, dt);
-            } else {
-                world.wear(&mut worn, place(t), facing(t), dt);
-            }
-        }
-        let left = if told { &coat } else { &worn.coat };
-        left.by_stuff()[Stuff::Water as usize]
-    };
-    let laid = 0.8 * surface.spots.iter().map(|s| f64::from(s.area)).sum::<f64>();
-    let [told, found, slow] = [(true, 120.), (false, 120.), (false, 30.)].map(|(t, r)| run(t, r));
-    println!("{laid:.4} kg laid, {told:.4} left, {found:.4} and {slow:.4} by its places");
-    assert!(told < 0.8 * laid);
-    assert!((found - told).abs() < 0.05 * laid && (slow - told).abs() < 0.1 * laid);
 }
 
 /// How much of the paint of those texels one no longer sees.

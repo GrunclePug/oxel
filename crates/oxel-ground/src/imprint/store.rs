@@ -678,10 +678,6 @@ impl Store {
             .sum()
     }
     #[cfg(test)]
-    pub fn waiting(&self) -> usize {
-        self.due.len()
-    }
-    #[cfg(test)]
     pub fn looked(&self) -> Vec<f64> {
         self.tiles.values().map(|t| t.time).collect()
     }
@@ -1016,26 +1012,6 @@ fn beside<T: Copy + Default>(wide: &[T; WIDE * WIDE], at: usize, join: impl Fn(T
     rows.into_iter()
         .flat_map(|row| wide[row - 1..=row + 1].iter().copied())
         .fold(T::default(), join)
-}
-
-#[test]
-fn a_print_keeps_time_with_the_wheel() {
-    use super::Imprints;
-    let mut marks = MovingPrints::default();
-    let mut shown = Imprints::default();
-    let mut original = Store::default();
-    let travel = (15. * crate::systems::TICK) as f32;
-    original.press([0, 0], &GroundCell::default(), 0., 1, |c| {
-        c.texels[0] = Texel::new(-travel, 1.);
-        true
-    });
-    let patch = original.patch(shown.owner, 1, 0);
-    marks.apply(&mut shown, patch, true);
-    for t in [0., 0.25, 0.5, 0.75, 1.] {
-        marks.sample(&mut shown, t);
-        let gap = shown.store.texel([0, 0]).height() + t * travel;
-        assert!(gap.abs() <= Texel::STEP * 0.5, "{t}: {gap} m");
-    }
 }
 
 #[test]

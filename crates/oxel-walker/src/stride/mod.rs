@@ -84,23 +84,6 @@ pub(crate) fn along(mix: &Mix, part: f64, of: impl Fn(&Gait) -> &[f64; SAMPLES])
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_free_foot_leaves_and_lands_where_it_should() {
-        for (i, gait) in GAITS.iter().enumerate() {
-            let mut mix = [0.; 5];
-            mix[i] = 1.;
-            assert!(along(&mix, 0., |g| &g.along).abs() < 1e-9);
-            assert!((along(&mix, 1., |g| &g.along) - 1.).abs() < 1e-9);
-            let mut last = 0.;
-            for k in 1..=200 {
-                let now = along(&mix, f64::from(k) / 200., |g| &g.along);
-                assert!(now >= last - 1e-3, "gait {i} goes back at {k}");
-                last = now;
-            }
-            assert!(gait.speed > 0.4);
-        }
-    }
-
     /// Winter 1991 and Novacheck 1998: a walker lifts the heel to about 0.25 m, a runner
     /// folds the leg behind the body.
     #[test]

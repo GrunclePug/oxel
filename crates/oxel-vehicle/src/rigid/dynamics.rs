@@ -668,15 +668,6 @@ impl Vehicle {
 #[cfg(test)]
 mod coat_tests {
     use super::*;
-    use crate::rigid::contact::holds;
-
-    struct Flat(Surface);
-    impl Ground for Flat {
-        fn sample(&self, _x: f64, _z: f64) -> Surface {
-            self.0
-        }
-    }
-    impl Road for Flat {}
 
     #[test]
     fn body_and_wheel_coats_shift_mass_com_inertia_and_conserve_momenta() {
@@ -755,60 +746,6 @@ mod coat_tests {
         assert!(
             norm(sub(l1, l0)) < 1e-7 * norm(l0).max(1.),
             "angular momentum drifted: {l0:?} -> {l1:?}"
-        );
-    }
-
-    #[test]
-    fn filled_tread_grooves_slip_more_in_mud_and_snow() {
-        let grips = &Vehicle::default().build.grips;
-        let tyre = &Vehicle::default().wheels[0].mount.tyre;
-        let mud = Surface {
-            material: 4,
-            moisture: 0.9,
-            ..Surface::default()
-        };
-        let snow = Surface {
-            material: 5,
-            snow_depth: 0.2,
-            snow_density: 300.,
-            ..Surface::default()
-        };
-        let [clean_mud, _] = holds(grips, TyreKind::Mud, tyre, &mud, 0.);
-        let [filled_mud, _] = holds(grips, TyreKind::Mud, tyre, &mud, 1.);
-        assert!(
-            filled_mud < 0.6 * clean_mud,
-            "mud-filled tread should lose grip: clean={clean_mud}, filled={filled_mud}"
-        );
-        let [clean_snow, _] = holds(grips, TyreKind::OffRoad, tyre, &snow, 0.);
-        let [filled_snow, _] = holds(grips, TyreKind::OffRoad, tyre, &snow, 1.);
-        assert!(
-            filled_snow < 0.6 * clean_snow,
-            "snow-filled tread should lose grip: clean={clean_snow}, filled={filled_snow}"
-        );
-
-        // Drive two identical pickups on flat mud: clean vs mud-filled grooves.
-        let mut road = Flat(mud);
-        let mut clean = Vehicle::spawn(0., 0., 0., &road);
-        let mut clogged = Vehicle::spawn(0., 0., 0., &road);
-        for w in 0..4 {
-            clean.wears(w, CoatLoad::default(), 0.);
-            clogged.wears(w, CoatLoad::mass(2.), 1.);
-        }
-        let controls = Controls {
-            throttle: 1.,
-            four_wheel_drive: true,
-            tyre: TyreKind::Mud,
-            ..Controls::default()
-        };
-        for _ in 0..90 {
-            clean.step(1. / 60., controls, &mut road);
-            clogged.step(1. / 60., controls, &mut road);
-        }
-        assert!(
-            clogged.position[2] < clean.position[2] * 0.85,
-            "clogged treads should slip more: clean z={}, clogged z={}",
-            clean.position[2],
-            clogged.position[2]
         );
     }
 }

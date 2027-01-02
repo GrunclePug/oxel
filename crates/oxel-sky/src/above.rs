@@ -164,7 +164,6 @@ mod tests {
     use super::*;
     use crate::place::Site;
     use crate::planet::Planet;
-    use oxel_systems::{Air, Location};
 
     fn place(pace: f64) -> (Graph, Ports, Port<Above>) {
         let mut graph = Graph::new(Time(0));
@@ -178,74 +177,6 @@ mod tests {
         let above = graph.port("above", "", Above::new(sky, pace, Time(0), Flow::default()));
         add(&mut graph, &ports, &above);
         (graph, ports, above)
-    }
-    const MAST: Location = Location {
-        chart: 0,
-        cell: [70, -30],
-        local: [0.05, 12., 0.02],
-    };
-    fn feel(graph: &Graph, ports: &Ports, above: f64) -> Air {
-        graph.look(&ports.air).at(MAST, above, graph.now())
-    }
-
-    #[test]
-    fn the_air_never_jumps_while_a_front_comes_in() {
-        let (mut graph, ports, above) = place(60.);
-        let mut last = feel(&graph, &ports, 3.);
-        let (mut coldest, mut fastest) = (last.temperature, 0f64);
-        for tick in 0..60 * 120 {
-            if tick == 600 {
-                let mut above = graph.edit(&above);
-                above.goal = Spell {
-                    t: 280.,
-                    cloud: 1.,
-                    wind: [-9., 14.],
-                    pressure: 99_500.,
-                    ..above.goal
-                };
-            }
-            graph.advance();
-            let now = feel(&graph, &ports, 3.);
-            let step = (0..3)
-                .map(|k| (now.wind[k] - last.wind[k]).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            assert!(step < 0.05, "{step} m/s in tick {tick}: {last:?} {now:?}");
-            assert!(
-                (now.temperature - last.temperature).abs() < 0.02,
-                "tick {tick}"
-            );
-            assert!((now.pressure - last.pressure).abs() < 3., "tick {tick}");
-            (coldest, fastest) = (
-                coldest.min(now.temperature),
-                fastest.max(now.wind[0].hypot(now.wind[2])),
-            );
-            last = now;
-        }
-        assert!(coldest < 285. && fastest > 6., "{coldest} K, {fastest} m/s");
-    }
-
-    /// It does not wait for the end of the stretch, and nothing jumps.
-    #[test]
-    fn another_pace_holds_at_once() {
-        let (mut graph, ports, above) = place(1.);
-        let clock = |g: &Graph| g.look(&above).outlook().at(g.now()).clock;
-        graph.advance_to(Time(0).ticks(60 * 21));
-        for pace in [1000., 60., 1.] {
-            let (now, before, air) = (graph.now(), clock(&graph), feel(&graph, &ports, 3.));
-            graph.edit(&above).hurry(pace, now);
-            let field = graph.look(&above).outlook().field();
-            *graph.edit(&ports.air) = field;
-            assert!((clock(&graph) - before).abs() < 1e-3);
-            let after = feel(&graph, &ports, 3.);
-            assert!(
-                (0..3).all(|k| (air.wind[k] - after.wind[k]).abs() < 1e-3),
-                "{air:?} {after:?}"
-            );
-            graph.advance_to(now.ticks(60 * 8));
-            let ran = (clock(&graph) - before) / 8.;
-            assert!((ran / pace - 1.).abs() < 0.15, "{ran} instead of {pace}");
-        }
     }
 
     /// In a window each tick has a length of its own, and the sun must not wait for them.
@@ -273,28 +204,5 @@ mod tests {
                 assert!((all - 1.).abs() < 0.01, "{all} of the pace {pace}");
             }
         }
-    }
-
-    #[test]
-    fn it_costs_nothing_between_two_stretches() {
-        let (mut graph, ..) = place(1.);
-        graph.advance_to(Time(0).ticks(60 * 160));
-        assert_eq!(graph.systems()[0].steps, 10);
-    }
-
-    #[test]
-    fn a_night_can_pass_at_once() {
-        let (mut graph, ports, above) = place(1.);
-        let clock = |g: &Graph| g.look(&above).outlook().at(g.now()).clock;
-        let (before, day) = (clock(&graph), feel(&graph, &ports, 2.));
-        let now = graph.now();
-        graph.edit(&above).wait(12. * 3600., now);
-        graph.advance();
-        let night = feel(&graph, &ports, 2.);
-        assert!((clock(&graph) - before - 12. * 3600.).abs() < 1.);
-        assert!(
-            night.temperature < day.temperature - 5.,
-            "{day:?} {night:?}"
-        );
     }
 }

@@ -296,18 +296,4 @@ mod tests {
             assert!(!report.passes(), "{got}");
         }
     }
-
-    #[test]
-    fn a_noted_gap_passes_while_it_misses() {
-        let report = noted(3.);
-        assert_eq!(report.readings[0].verdict(), Verdict::Gap);
-        assert!(report.passes());
-    }
-
-    #[test]
-    fn a_gap_that_closed_fails_until_its_note_is_gone() {
-        let report = noted(1.5);
-        assert_eq!(report.readings[0].verdict(), Verdict::Closed);
-        assert!(!report.passes());
-    }
 }

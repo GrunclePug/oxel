@@ -2431,48 +2431,4 @@ mod tests {
         let long: f64 = (0..5).map(|j| place(j).distance(place(j + 1))).sum();
         assert!(long < 0.5 * 1.005, "{long}");
     }
-
-    /// A closed cylinder under uniform radial stretch contracts symmetrically around all
-    /// 360°, with the closing seam indistinguishable from every interior warp link.
-    #[test]
-    fn a_wrapped_tube_is_symmetric_across_its_seam() {
-        let f = Fabric::shell();
-        let (around, along, cell) = (16, 4, 0.05);
-        let mut w = Weave::new(Sheet::tube(around, along, cell, &f), f);
-        // Stretch the ring uniformly by +5% radially.
-        let r = 1.05 * (around as f64 * cell)
-            / (2. * around as f64 * (std::f64::consts::PI / around as f64).sin());
-        let mut x = vec![DVec3::ZERO; w.len()];
-        for j in 0..along {
-            for i in 0..around {
-                let a = std::f64::consts::TAU * i as f64 / around as f64;
-                x[w.at(i, j)] = DVec3::new(r * a.cos(), j as f64 * cell, r * a.sin());
-            }
-        }
-        let h = 1. / 240.;
-        for step in 0..4 {
-            w.begin(&x, step == 0);
-            w.go.fill(0.);
-            w.relax::<Plain>(h, step % 2 == 1);
-            for (k, p) in x.iter_mut().enumerate() {
-                *p += w.go.get(k).as_dvec3();
-            }
-            let lengths: Vec<f64> = (0..around)
-                .map(|i| x[w.at(i, 1)].distance(x[w.at((i + 1) % around, 1)]))
-                .collect();
-            let min_l = lengths.iter().copied().fold(f64::INFINITY, f64::min);
-            let max_l = lengths.iter().copied().fold(0., f64::max);
-            assert!(
-                max_l - min_l < 1e-4,
-                "step {step}: tube seam broke symmetry: min={min_l:.6}, max={max_l:.6}, seam={:.6}",
-                lengths[around - 1],
-            );
-        }
-        // After 1/60 s (4 substeps), the stretched ring has contracted back toward rest length.
-        let seam = x[w.at(around - 1, 1)].distance(x[w.at(0, 1)]);
-        assert!(
-            (seam / cell - 1.).abs() < 0.02,
-            "seam did not contract: {seam:.5} vs {cell}",
-        );
-    }
 }

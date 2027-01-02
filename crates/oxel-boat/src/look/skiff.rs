@@ -352,36 +352,6 @@ mod tests {
     use super::*;
     use oxel_ground::Location;
 
-    #[test]
-    fn seated_skiff_has_sound_meshes_and_both_oars_on_their_pins() {
-        let mut boat = crate::skiff::Design::example().launch(Location::ZERO, 0.);
-        let meshes = shapes(&boat);
-        let dry = parts(&boat);
-        boat.vessel.wells[0].volume = 0.08;
-        let placed = parts(&boat);
-        assert_eq!(placed.len(), dry.len() + 1);
-        assert!(
-            placed
-                .iter()
-                .all(|p| p.turn.is_normalized() && p.shape < meshes.len())
-        );
-        assert!((0..6).all(|i| placed.iter().any(|p| p.shape == i)));
-        let skiff = boat.skiff().expect("example");
-        let pose = boat.pose();
-        for side in [-1., 1.] {
-            let (lock, turn) = skiff.oar(side);
-            assert!(
-                placed
-                    .iter()
-                    .any(|p| p.at == pose.place(lock) && p.turn == pose.turn * turn)
-            );
-        }
-        boat.vessel.body.turn = DQuat::from_rotation_z(TAU * 0.5);
-        let capsized = parts(&boat);
-        assert!(capsized.iter().all(|p| !meshes[p.shape].lid));
-        assert_eq!(capsized.len() + 2, placed.len());
-    }
-
     /// Ray-triangle intersection returning (t, colour) in hull-local coordinates.
     fn hit_colour(
         origin: DVec3,

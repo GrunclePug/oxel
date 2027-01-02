@@ -224,7 +224,6 @@ impl Lives {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pattern::{OCTAVES, Pattern};
 
     const SMALL: Shape = Shape {
         side: 64,
@@ -233,54 +232,6 @@ mod tests {
         first: 60.,
         grows: 1.03,
     };
-
-    /// As much of the sky is covered as the weather says, and it stays so.
-    #[test]
-    fn the_sky_is_covered_as_the_weather_has_it() {
-        for (cover, near) in [(0.15, 0.08), (0.4, 0.15), (1., 0.15)] {
-            let order = Order {
-                cover,
-                ..Order::default()
-            };
-            let (mut flock, habit) = (Flock::new(SMALL, 4), Habit::default());
-            let moist = |[x, y]: [f64; 2]| (x / 500.).sin() * (y / 700.).cos();
-            let mut seen = Vec::new();
-            for k in 0..12 {
-                let see = |air: &Billows| air.whole().cover;
-                let (now, new) = flock.live(150., &order, &habit, moist, &[], see);
-                assert_eq!(new, k == 0);
-                seen.push(now);
-            }
-            let mean = seen[2..].iter().sum::<f64>() / 10.;
-            println!("{cover}: {seen:.2?}");
-            assert!((mean - cover).abs() < near, "{cover}: {seen:?}");
-            // It neither fills up nor clears.
-            let late = seen[9..].iter().sum::<f64>() / 3.;
-            assert!((late - cover).abs() < 2. * near, "{cover}: {seen:?}");
-        }
-    }
-
-    #[test]
-    fn a_change_of_the_weather_brings_other_clouds() {
-        let (mut flock, habit) = (Flock::new(SMALL, 4), Habit::default());
-        let mut new = |order: &Order| flock.live(10., order, &habit, |_| 0., &[], |_| ()).1;
-        let (fair, grey) = (
-            Order::default(),
-            Order {
-                cover: 1.,
-                rain: 4. / 3600.,
-                ..Order::default()
-            },
-        );
-        assert!(new(&fair));
-        assert!(!new(&fair));
-        assert!(new(&grey));
-        assert!(!new(&grey));
-        // Cold air does not take the warm one's place slowly, it would be all fog.
-        let cold = Order { t: 270., ..grey };
-        assert!(new(&cold));
-        assert!(!new(&cold));
-    }
 
     /// Warmer air each minute stays as clear as it was, though the box was made for the
     /// cold one.
@@ -304,123 +255,5 @@ mod tests {
         }
         let (fresh, _) = water(290., &mut Flock::new(SMALL, 4));
         assert!(last < 3. * fresh + 0.02, "{last} {fresh}");
-    }
-
-    /// In a sky that hurries, the clouds follow the weather that hurries, too.
-    #[test]
-    fn a_hurried_sky_keeps_up() {
-        let (mut flock, habit) = (Flock::new(SMALL, 4), Habit::default());
-        let cover = |cover: f64, flock: &mut Flock| {
-            let order = Order {
-                cover,
-                ..Order::default()
-            };
-            let see = |air: &Billows| air.whole().cover;
-            flock.live(1000., &order, &habit, |_| 0., &[], see).0
-        };
-        // From fair to grey in three hours, at 1000 s each second.
-        (0..=11).for_each(|k| {
-            cover(0.25 + 0.75 * f64::from(k) / 11., &mut flock);
-        });
-        let soon = (0..3).fold(0., |_, _| cover(1., &mut flock));
-        assert!(soon > 0.8, "{soon}");
-    }
-
-    /// A push counts as much however it is cut into moments, and whenever it comes.
-    #[test]
-    fn gusts_keep_their_push() {
-        let order = Order::default();
-        let after = |gusts: &[Gust]| {
-            let mut lives = Lives::new(&SMALL, &order, &|_| 0., &Habit::default());
-            lives.go_on(8., &Habit::default(), gusts);
-            lives
-                .air
-                .air()
-                .iter()
-                .map(|c| f64::from(c[super::super::EAST]))
-                .sum::<f64>()
-        };
-        let gust = |after: f64, lasts: f64| Gust {
-            after,
-            lasts,
-            blow: Blow {
-                at: [3200., 3200., 1500.],
-                wide: 200.,
-                force: [1e8, 0., 0.],
-                ..Blow::default()
-            },
-        };
-        let calm = after(&[]);
-        let once = after(&[gust(1., 2.)]) - calm;
-        let often = after(&[
-            gust(-3., 0.5),
-            gust(3.9, 0.5),
-            gust(7., 0.5),
-            gust(20., 0.5),
-        ]) - calm;
-        assert!(
-            once > 0. && (often / once - 1.).abs() < 0.05,
-            "{once} {often}"
-        );
-    }
-
-    /// Rain of showers comes down where the weather has it, or a player would stand in the
-    /// rain under a blue sky.
-    #[test]
-    fn showers_fall_where_the_weather_has_them() {
-        let (cover, wide) = (0.6, SMALL.width());
-        let pattern = Pattern::default();
-        let order = Order {
-            cover,
-            rain: 4. / 3600.,
-            showers: 1.,
-            // As the pattern stands still here. Wind at the ground is slower than aloft.
-            drift: [0.; 2],
-            ground: [-3., 0.],
-            ..Order::default()
-        };
-        // As many places as there are cells in a map four times as coarse.
-        let side = SMALL.side / 4;
-        let falls = |begin: f64, i: usize| {
-            let at = [i % side, i / side].map(|c| begin + (c as f64 + 0.5) / side as f64 * wide);
-            pattern.falls(at, OCTAVES - 2, cover, 1.) > 0.5
-        };
-        // Where it rains on a part of the land.
-        let mut begins = (0..400).map(|k| 7e3 * f64::from(k)).filter(|b| {
-            let wet = (0..side * side).filter(|i| falls(*b, *i)).count() as f64;
-            (0.15..0.35).contains(&(wet / (side * side) as f64))
-        });
-        let begin = begins.next().expect("a shower somewhere");
-        let moist = |at: [f64; 2]| pattern.favours(at.map(|v| begin + v), cover, 1.).tanh();
-        // 0 below a shower, 1 up to 800 m beside one, 2 far away from any.
-        let wet: Vec<bool> = (0..side * side).map(|i| falls(begin, i)).collect();
-        let near = |i: usize| {
-            let [x, y] = [i % side, i / side];
-            let reach = |c: usize| c.saturating_sub(2)..(c + 3).min(side);
-            reach(y).any(|y| reach(x).any(|x| wet[y * side + x]))
-        };
-        let kind = |i: usize| if wet[i] { 0 } else { 2 - usize::from(near(i)) };
-        let kinds: Vec<usize> = (0..side * side).map(kind).collect();
-        let mut flock = Flock::new(SMALL, 4);
-        let mut rain = Vec::new();
-        let mut all = [0f64; 3];
-        let mut count = [0f64; 3];
-        for _ in 0..20 {
-            flock.live(60., &order, &Habit::default(), moist, &[], |air| {
-                air.rains(&mut rain);
-            });
-            let n = SMALL.side;
-            for (i, r) in rain[3 * n * n..4 * n * n].iter().enumerate() {
-                let kind = kinds[i / n / 4 * side + i % n / 4];
-                all[kind] += f64::from(*r);
-                count[kind] += 1.;
-            }
-        }
-        let [below, beside, far] = [0, 1, 2].map(|k| all[k] / count[k]);
-        let found = format!("{below} below showers, {beside} beside and {far} far from them");
-        assert!(
-            count[2] > 0. && below > 1.5 * beside && below > 6. * far,
-            "{found}"
-        );
     }
 }

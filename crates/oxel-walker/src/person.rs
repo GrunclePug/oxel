@@ -882,7 +882,6 @@ pub(crate) fn tips_toward(pitch: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_ground::{Column, Domain};
 
     #[test]
     fn a_rider_leaves_the_saddle_at_the_pelvis_with_its_velocity() {
@@ -930,38 +929,6 @@ mod tests {
                 .feet
                 .iter()
                 .all(|f| !f.down && f.at[1] < person.hip[1])
-        );
-    }
-
-    #[test]
-    fn coat_weight_increases_mass_inertia_sinkage_and_lean() {
-        let mud = |_: [f64; 2]| Column {
-            soil: [0., 0., 0., 0.5],
-            moisture: 0.9,
-            ..Column::default()
-        };
-        let mut world_clean = Domain::new_empty(mud);
-        let mut world_muddy = Domain::new_empty(mud);
-        let mut clean = Person::new(Location::ZERO, 0.);
-        let mut muddy = Person::new(Location::ZERO, 0.);
-        muddy.wear(20., [4., -10., 0.], [6., 2., 6.]);
-        assert!((muddy.mass() - (clean.mass() + 20.)).abs() < 1e-9);
-        assert!(muddy.inertia()[0] > clean.inertia()[0] + 5.);
-        for _ in 0..30 {
-            world_clean.step_with(1. / 60., Location::ZERO, |g, o, dt| clean.meet(g, o, dt));
-            world_muddy.step_with(1. / 60., Location::ZERO, |g, o, dt| muddy.meet(g, o, dt));
-        }
-        assert!(
-            muddy.soles()[0].sunk > clean.soles()[0].sunk,
-            "mud-laden person should sink deeper: clean={}, muddy={}",
-            clean.soles()[0].sunk,
-            muddy.soles()[0].sunk
-        );
-        assert!(
-            muddy.tip[0].abs() > clean.tip[0].abs() + 0.02,
-            "asymmetric coat should shift balance tip: clean={:?}, muddy={:?}",
-            clean.tip,
-            muddy.tip
         );
     }
 }

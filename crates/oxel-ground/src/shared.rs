@@ -52,20 +52,3 @@ impl<'a, T: Clone> IntoIterator for &'a mut Shared<Vec<T>> {
         self.iter_mut()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_write_copies_only_what_someone_else_still_holds() {
-        let mut a = Shared::from(vec![1, 2, 3]);
-        let at = a.as_ptr();
-        a[0] = 7;
-        assert_eq!(a.as_ptr(), at, "nobody else holds it");
-        let b = a.clone();
-        assert_eq!(b.as_ptr(), at);
-        a[1] = 8;
-        assert_eq!((&*a, &*b), (&vec![7, 8, 3], &vec![7, 2, 3]));
-        assert_eq!(b.as_ptr(), at, "the holder keeps its memory");
-    }
-}

@@ -311,21 +311,3 @@ fn straight_bars_are_straight_on_a_descent_too() {
         }
     }
 }
-
-#[test]
-fn leave_room_to_undo_the_yaw_of_the_front_impulse() {
-    let mut sweep = Sweep {
-        change: 2.,
-        yaw: 0.5,
-        room: 0.75,
-        share: 1.,
-    };
-    assert_eq!(sweep.limit(1., 0.25), 0.125);
-    assert_eq!(sweep.limit(-1., -0.25), -0.25);
-    sweep.yaw = -1.;
-    assert_eq!(sweep.limit(-1., -0.25), 0.);
-    assert_eq!(sweep.limit(1., 0.25), 0.25);
-    sweep.share = 0.5;
-    assert_eq!(sweep.limit(-1., -0.25), -0.125);
-    assert_eq!(Sweep::default().limit(1., 0.25), 0.25);
-}

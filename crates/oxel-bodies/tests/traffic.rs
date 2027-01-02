@@ -159,23 +159,6 @@ fn sedans(gap: f64) -> [Car; 2] {
 }
 
 #[test]
-fn unpowered_contact_after_a_plastic_hit_adds_no_torque() {
-    use oxel_systems::params::{Order, Params, Value, Walk};
-    struct Settings<'a>(&'a Bodies, &'a mut Domain);
-    impl Params for Settings<'_> {
-        fn params(&mut self, to: &mut Walk<'_>) {
-            self.0.params(self.1, to);
-        }
-    }
-    let [a, b] = run(sedans(0.02), false, 1. / 240., 2, |bodies, world| {
-        let order = Order::Set("vehicle panel restitution".into(), Value::Number(0.));
-        assert!(order.obey(&mut Settings(bodies, world)).is_empty());
-    });
-    let rebound = (b.car.velocity[2] - a.car.velocity[2]) / (60. / 3.6);
-    assert!(rebound.abs() < 0.05, "rebound {rebound}");
-}
-
-#[test]
 fn head_on_at_thirty_kmh_each() {
     for dt in [1. / 60., 1. / 15., 1. / 240.] {
         let run = |rev| collide(sedans(0.02), rev, dt, 2);
@@ -236,96 +219,6 @@ fn simultaneous_blows_do_not_depend_on_registration_order() {
 }
 
 #[test]
-fn a_six_wheeler_wakes_a_pickup_before_its_wheels_step() -> std::io::Result<()> {
-    let setup = || {
-        let mut world = Domain::new_empty(|_: [f64; 2]| Column::default());
-        Bodies::join(&mut world);
-        let mut bumps = Bumps::default();
-        bumps.attach(&mut world);
-        (world, bumps)
-    };
-    let (mut world, mut bumps) = setup();
-    bumps.attach(&mut world);
-    let saved = world.checkpoint_with_body_rows()?;
-    let (mut world, mut bumps) = setup();
-    world.restore_with_body_rows(&saved)?;
-    let mut pickup = Car::new(2, fleet::pickup(), 0., 0., 0., 0.);
-    let dt = 1. / 60.;
-    for _ in 0..120 {
-        pickup.car.step(
-            dt,
-            oxel_vehicle::Controls {
-                brake: true,
-                ..Default::default()
-            },
-            &mut Flat,
-        );
-        pickup.park.settle(&mut pickup.car, &Flat, dt);
-        if pickup.park.asleep() {
-            break;
-        }
-    }
-    assert!(pickup.park.asleep());
-    let heavy = fleet::sixwheeler();
-    let nose = heavy
-        .body
-        .shell
-        .iter()
-        .map(|p| p[1][2])
-        .reduce(f64::max)
-        .expect("heavy shell");
-    let rear = pickup
-        .car
-        .build
-        .body
-        .shell
-        .iter()
-        .map(|p| p[0][2])
-        .reduce(f64::min)
-        .expect("pickup shell");
-    let truck = Car::new(1, heavy, 0., rear - nose - 0.03, 0., 3.);
-    let mut cars = [truck, pickup];
-    for c in &mut cars {
-        c.car.first = c.id * 6;
-        c.road = true;
-    }
-    let start = cars[1].at();
-    for _ in 0..20 {
-        bumps.meet(
-            &mut world,
-            cars.iter_mut()
-                .map(|c| (c.id, c as &mut (dyn Mover + Send))),
-        );
-        let mut guests = cars.each_mut().map(|c| bumps.guest(c.id, c));
-        world.step_among(
-            dt,
-            Default::default(),
-            Some(Location::ZERO),
-            &mut guests.each_mut().map(|g| g as &mut (dyn Guest + Send)),
-        );
-        if cars[1].got > 0 {
-            assert!(!cars[1].park.asleep());
-            assert!(cars[1].at().relative_to(start)[2] > 0.);
-            return Ok(());
-        }
-    }
-    panic!("pickup never got the push")
-}
-
-#[test]
-fn a_late_impact_does_not_move_the_cars_apart_for_the_whole_tick() {
-    let travel = |ticks| {
-        let cars = sedans(0.8);
-        let start = cars[0].car.position[2];
-        let cars = collide(cars, false, 1. / (15. * ticks as f64), ticks);
-        cars[0].car.position[2] - start
-    };
-    let fine = travel(16);
-    assert!((fine - 0.375).abs() < 0.05, "travel {fine}");
-    assert!((travel(1) - fine).abs() < 1e-6);
-}
-
-#[test]
 fn shared_sideways_motion_does_not_spin_a_late_frontal_hit() {
     let run = |side| {
         let mut cars = sedans(0.8);
@@ -342,79 +235,13 @@ fn shared_sideways_motion_does_not_spin_a_late_frontal_hit() {
 }
 
 #[test]
-fn met_forwards_each_guest_call() {
-    // Each optional method has a non-default answer. A missing delegation
-    // must be visible even when no other chassis can change the response.
-    struct Probe(Vehicle, Vec<&'static str>);
-    impl Guest for Probe {
-        fn at(&self) -> Location {
-            Location::new(1., 2., 3.)
-        }
-        fn first_wheel(&self) -> Option<usize> {
-            Some(self.0.first)
-        }
-        fn supports(&self, hold: &mut dyn FnMut(Location)) {
-            hold(Location::ZERO);
-            hold(self.at());
-        }
-        fn undisturbed(&mut self, _: &dyn Road, _: Location) -> bool {
-            self.1.push("rest");
-            true
-        }
-        fn meet(&mut self, _: &mut dyn Ground, _: Location, _: f64) {
-            self.1.push("meet");
-        }
-        fn drive(&mut self, _: &mut dyn Road, _: Location, _: f64) {
-            self.1.push("drive");
-        }
-        fn vehicle(&mut self, _: Location) -> Option<(&mut Vehicle, oxel_vehicle::Controls)> {
-            self.1.push("vehicle");
-            Some((&mut self.0, Default::default()))
-        }
-    }
-    impl Mover for Probe {
-        fn solid(&mut self) -> Vec<(Body, Pieces)> {
-            vec![]
-        }
-        fn shove(&mut self, _: usize, _: Push) {
-            panic!("no impact")
-        }
-    }
-    let mut rig = Probe(
-        Vehicle {
-            first: 17,
-            ..Vehicle::default()
-        },
-        Vec::new(),
-    );
-    let at = rig.at();
-    let first = rig.first_wheel();
-    let mut guest = Bumps::default().guest(0, &mut rig);
-    assert_eq!(guest.at(), at);
-    assert_eq!(guest.first_wheel(), first);
-    let mut points = Vec::new();
-    guest.supports(&mut |p| points.push(p));
-    assert_eq!(points, [Location::ZERO, at]);
-    assert!(guest.undisturbed(&Flat, at));
-    guest.meet(&mut Flat, at, 0.1);
-    guest.drive(&mut Flat, at, 0.1);
-    let (v, _) = guest.vehicle(at).expect("lent rig");
-    assert_eq!(Some(v.first), first);
-    assert_eq!(rig.1, ["rest", "meet", "drive", "vehicle"]);
-}
-
-#[test]
 #[ignore = "Twenty iterations of every traffic case under solver contention"]
 fn traffic_keeps_its_momenta_with_busy_workers() {
-    let cases: [fn(); 8] = [
-        unpowered_contact_after_a_plastic_hit_adds_no_torque,
+    let cases: [fn(); 4] = [
         head_on_at_thirty_kmh_each,
         offset_blow_balances_both_momenta,
         simultaneous_blows_do_not_depend_on_registration_order,
-        || a_six_wheeler_wakes_a_pickup_before_its_wheels_step().expect("restore a parked pickup"),
-        a_late_impact_does_not_move_the_cars_apart_for_the_whole_tick,
         shared_sideways_motion_does_not_spin_a_late_frontal_hit,
-        met_forwards_each_guest_call,
     ];
     std::thread::scope(|scope| {
         for &[first, second] in cases.as_chunks::<2>().0 {

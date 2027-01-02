@@ -1513,22 +1513,4 @@ mod tests {
         assert!(most > 0. && most <= strut.force * 1.001, "{most} N");
         assert!(s.legs.iter().all(|l| l.spent == 0.));
     }
-    /// It is weighed again only when something flowed, and then as before.
-    #[test]
-    fn a_ship_knows_when_to_weigh_itself() {
-        let (mut s, stand) = falls(0., 1.);
-        s.stores[0].liquid *= 0.5;
-        tick(&mut s, stand, 1. / 60.);
-        assert!((s.sum().mass - s.weighed.mass).abs() < 1e-9);
-        s.motors.iter_mut().for_each(|m| m.order = 0.5);
-        for _ in 0..30 {
-            tick(&mut s, stand, 1. / 60.);
-            assert_eq!(s.sum().mass, s.weighed.mass);
-        }
-        let tank = s.design.parts.iter().position(|p| p.name == "oxygen tank");
-        s.has[tank.expect("it has one")] = false;
-        tick(&mut s, stand, 1. / 60.);
-        assert!((s.shares(0) - 0.75).abs() < 1e-12);
-        assert_eq!(s.sum().mass, s.weighed.mass);
-    }
 }

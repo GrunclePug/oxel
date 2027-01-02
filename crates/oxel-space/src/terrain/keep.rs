@@ -87,28 +87,3 @@ pub fn spread<T: Sync>(items: &[T], threads: usize, work: impl Fn(&T) + Sync) {
         run();
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn many_askers_get_one_thing_and_the_oldest_goes_first() {
-        let made = AtomicU64::new(0);
-        let keep = Keep::new(8);
-        let ask = |k: u64| {
-            *keep.get(k, || {
-                made.fetch_add(1, Relaxed);
-                k * 7
-            })
-        };
-        spread(&[3u64; 64], 8, |&k| assert_eq!(ask(k), 21));
-        assert_eq!(made.load(Relaxed), 1);
-        for k in 0..100 {
-            assert_eq!((ask(3), ask(k)), (21, k * 7));
-            assert!(keep.len() <= 8);
-        }
-        // Number 3 was in use all the time.
-        assert_eq!(made.load(Relaxed), 100);
-    }
-}

@@ -144,23 +144,4 @@ impl Address {
     }
 }
 
-impl Neighbour {
-    /// The four finer neighbours touching this side, in peer octant order.
-    /// Exchange once per subface using that subface's physical area.
-    pub fn touching_children(self) -> Option<[Address; 4]> {
-        let (bit, high) = match self.back {
-            Side::East => (1, true),
-            Side::West => (1, false),
-            Side::North => (2, true),
-            Side::South => (2, false),
-            Side::Up => (4, true),
-            Side::Down => (4, false),
-        };
-        let mut children = [self.address; 4];
-        let touching = (0..8).filter(|k| (k & bit != 0) == high);
-        for (child, k) in children.iter_mut().zip(touching) {
-            *child = self.address.child(k)?;
-        }
-        Some(children)
-    }
-}
+impl Neighbour {}

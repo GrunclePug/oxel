@@ -46,13 +46,6 @@ pub struct Feedback {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Upload<'a> {
-    pub header: Header,
-    /// Bytes in the law's layout, after unpacking on the host.
-    pub brick: Brick<'a>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalid {
     Checksum,
     Format,

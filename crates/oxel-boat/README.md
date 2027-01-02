@@ -126,7 +126,7 @@ let at = boat.pose().at;
 world.step_among(1. / 60., oxel_ground::Controls::default(), Some(at), &mut [&mut boat]);
 ```
 
-- Run tests: `cargo test -p oxel-boat` (`tests/lake.rs`, `tests/work.rs`, and unit tests; add `-- --ignored` for the `cost`, `waves_behind_it`, and `foam_behind_it` measurement tests).
+- Run tests: `cargo test -p oxel-boat` (`tests/lake.rs` and unit tests).
 - Sea trials on still water, at any step rate and with any parameter: `cargo run --release -p oxel-boat --example trial -- "engine/total power=2.2e6" rate=240`.
 - Run the headless driving example: `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25`.
 

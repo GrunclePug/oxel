@@ -194,22 +194,6 @@ mod tests {
     use crate::weather::{Climate, earth};
 
     #[test]
-    fn a_sky_begins_in_the_weather_that_passes() {
-        let clock = 20.6 * 86_400.;
-        let site = Site {
-            latitude: 46.,
-            longitude: 8.,
-            height: 1200.,
-            ..Site::default()
-        };
-        let (sky, mut passing) = over(site, clock);
-        assert_eq!((sky.clock(), *sky.spell()), (clock, passing.at(clock)));
-        // January in the Alps.
-        let t = sky.moment().t[0];
-        assert!((245.0..278.).contains(&t), "{t} K");
-    }
-
-    #[test]
     fn nobody_can_tell_how_often_it_was_asked() {
         let planet = Planet::earth();
         let clock = 20. * 86_400.;

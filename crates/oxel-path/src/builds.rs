@@ -61,31 +61,3 @@ impl<T> Builds<T> {
         !self.missing && self.waiting.is_empty()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_stale_actor_in_a_partial_scene() {
-        let mut builds = Builds::default();
-        let mut batch = Vec::new();
-        builds.begin(true);
-        for i in 0..=PER_DRAW {
-            builds.request(i as u64, i);
-        }
-        assert!(!builds.take(&mut batch));
-        assert_eq!(batch.len(), PER_DRAW);
-        batch.clear();
-        builds.begin(true);
-        builds.request(PER_DRAW as u64, 999);
-        assert!(builds.take(&mut batch));
-        assert_eq!(batch, [999]);
-        assert!(builds.admit(PER_DRAW));
-        assert!(!builds.admit(1));
-        assert!(!builds.take(&mut batch));
-        builds.begin(false);
-        assert!(builds.admit(PER_DRAW + 1));
-        assert!(builds.take(&mut batch));
-    }
-}

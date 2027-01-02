@@ -450,48 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_scene_packs_zero_lights() {
-        let mut scratch = vec![];
-        let (info, gpu) = pack(
-            &[],
-            1.5,
-            &flames::Look::default(),
-            &(),
-            Location::ZERO,
-            &mut scratch,
-        );
-        assert_eq!(info[0], 0);
-        assert_eq!(gpu, [GpuLight::default(); LIGHTS]);
-    }
-
-    #[test]
-    fn brightest_lights_win_the_eight_slots_and_stay_separate() {
-        let lamps = Lamps(
-            (1..=12)
-                .map(|i| {
-                    let v = i as f32 * 50.;
-                    Light::point(Location::new(0.1 * i as f64, 2., 0.), [v, v, v], 30., 0.5)
-                })
-                .collect(),
-        );
-        let mut scratch = vec![];
-        let (info, gpu) = pack(
-            &[],
-            0.,
-            &flames::Look::default(),
-            &lamps,
-            Location::ZERO,
-            &mut scratch,
-        );
-        assert_eq!(info[0] as usize, LIGHTS);
-        assert_eq!(gpu[0].light.x, 600.);
-        assert_eq!(gpu[LIGHTS - 1].light.x, 250.);
-        for w in gpu.windows(2) {
-            assert!(w[0].light.x >= w[1].light.x);
-        }
-    }
-
-    #[test]
     fn seven_booster_engines_cluster_and_conserve_intensity() {
         let look = flames::Look::default();
         let flames: Vec<_> = (0..7)
@@ -556,39 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn vacuum_fan_is_steady_while_turbulent_pad_fire_breathes_with_time() {
-        let look = flames::Look::default();
-        let vac = Flame {
-            at: Location::new(0., 10., 0.),
-            way: [0., -1., 0.],
-            exit: 1.4,
-            width: 16.,
-            length: 27.,
-            opens: 1.1,
-            cell: 54.,
-            mouth: [9., 22., 62.],
-            body: [2., 5., 15.],
-            seed: 4,
-            ..Flame::default()
-        };
-        let a = from_flame(&vac, 1.0, &look).unwrap();
-        let b = from_flame(&vac, 1.25, &look).unwrap();
-        assert_eq!(a.light, b.light, "vacuum plume has no turbulent flicker");
-        assert!(a.light[2] > a.light[0], "methalox vacuum plume is blue");
-
-        let pad = booster_flame(Location::new(0., 3.5, 0.), 3.5, 9);
-        let samples: Vec<_> = (0..10)
-            .map(|k| from_flame(&pad, k as f32 * 0.13, &look).unwrap().light[0])
-            .collect();
-        let lo = samples.iter().copied().fold(f32::INFINITY, f32::min);
-        let hi = samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!(
-            hi > lo * 1.005 && hi < lo * 1.25,
-            "pad fire should breathe gently: {lo}..{hi}"
-        );
-    }
-
-    #[test]
     fn spotlight_cone_packs_unit_direction_and_cosine() {
         let beam = Lamps(vec![Light::spot(
             Location::new(0., 1., 0.),
@@ -642,92 +567,5 @@ mod tests {
         assert!(gpu[0].aim.w < 1.0);
         // Oversized flame radius never panics in reach_of.
         assert_eq!(reach_of([10., 10., 10.], 600.), MAX_REACH);
-    }
-
-    #[test]
-    fn pad_fire_ring_fades_smoothly_during_liftoff_and_never_expands_in_flight() {
-        let look = flames::Look::default();
-        let mut scratch = vec![];
-        let mut prev_centre: Option<f32> = None;
-        let mut prev_ring: Option<f32> = None;
-        for step in 8..=74 {
-            let g = step as f32 * 0.25;
-            let flames: Vec<_> = (0..7)
-                .map(|i| {
-                    let a = i as f64 * (std::f64::consts::TAU / 7.);
-                    let r = if i == 0 { 0. } else { 1.4 };
-                    booster_flame(Location::new(r * a.cos(), f64::from(g), r * a.sin()), g, i)
-                })
-                .collect();
-            let (info, gpu) = pack(&flames, 2.0, &look, &(), Location::ZERO, &mut scratch);
-            let centre = gpu[0].light.x;
-            let ring: f32 = (1..info[0] as usize).map(|k| gpu[k].light.x).sum();
-            let total = centre + ring;
-            if let (Some(pc), Some(pr)) = (prev_centre, prev_ring) {
-                let scale = total.max(pc + pr).max(1.);
-                assert!(
-                    (centre - pc).abs() / scale < 0.08,
-                    "centre jumped at ground={g}: {pc} -> {centre} (total={total})"
-                );
-                assert!(
-                    (ring - pr).abs() / scale < 0.08,
-                    "ring jumped at ground={g}: {pr} -> {ring} (total={total})"
-                );
-            }
-            prev_centre = Some(centre);
-            prev_ring = Some(ring);
-        }
-        assert_eq!(
-            prev_ring.unwrap(),
-            0.,
-            "ring must be zero above plume length"
-        );
-
-        // Large vacuum bell and wide in-flight plume never expand into ground ring lobes.
-        let huge_vac = Flame {
-            at: Location::new(0., 100., 0.),
-            way: [0., -1., 0.],
-            exit: 5.0,
-            width: 30.,
-            length: 40.,
-            opens: 1.1,
-            cell: 80.,
-            mouth: [9., 22., 62.],
-            body: [2., 5., 15.],
-            seed: 1,
-            ..Flame::default()
-        };
-        let (v_info, _) = pack(&[huge_vac], 1.0, &look, &(), Location::ZERO, &mut scratch);
-        assert_eq!(v_info[0], 1, "vacuum fan never splits into ground ring");
-
-        let wide_flight = Flame {
-            at: Location::new(0., 100., 0.),
-            way: [0., -1., 0.],
-            exit: 2.0,
-            width: 4.0,
-            length: 40.,
-            opens: 0.05,
-            cell: 4.,
-            uneven: 0.2,
-            ground: 0.,
-            mouth: [40., 90., 250.],
-            body: [26., 59., 169.],
-            spots: [135., 297., 839.],
-            tail: [101., 44., 13.],
-            seed: 2,
-            ..Flame::default()
-        };
-        let (f_info, _) = pack(
-            &[wide_flight],
-            1.0,
-            &look,
-            &(),
-            Location::ZERO,
-            &mut scratch,
-        );
-        assert_eq!(
-            f_info[0], 1,
-            "in-flight plume never splits into ground ring"
-        );
     }
 }

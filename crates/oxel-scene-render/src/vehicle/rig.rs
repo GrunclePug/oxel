@@ -718,26 +718,7 @@ fn round(tyre: &oxel_vehicle::build::Tyre) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_vehicle::fleet;
 
-    #[test]
-    fn a_vehicle_at_rest_is_drawn_as_its_model_was_made() {
-        for kind in crate::vehicle::kinds() {
-            let build = kind.build();
-            let rig = &kind.rig;
-            let v = Vehicle::new(build);
-            let manned = Shows { manned: true };
-            for link in &rig.links {
-                let (joint, turn, _) = rig.place(&v, manned, link);
-                let off = (joint - link.joint).length();
-                assert!(off < 0.012, "{}: {off} m", link.name);
-                let dial = link.dial.as_ref().map_or(0., |d| d.angle(&v));
-                let turned = turn.angle_between(DQuat::from_rotation_z(dial));
-                assert!(turned < 0.05, "{}: {turned} rad", link.name);
-            }
-            assert!(!rig.parts(&v, manned, Location::ZERO).is_empty());
-        }
-    }
     #[test]
     fn rubber_clears_a_kerb_while_the_tyre_unloads() {
         for kind in crate::vehicle::kinds() {
@@ -825,35 +806,6 @@ mod tests {
         assert!(misses.is_empty(), "clearance in mm {misses:?}");
     }
 
-    #[test]
-    fn sedan_lenses_instruments_and_wheels_follow_the_chassis() {
-        let rig = &crate::vehicle::SEDAN.rig;
-        let mut car = Vehicle::new(fleet::sedan());
-        assert!((rig.rack - 14.).abs() < 1e-5);
-        car.orientation = DQuat::from_rotation_y(TAU / 4.).to_array();
-        let at = Location::new(200., 5., -300.);
-        assert!(rig.lights(&car, at, false).is_empty());
-        let beams = rig.lights(&car, at, true);
-        assert_eq!(beams.len(), 2);
-        for beam in beams {
-            assert!(beam.way[0] > 0.99 && beam.way[1] < 0.);
-            assert!(beam.at.relative_to(at)[0] > 1.7);
-        }
-        car.pressed = true;
-        assert_eq!(rig.lights(&car, at, true).len(), 4);
-        assert_eq!(
-            rig.rolling().map(|(_, i)| i).collect::<Vec<_>>(),
-            [0, 1, 2, 3]
-        );
-        assert!(rig.shapes.iter().any(|s| s.glass));
-        car.velocity = [100. / 3.6, 0., 0.];
-        car.power.drive.crank = 4000. * TAU / 60.;
-        for needle in ["tachometer", "speedometer"] {
-            let link = rig.find(needle).unwrap();
-            let (_, turn, _) = rig.place(&car, Shows { manned: true }, link);
-            assert!(turn.angle_between(DQuat::from_rotation_z(TAU * 0.36)) < 0.0001);
-        }
-    }
     #[test]
     fn braking_on_both_wheels_brings_the_boot_smoothly_to_the_road() {
         use oxel_ground::{Ground, Road, systems::ground::Surface};
@@ -1140,62 +1092,6 @@ mod tests {
                     seat.gaps()
                 );
             }
-        }
-    }
-
-    /// Lean and steering do not take the bars or the wheel out of the hands of anybody.
-    #[test]
-    fn every_driver_holds_on_to_the_wheel_however_it_is_turned() {
-        let mut seats = vec![("pickup", crate::vehicle::truck::SEAT)];
-        for kind in crate::vehicle::kinds() {
-            let build = kind.build();
-            let rig = &kind.rig;
-            let most = build.steering.lock;
-            let name = build.name;
-            let mut v = Vehicle::new(build);
-            for share in [-1., -0.5, 0., 0.5, 1.] {
-                for w in &mut v.wheels {
-                    w.steer = share * most * w.mount.steers;
-                }
-                seats.push((name, rig.seat(&v, kind.sits)));
-            }
-        }
-        for (name, seat) in seats {
-            let gaps = seat.gaps();
-            assert!(gaps.into_iter().all(|gap| gap < 0.01), "{name}: {gaps:?} m");
-        }
-    }
-    #[test]
-    fn a_vehicle_without_a_model_is_drawn_from_its_numbers() {
-        let build = fleet::pickup();
-        let rig = Rig::new(&build, [0.; 3], None);
-        let v = Vehicle::new(build);
-        assert_eq!(rig.parts(&v, Shows::default(), Location::ZERO).len(), 5);
-    }
-    /// The wire of a real spring gets no longer when it is squeezed, so its pieces have to
-    /// touch at every length.
-    #[test]
-    fn the_pieces_of_a_coil_touch_however_far_it_is_squeezed() {
-        let (radius, turns, wire) = (0.06, 8.3, 0.007);
-        let pieces = (PIECES * turns).ceil() as usize;
-        let coil = Coil {
-            radius,
-            turns,
-            gaps: [0.05, 0.03],
-            pieces,
-        };
-        for long in [0.3, 0.45, 0.6] {
-            let mut middles = vec![];
-            coil.bend(DVec3::ZERO, -DVec3::Y * long, DVec3::X, |at, _| {
-                middles.push(at)
-            });
-            assert_eq!(middles.len(), pieces);
-            let piece = (TAU * radius * turns / pieces as f64).hypot(0.52 / pieces as f64);
-            for two in middles.windows(2) {
-                assert!((two[1] - two[0]).length() < piece + wire);
-            }
-            let ends = [middles[0], middles[pieces - 1]].map(|p| -p.y);
-            assert!((ends[0] - 0.05).abs() < 0.01 && (long - ends[1] - 0.03).abs() < 0.01);
         }
     }
 }

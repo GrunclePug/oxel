@@ -13,10 +13,6 @@ use crate::recipe::{Recipe, SettlementKindDef, WaterPreference};
 use crate::road::Routing;
 use crate::shape::stream;
 
-/// The tallest step a walking character climbs without jumping, metres:
-/// the character controller's autostep height (`oxel-physics`).
-pub const WALKER_STEP_M: f64 = 0.15;
-
 /// Steepest grade a platform's edge blend is planned for: below
 /// [`WALKER_STEP_M`] per metre, leaving room for interpolation.
 const BLEND_GRADE: f64 = 0.13;

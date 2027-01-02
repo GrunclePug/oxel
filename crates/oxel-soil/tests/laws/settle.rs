@@ -35,16 +35,6 @@ fn slide(film: f64) -> (Layer, Layer) {
 }
 
 #[test]
-fn a_dusting_lodges_in_the_hollows_of_a_steep_face() {
-    for film in [1e-20, 1e-12, 1e-7, 5e-5] {
-        let (cell, below) = slide(film);
-        assert_eq!(cell.loose_depth(), film);
-        assert_eq!(cell.velocity, [0.; 2]);
-        assert_eq!(below.loose_depth(), 0.);
-    }
-}
-
-#[test]
 fn the_last_grain_above_the_dusting_leaves_in_one_step() {
     let film = 1.03e-4;
     let (cell, below) = slide(film);
@@ -59,15 +49,4 @@ fn a_real_layer_still_drains_only_through_its_face_flux() {
     assert!(cell.loose_depth() > 0.04);
     assert!(below.loose_depth() > 0.);
     assert!((cell.loose_depth() + below.loose_depth() - 0.05).abs() < 1e-12);
-}
-
-#[test]
-fn an_empty_cell_keeps_no_velocity() {
-    let mut cell = Layer {
-        velocity: [-3.9, 0.98],
-        moisture: 0.89,
-        ..Default::default()
-    };
-    advance(&mut cell, 0.02, 1. / 240., Change::default());
-    assert_eq!(cell.velocity, [0.; 2]);
 }

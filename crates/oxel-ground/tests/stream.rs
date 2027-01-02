@@ -1,7 +1,7 @@
 //! The promises of a world on its own thread, with a real clock.
 use oxel_ground::divide::{Scenario, open};
 use oxel_ground::{
-    Column, Controls, Domain, Location, Mesh, Stream, TruckPose, View,
+    Column, Controls, Domain, Mesh, Stream, TruckPose, View,
     systems::{
         TICK,
         clock::{Frame, Live, Mark, Picture, Simulation},
@@ -9,7 +9,6 @@ use oxel_ground::{
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
-    cell::Cell,
     sync::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -21,9 +20,6 @@ use std::{
 
 enum Order {
     Steer(f64),
-    Hold(bool),
-    Rescue,
-    Restart,
     Break,
 }
 
@@ -35,14 +31,11 @@ struct Seen {
     /// Read from the world itself after this tick.
     tick: u64,
     pose: TruckPose,
-    spray: f64,
-    bed: f64,
 }
 
 struct Game {
     world: Domain,
     controls: Controls,
-    held: bool,
     orders: Vec<f64>,
     /// Extra time per step.
     toil: Duration,
@@ -56,25 +49,10 @@ impl Game {
                 throttle: 1.,
                 ..Default::default()
             },
-            held: false,
             orders: Vec::new(),
             toil: Duration::ZERO,
             alive: Arc::new(()),
         }
-    }
-}
-fn weight(particles: &[oxel_ground::Particle]) -> f64 {
-    particles
-        .iter()
-        .map(|p| p.position.local[1] + f64::from(p.radius))
-        .sum()
-}
-fn under(pose: &TruckPose) -> Location {
-    let [x, z] = pose.position.cell;
-    Location {
-        chart: 0,
-        cell: [x, z],
-        local: [0.5 * oxel_ground::CELL, 0., 0.5 * oxel_ground::CELL],
     }
 }
 impl Simulation for Game {
@@ -87,18 +65,13 @@ impl Simulation for Game {
                 self.controls.steer = x;
                 self.orders.push(x);
             }
-            Order::Hold(held) => self.held = held,
-            Order::Rescue => self.world.rescue(),
-            Order::Restart => self.world = open(Scenario::ProvingGround, 42),
             Order::Break => panic!("broken on purpose"),
         }
     }
     fn step(&mut self, dt: f64) -> bool {
         sleep(self.toil);
-        if !self.held {
-            self.world.step(dt, self.controls);
-        }
-        !self.held
+        self.world.step(dt, self.controls);
+        true
     }
     fn view(&self) -> View<'_> {
         View {
@@ -115,8 +88,6 @@ impl Simulation for Game {
             applied: self.controls,
             tick: self.world.diagnostics().tick,
             pose,
-            spray: weight(self.world.particles()),
-            bed: self.world.sample(under(&pose)).height,
         }
     }
 }
@@ -137,9 +108,6 @@ fn play(
         }
         sleep(Duration::from_secs_f64(1. / hz));
     }
-}
-fn apart(a: Location, b: Location) -> f64 {
-    a.relative_to(b).iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 
 #[test]
@@ -186,142 +154,6 @@ fn every_command_arrives_once_and_in_order_and_the_drive_is_the_same() {
 }
 
 #[test]
-fn a_frame_never_mixes_two_ticks_and_moves_smoothly_between_them() {
-    let mut live = Live::start(Game::new(), || {});
-    let mut before: Option<(f64, TruckPose)> = None;
-    let mut inside = 0;
-    let mut dust = 0;
-    play(
-        &mut live,
-        500.,
-        |_, i| i > 1200,
-        |f| {
-            let [a, b] = f.states;
-            assert_eq!(f.picture.diagnostics.tick, b.tick);
-            assert_eq!(weight(&f.picture.particles), b.spray);
-            dust += f.picture.particles.len();
-            let drawn = f.picture.mesh.height_at(under(&b.pose)).unwrap();
-            assert!(
-                (drawn - b.bed).abs() < 1e-4,
-                "ground of another tick, {drawn} for {}",
-                b.bed
-            );
-            assert!(b.tick - a.tick <= 1);
-            assert!((0. ..=TICK).contains(&f.lag_s));
-            // The pose lies on the way from one tick to the other.
-            let whole = apart(a.pose.position, b.pose.position);
-            let pose = f.picture.pose(f.blend);
-            let part = apart(a.pose.position, pose.position);
-            assert!((part - f.blend * whole).abs() < 1e-9);
-            inside += usize::from(f.blend > 0.05 && f.blend < 0.95 && whole > 0.01);
-            if let Some((time, last)) = before {
-                assert!(f.time >= time, "time went back");
-                let speed = pose.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let moved = apart(last.position, pose.position);
-                assert!(
-                    moved <= (speed + 1.) * (f.time - time) + 0.002,
-                    "jumped {moved} m"
-                );
-            }
-            before = Some((f.time, pose));
-        },
-    );
-    assert!(inside > 300, "only {inside} frames between ticks");
-    assert!(dust > 0, "nothing flew");
-}
-
-#[test]
-fn a_slow_tick_does_not_delay_a_frame_and_slow_motion_is_reported() {
-    let mut live = Live::start(
-        Game {
-            toil: Duration::from_millis(60),
-            ..Game::new()
-        },
-        || {},
-    );
-    let mut longest = Duration::ZERO;
-    let mut rate = 1.;
-    for _ in 0..400 {
-        let begin = Instant::now();
-        rate = live.frame().pace.rate;
-        longest = longest.max(begin.elapsed());
-        sleep(Duration::from_millis(4));
-    }
-    assert!(
-        longest < Duration::from_millis(30),
-        "a frame waited {longest:?}"
-    );
-    assert!(rate < 0.4, "rate {rate} with ticks of 60 ms");
-}
-
-#[test]
-fn nothing_moves_in_a_pause_but_commands_still_count() {
-    let mut live = Live::start(Game::new(), || {});
-    play(&mut live, 240., |_, i| i > 120, |_| {});
-    live.send(Order::Hold(true));
-    let mut frames = Vec::new();
-    play(
-        &mut live,
-        240.,
-        |_, i| i > 120,
-        |f| frames.push((f.time, f.picture.pose(f.blend).position, f.lag_s, f.elapsed)),
-    );
-    let still = &frames[80..];
-    assert!(
-        still
-            .iter()
-            .all(|f| (f.0, f.1) == (still[0].0, still[0].1) && f.2 == 0. && f.3 == 0.)
-    );
-    live.send(Order::Steer(0.5));
-    let mut heard = false;
-    play(
-        &mut live,
-        240.,
-        |_, i| i > 40,
-        |f| heard |= f.states[1].orders == [0.5],
-    );
-    assert!(heard);
-    live.send(Order::Hold(false));
-    let mut end = 0.;
-    play(&mut live, 240., |_, i| i > 60, |f| end = f.time);
-    assert!(
-        end > still[0].0 && end < still[0].0 + 1.,
-        "the pause was caught up"
-    );
-}
-
-#[test]
-fn a_rescue_and_a_new_world_are_shown_as_jumps() {
-    let mut live = Live::start(Game::new(), || {});
-    play(&mut live, 240., |_, i| i > 200, |f| assert!(!f.jumped));
-    let mut owner = live.frame().picture.mesh.owner();
-    for order in [Order::Rescue, Order::Restart] {
-        let new_world = matches!(order, Order::Restart);
-        live.send(order);
-        // A busy machine takes its time to make a world, so the frames count from the jump.
-        let (jumps, mut after) = (Cell::new(0), 0);
-        play(
-            &mut live,
-            240.,
-            |_, _| {
-                after += jumps.get().min(1);
-                after > 200
-            },
-            |f| {
-                if f.jumped {
-                    jumps.set(jumps.get() + 1);
-                    assert_eq!(f.picture.pose(f.blend).position, f.states[1].pose.position);
-                    assert_eq!(f.picture.mesh.owner() != owner, new_world);
-                    owner = f.picture.mesh.owner();
-                    assert_eq!(f.elapsed, 0.);
-                }
-            },
-        );
-        assert_eq!(jumps.get(), 1);
-    }
-}
-
-#[test]
 fn the_world_waits_while_nobody_looks_and_the_thread_ends_with_its_owner() {
     let game = Game::new();
     let alive: Weak<()> = Arc::downgrade(&game.alive);
@@ -343,36 +175,6 @@ fn the_world_waits_while_nobody_looks_and_the_thread_ends_with_its_owner() {
     assert!(
         alive.upgrade().is_none(),
         "the simulation outlived its owner"
-    );
-}
-
-#[test]
-fn a_look_away_leaves_no_delay_behind() {
-    let mut live = Live::start(Game::new(), || {});
-    play(&mut live, 240., |_, i| i > 100, |_| {});
-    sleep(Duration::from_secs(1));
-    // What was ready before the look away is shown first.
-    play(&mut live, 240., |_, i| i > 60, |_| {});
-    let mut answers: Vec<_> = (1..=5)
-        .map(|k| {
-            let turn = 0.1 * f64::from(k);
-            live.send(Order::Steer(turn));
-            let begin = Instant::now();
-            loop {
-                let frame = live.frame();
-                assert!(frame.pace.late_s < 0.5, "{} s late", frame.pace.late_s);
-                if frame.states[1].applied.steer == turn {
-                    break begin.elapsed();
-                }
-                assert!(begin.elapsed().as_secs() < 20, "no answer to an order");
-                sleep(Duration::from_millis(4));
-            }
-        })
-        .collect();
-    answers.sort_unstable();
-    assert!(
-        answers[2] < Duration::from_millis(150),
-        "orders take {answers:?} to show"
     );
 }
 

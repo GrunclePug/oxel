@@ -366,13 +366,6 @@ impl Globe {
             self.chart(owner).address(u, at.local[1])
         }
     }
-    /// The same place on the lattice of another chart.
-    pub fn seen_from(&self, at: Location, chart: &Chart) -> Location {
-        if at.chart == chart.id {
-            return at;
-        }
-        chart.address(self.chart(at.chart).conformal_at(at), at.local[1])
-    }
     /// Metres from `b` to `a`, planet-fixed axes, whatever their charts are.
     pub fn offset(&self, a: Location, b: Location) -> DVec3 {
         self.point(a) - self.point(b)

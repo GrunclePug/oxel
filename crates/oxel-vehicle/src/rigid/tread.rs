@@ -37,12 +37,6 @@ pub struct Tread {
 }
 
 impl Tread {
-    /// Of a bin on the tyre of the pickup.
-    pub const BIN_AREA_M2: f64 = TAU * RADIUS * WIDTH / (N as f64);
-    /// Of one of its bins in m².
-    pub fn bin_area(&self) -> f64 {
-        TAU * self.radius * self.width / (N as f64)
-    }
     /// Rebuild the same mounted casting from a rolling contact, even
     /// when a viewer has no vehicle or wheel of its own.
     pub fn from_asset(tyre: TyreKind, mirror: bool, size: &Tyre) -> Self {

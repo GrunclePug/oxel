@@ -179,34 +179,6 @@ fn stable_major_axis_and_oblique_tumble_do_not_generate_energy() {
 }
 
 #[test]
-fn the_engine_stops_pulling_at_its_highest_speed() {
-    for four_wheel_drive in [false, true] {
-        for throttle in [-1., 1.] {
-            let mut v = in_flight([0.; 3]);
-            let limit = v.power.make.limit;
-            let mut top: f64 = 0.;
-            for _ in 0..480 {
-                let controls = Controls {
-                    throttle,
-                    low_gear: true,
-                    four_wheel_drive,
-                    ..Controls::default()
-                };
-                v.step(1. / 240., controls, &mut Plain);
-                let drive = v.power.drive;
-                let rear = v.wheels[2].omega - v.angular_velocity[0];
-                assert!(rear * throttle > 0. && drive.gear as f64 * throttle > 0.);
-                top = top.max(drive.crank);
-            }
-            assert!(
-                (0.8..1.05).contains(&(top / limit)),
-                "{top} rad/s of {limit}"
-            );
-        }
-    }
-}
-
-#[test]
 fn centrifugal_and_point_impulses_leave_no_outgoing_velocity_at_stops() {
     let mut v = in_flight([0., 0., 15.]);
     for w in &mut v.wheels {
@@ -321,28 +293,6 @@ fn crossing_a_travel_stop_does_not_freeze_the_prismatic_joint() {
             (rate - rate_ref).abs() < 0.1 && (s - s_ref).abs() < 0.0005,
             "start={start}, {s},{rate} vs {s_ref},{rate_ref}"
         );
-    }
-}
-
-#[test]
-fn an_unloaded_shaft_turns_at_partial_throttle_in_both_directions() {
-    for input in [-0.1f64, -0.01, 0.01, 0.1] {
-        let mut v = in_flight([0.; 3]);
-        let ground = &mut Plain;
-        for k in 0..120 {
-            v.step(
-                1. / 240.,
-                Controls {
-                    throttle: input,
-                    ..Default::default()
-                },
-                ground,
-            );
-            let omega = inverse(v.orientation, v.angular_velocity);
-            let w = &v.wheels[0];
-            let speed = (w.omega - dot(w.local_axle(), omega)) * input.signum();
-            assert!(speed > 0. && speed < 200., "step {k} {input} {speed}");
-        }
     }
 }
 

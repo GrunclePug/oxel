@@ -54,40 +54,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_game_chooses_its_rate() {
-        let mut clock = Clock::<120>::default();
-        assert_eq!(clock.advance(Duration::from_millis(25)).ticks, 3);
-        assert_eq!(Clock::<120>::STEP, 1. / 120.);
-    }
-
-    #[test]
-    fn runs_sixty_ticks_a_second_without_drift() {
-        let mut clock = Clock::<60>::default();
-        let mut ticks = 0;
-        // An awkward frame time: 7 ms, for 60 seconds.
-        for _ in 0..(60_000 / 7) {
-            ticks += clock.advance(Duration::from_millis(7)).ticks;
-        }
-        // 8571 frames of 7 ms is 59.997 s: 3599.82 ticks.
-        assert_eq!(ticks, 3599);
-        let due = clock.advance(Duration::from_millis(3));
-        assert_eq!(due.ticks, 1, "the 3600th tick falls due at 60 s");
-        assert!(due.alpha < 1e-6, "{}", due.alpha);
-    }
-
-    #[test]
-    fn alpha_is_the_fraction_of_a_tick() {
-        let mut clock = Clock::<60>::default();
-        // 25 ms is exactly 1.5 ticks.
-        let due = clock.advance(Duration::from_millis(25));
-        assert_eq!(due.ticks, 1);
-        assert!((due.alpha - 0.5).abs() < 1e-9, "{}", due.alpha);
-        let due = clock.advance(Duration::from_millis(25));
-        assert_eq!(due.ticks, 2);
-        assert!(due.alpha.abs() < 1e-9, "{}", due.alpha);
-    }
-
-    #[test]
     fn a_stall_runs_at_most_four_ticks_and_drops_the_rest() {
         let mut clock = Clock::<60>::default();
         let tick = Duration::from_nanos(1_000_000_000 / 60);

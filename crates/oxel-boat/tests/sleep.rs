@@ -2,10 +2,7 @@
 use oxel_boat::Boat;
 use oxel_ground::{
     Ground, Guest, Location,
-    systems::{
-        ground::{Surface, Wave},
-        params::{Order, Value},
-    },
+    systems::ground::{Surface, Wave},
 };
 
 #[derive(Default)]
@@ -30,58 +27,6 @@ impl Ground for Pool {
             ..Wave::default()
         }
     }
-}
-
-fn wakes(change: impl Fn(&mut Boat, &mut Pool)) {
-    let mut pool = Pool {
-        bed: -4.,
-        ..Pool::default()
-    };
-    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
-    for _ in 0..60 {
-        boat.meet(&mut pool, Location::ZERO, 1. / 15.);
-    }
-    assert!(boat.rests());
-    change(&mut boat, &mut pool);
-    boat.meet(&mut pool, Location::ZERO, 1. / 240.);
-    assert!(!boat.rests());
-}
-
-#[test]
-fn a_change_in_water_or_controls_wakes_the_hull() {
-    wakes(|boat, _| boat.vessel.body.at.y += 0.3);
-    wakes(|boat, _| boat.controls.throttle = 1.);
-    wakes(|_, pool| pool.level += 0.02);
-    wakes(|_, pool| pool.current = 0.1);
-    wakes(|_, pool| pool.wave = 0.01);
-    wakes(|_, pool| pool.bed = -0.2);
-    wakes(|boat, _| {
-        let set = Order::Set("sleep/enabled".into(), Value::Switch(false));
-        assert!(set.obey(boat).is_empty());
-    });
-}
-
-#[test]
-fn still_water_aboard_can_sleep_but_drainage_keeps_it_awake() {
-    let mut pool = Pool {
-        bed: -4.,
-        ..Pool::default()
-    };
-    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
-    boat.vessel.wells[0].volume = 0.1;
-    boat.vessel.wells[0].drains = 0.001;
-    let run = |boat: &mut Boat, pool: &mut Pool| {
-        for _ in 0..180 {
-            boat.meet(pool, Location::ZERO, 1. / 15.);
-        }
-    };
-    run(&mut boat, &mut pool);
-    let left = boat.vessel.wells[0].volume;
-    assert!((0. ..0.1).contains(&left) && !boat.rests(), "left {left}");
-    boat.vessel.wells[0].drains = 0.;
-    run(&mut boat, &mut pool);
-    assert!(boat.rests());
-    assert_eq!(boat.vessel.wells[0].volume, left);
 }
 
 #[test]

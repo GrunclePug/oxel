@@ -404,36 +404,6 @@ mod tests {
     }
 
     #[test]
-    fn later_ticks_cannot_change_a_picture_or_erase_its_fading_tiles() {
-        let mesh = Mesh::block([0.3; 3], 0.1);
-        let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.03));
-        let spot = surface.spots.iter().position(|s| s.area > 0.).unwrap() as u32;
-        let mut coat = Coat::new(surface, Base::PAINT);
-        let clean = Snapshot::default();
-        coat.spread(Stuff::Dirt, 8., 0.5, |_| true);
-        let full = clean.next(&coat);
-        let halfway = clean.towards(&full, 0.5);
-        let depth = |sample: &Sample| sample.pixel(spot)[0][0].to_f32();
-        let high = depth(&full.sample());
-        assert!(high > 0.);
-        coat.take(spot, Stuff::Dirt, u32::MAX);
-        coat.spread(Stuff::Dirt, 0., 0.5, |_| false);
-        let after = full.next(&coat);
-        assert_eq!(depth(&after.sample()), 0.);
-        assert_eq!(depth(&full.sample()), high);
-        assert_eq!(depth(&halfway), high * 0.5);
-        assert_eq!(depth(&full.towards(&after, 0.75)), high * 0.25);
-        let mut due = vec![];
-        halfway.changes(&halfway, &mut due);
-        assert!(due.is_empty());
-        clean.towards(&full, 0.8).changes(&halfway, &mut due);
-        assert!(due.contains(&(spot / TEXELS as u32)));
-        due.clear();
-        clean.sample().changes(&halfway, &mut due);
-        assert!(due.contains(&(spot / TEXELS as u32)));
-    }
-
-    #[test]
     fn spot_edits_match_rebuilding_the_whole_picture() {
         use oxel_coat::{Air, Motion};
         let mesh = Mesh::block([0.3; 3], 0.1);

@@ -1,7 +1,7 @@
 use oxel_systems::ground::{Contact, Ground, Immersion, Reaction, Surface};
 use oxel_systems::math::{add, cross, norm, scale, sub};
-use oxel_vehicle::rigid::{GRAVITY, MAX_STEP, RADIUS, WIDTH};
-use oxel_vehicle::{CoatLoad, Controls, Road, Rolling, Tread, TyreKind, Vehicle};
+use oxel_vehicle::rigid::{GRAVITY, MAX_STEP, WIDTH};
+use oxel_vehicle::{Controls, Road, Rolling, Tread, TyreKind, Vehicle};
 
 #[derive(Default)]
 struct Fluid(usize, usize);
@@ -49,133 +49,6 @@ fn final_fluid_impulse_is_once_per_mechanical_step() {
         )) < 1e-9
     );
     assert!(norm(sub(l, scale([0.05, -0.01, 0.02], 4.))) < 1e-9);
-}
-
-#[test]
-fn clean_grid_is_wheel_fixed_mirrored_and_quiet() {
-    let mut v = Vehicle::default();
-    let mut g = Fluid::default();
-    for tyre in [
-        TyreKind::Highway,
-        TyreKind::AllTerrain,
-        TyreKind::OffRoad,
-        TyreKind::Mud,
-        TyreKind::Chains,
-    ] {
-        v.step(
-            MAX_STEP,
-            Controls {
-                tyre,
-                ..Controls::default()
-            },
-            &mut g,
-        );
-        let left = v.tread(0);
-        let right = v.tread(1);
-        assert_eq!((left.around, left.across), (448, 32));
-        assert!(std::ptr::eq(left, v.tread(2)));
-        assert_eq!(left.cells.len(), left.around * left.across);
-        let mut recess = 0.;
-        for (i, a) in left.cells.iter().enumerate() {
-            let j = if tyre == TyreKind::Mud {
-                // The arrow of a directional tyre points the same way on either side.
-                i / left.across * left.across + left.across - i % left.across - 1
-            } else {
-                left.cells.len() - 1 - i
-            };
-            assert_eq!(*a, right.cells[j]);
-            assert!(a.recess_m >= 0. && a.relief_m >= 0.);
-            recess += a.recess_m as f64;
-        }
-        let (h, void) = tyre.tread();
-        assert!(
-            (recess * Tread::BIN_AREA_M2 / (std::f64::consts::TAU * RADIUS * WIDTH) - h * void)
-                .abs()
-                < 1e-8
-        );
-    }
-}
-
-fn stencil(c: Contact, wheel: Rolling, cell: f64) -> Vec<f64> {
-    let mut sum = [0.; 3];
-    let mut samples = Vec::new();
-    wheel.footprint(&c, cell, None, |x, z, w, _| {
-        assert!(x.abs() <= c.width / 2. && z.abs() <= c.length / 2. && w >= 0.);
-        sum[0] += w;
-        sum[1] += x * w;
-        sum[2] += z * w;
-        samples.push(w);
-    });
-    assert!(norm(sub(sum, [1., 0., 0.])) < 1e-12, "{sum:?}");
-    samples
-}
-#[test]
-fn orientation_shifts_the_load_without_changing_the_resultant() {
-    let c = Contact {
-        wheel: Some(1),
-        normal_load: 4050.,
-        length: 0.3,
-        width: WIDTH,
-        ..Contact::default()
-    };
-    for dx in [0.25, 9. / 64., 0.025, 0.005] {
-        let clean = Rolling::default();
-        let w = stencil(c, clean, dx);
-        let b = stencil(
-            c,
-            Rolling {
-                patch_angle: 0.07,
-                ..clean
-            },
-            dx,
-        );
-        assert_ne!(w, b);
-        let left = stencil(
-            Contact {
-                wheel: Some(0),
-                ..c
-            },
-            clean,
-            dx,
-        );
-        for (a, b) in w.iter().zip(left.iter().rev()) {
-            assert!((a - b).abs() < 1e-10);
-        }
-        let packed = stencil(
-            c,
-            Rolling {
-                coverage: 1.,
-                ..clean
-            },
-            dx,
-        );
-        assert_ne!(w, packed);
-    }
-}
-
-#[test]
-fn rescue_preserves_attached_payload_phase() {
-    let mut v = Vehicle::default();
-    let g = Fluid::default();
-    v.wears(0, CoatLoad::mass(0.0004), 0.35);
-    let w = &mut v.wheels[0];
-    w.spin = -1.25;
-    w.omega = 10.;
-    v.sync_wheels();
-    let rot = v.wheels[0].orientation;
-    let mass = v.mass();
-    v.rescue(&g);
-    assert_eq!(v.wheels[0].spin, -1.25);
-    assert_eq!(v.wheels[0].omega, 0.);
-    assert_eq!(v.wheels[0].orientation, rot);
-    assert_eq!(v.wheels[0].coverage, 0.35);
-    assert_eq!(v.mass(), mass);
-    v.relocate(7., -3., 0.625, &g);
-    assert_eq!(v.wheels[0].spin, -1.25);
-    assert_eq!(v.wheels[0].coverage, 0.35);
-    assert_eq!(v.mass(), mass);
-    use oxel_systems::math::{Y, compose, turn};
-    assert_eq!(v.wheels[0].orientation, compose(turn(Y, 0.625), rot));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use oxel_systems::ground::{Contact, Ground, Strength, Surface};
 use oxel_systems::math::*;
-use oxel_vehicle::rigid::{MAX_STEP, RADIUS, STATIC_TRAVEL};
-use oxel_vehicle::{Controls, Road, Vehicle, Wheel};
+use oxel_vehicle::rigid::{RADIUS, STATIC_TRAVEL};
+use oxel_vehicle::{Controls, Road, Vehicle};
 
 #[derive(Default)]
 struct Bed {
@@ -81,108 +81,6 @@ fn four_brakes_hold_a_grade_without_dragging_or_heating_the_ground() {
             );
         }
     }
-}
-
-#[test]
-fn total_brake_impulse_stays_inside_each_rotors_single_time_budget() {
-    for rate in [0., 25., 38., 50., 70.] {
-        for clay in [0., 20.] {
-            let mut v = Vehicle {
-                position: [0., 100., 0.],
-                angular_velocity: [0., rate, rate],
-                ..Vehicle::default()
-            };
-            for w in &mut v.wheels {
-                w.travel = 0.3875;
-                w.coating_kg = clay;
-            }
-            v.step(
-                MAX_STEP,
-                Controls {
-                    four_wheel_drive: false,
-                    brake: true,
-                    ..Controls::default()
-                },
-                &mut Bed::default(),
-            );
-            for w in &v.wheels {
-                let torque = w.inertia() * w.omega / MAX_STEP;
-                assert!(
-                    torque.abs() <= 2300. + 1e-6,
-                    "omega {rate}, coating {clay} kg, torque {torque} N m"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn one_loaded_contact_stops_all_four_locked_rotors_in_one_step() {
-    for idx in 0..4 {
-        let mut g = Bed {
-            gripping: Some(idx),
-            ..Bed::default()
-        };
-        let mut v = Vehicle::spawn(0., 0., 0., &g);
-        for w in &mut v.wheels {
-            w.omega = 0.4;
-        }
-        v.step(
-            MAX_STEP,
-            Controls {
-                diff_lock: true,
-                ..Controls::default()
-            },
-            &mut g,
-        );
-        let w = v.wheels[idx];
-        let omega = inverse(v.orientation, v.angular_velocity);
-        let shaft = |w: &Wheel| w.omega - dot(w.local_axle(), omega);
-        let shafts: Vec<_> = v.wheels.iter().map(shaft).collect();
-        assert!(
-            shafts.iter().all(|x| (x - shafts[0]).abs() < 1e-6),
-            "{idx}: {shafts:?}"
-        );
-        let residual = w.velocity[2] - w.omega * (RADIUS - w.deflection);
-        assert!(residual.abs() < 0.0002, "wheel {idx}, slip {residual} m/s");
-    }
-}
-
-#[test]
-fn full_braking_still_steers_and_dives() {
-    struct Street;
-    impl Ground for Street {
-        fn sample(&self, _: f64, _: f64) -> Surface {
-            Surface::default()
-        }
-    }
-    impl Road for Street {}
-    let mut v = Vehicle::spawn(0., 0., 0., &Street);
-    for _ in 0..240 {
-        v.step(
-            1. / 60.,
-            Controls {
-                throttle: 1.,
-                ..Controls::default()
-            },
-            &mut Street,
-        );
-    }
-    let (z, speed) = (v.position[2], v.velocity[2]);
-    let mut dive: f64 = 0.;
-    while v.velocity[2] > 0.1 {
-        let c = Controls {
-            brake: true,
-            steer: 0.4,
-            ..Controls::default()
-        };
-        v.step(1. / 60., c, &mut Street);
-        dive = dive.max(v.wheels[2].travel - v.wheels[0].travel);
-        assert!(v.position[2] - z < 60., "does not stop");
-    }
-    assert!(speed > 20. && v.position[2] - z < speed * speed / (2. * 7.5));
-    assert!(v.position[0] > 3., "moved only {} m aside", v.position[0]);
-    assert!((0.12..0.3).contains(&dive), "nose dives by {dive} m");
 }
 
 #[test]

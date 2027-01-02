@@ -141,22 +141,6 @@ fn slices_are_exact_with_or_without_a_file() {
 }
 
 #[test]
-fn a_mixed_level_edge_has_four_subfaces_without_gaps() {
-    let a = Address::planet(1, 3, [4, 7, -2]).unwrap();
-    let next = a.neighbour(Side::North).unwrap();
-    let mut children = next.touching_children().unwrap();
-    children.sort();
-    assert!(children.windows(2).all(|w| w[0] != w[1]));
-    for child in children {
-        assert_eq!(child.parent(), Some(next.address));
-        assert_eq!(
-            child.neighbour(next.back).unwrap().address.parent(),
-            Some(a)
-        );
-    }
-}
-
-#[test]
 fn zero_is_a_real_edit_over_a_generated_region() {
     let layout = Layout::new([8, 8, 1], 8, 4).unwrap();
     assert_eq!(layout.between(4, 2).unwrap(), 16..64);

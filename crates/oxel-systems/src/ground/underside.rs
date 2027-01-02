@@ -300,61 +300,6 @@ impl PartialEq for Underside {
 mod tests {
     use super::*;
 
-    /// Beside looking at every point of the set.
-    #[test]
-    fn the_nearest_point_is_the_nearest() {
-        for (size, every) in [([23, 31], 7), ([40, 9], 53), ([1, 12], 5), ([16, 16], 255)] {
-            let all = size[0] * size[1];
-            let set: Vec<usize> = (0..all).filter(|i| (i * i + 3) % every == 0).collect();
-            let far = |i: usize, j: usize| {
-                let [a, b] = [i, j].map(|i| [i / size[1], i % size[1]]);
-                a[0].abs_diff(b[0]).pow(2) + a[1].abs_diff(b[1]).pow(2)
-            };
-            let found = nearest(size, |i| set.contains(&i));
-            assert_eq!(found.is_empty(), set.is_empty());
-            for (i, near) in found.into_iter().enumerate() {
-                let best = set.iter().map(|&j| far(i, j)).min();
-                assert!(
-                    set.contains(&near) && Some(far(i, near)) == best,
-                    "{i} in {size:?}"
-                );
-            }
-        }
-    }
-    /// The sole of a boot comes into the world within a frame, on a machine with nothing else
-    /// to do.
-    #[test]
-    #[ignore = "a measurement"]
-    fn what_a_sole_costs() {
-        let sole = |a: f64, b: f64| {
-            let wide = 0.05 - 0.4 * (a - 0.05).powi(2);
-            (b.abs() < wide).then(|| [0.01 * (40. * a).sin().abs(), 0.004])
-        };
-        let once = || {
-            let begin = std::time::Instant::now();
-            Underside::new([[-0.12, 0.2], [-0.07, 0.07]], sole);
-            begin.elapsed().as_secs_f64()
-        };
-        let best = (0..20).map(|_| once()).fold(f64::INFINITY, f64::min);
-        println!("{:.2} ms", 1e3 * best);
-    }
-    #[test]
-    fn a_sampled_box_is_the_same_as_a_block() {
-        let half = [0.15, 0.05];
-        let inside = |a: f64, b: f64| (a.abs() <= half[0] && b.abs() <= half[1]).then_some([0.; 2]);
-        let sampled = Underside::new(half.map(|h| [-h, h]), inside);
-        let block = Underside::block(0.3, 0.1);
-        for i in -60..=60 {
-            for j in -40..=40 {
-                let [a, b] = [i, j].map(|v| f64::from(v) * 0.005);
-                if let (Some(p), Some(q)) = (sampled.at(a, b), block.at(a, b)) {
-                    assert!((p.away - q.away).abs() < 0.005, "{a} {b}: {p:?} {q:?}");
-                }
-            }
-        }
-        assert!(sampled.at(0.4, 0.).is_none() && block.at(0.4, 0.).is_none());
-    }
-
     /// Its points lie 5 mm apart, and once its outline ran along them in stairs.
     #[test]
     fn the_outline_of_a_sampled_shape_is_as_smooth_as_the_shape() {

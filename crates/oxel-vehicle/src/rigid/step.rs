@@ -359,23 +359,6 @@ impl Vehicle {
         }
     }
 
-    /// Start one full-detail tick for a group of independent vehicles.
-    /// Use the same local road frame throughout the tick. Only the vehicle
-    /// stays borrowed. An invalid interval is ignored and a test carriage
-    /// runs serially here. In either case there is no work left to return.
-    pub fn begin_full(
-        &mut self,
-        dt: f64,
-        controls: Controls,
-        ground: &mut impl Road,
-    ) -> Option<FullStep<'_>> {
-        if !dt.is_finite() || dt <= 0. {
-            return None;
-        }
-        let controls = self.prepare(Detail::Full, dt, controls, ground).err()?;
-        self.start_full(dt, controls, ground)
-    }
-
     fn start_full(
         &mut self,
         dt: f64,

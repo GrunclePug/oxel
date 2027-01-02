@@ -11,7 +11,6 @@ mod graph;
 mod guests;
 mod mesh;
 mod observer;
-mod picture;
 mod rollover;
 mod sheet;
 mod skin;

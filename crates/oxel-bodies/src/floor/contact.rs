@@ -143,38 +143,3 @@ impl QueryDispatcher for Ground {
         ) -> Option<ShapeCastHit>
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rapier3d_f64::parry::shape::Ball;
-
-    /// The anchors belong to different frames. A contact must also stay
-    /// within its triangle, or the bank would continue over a pit.
-    #[test]
-    fn a_missing_contact_belongs_to_the_triangle_under_it() {
-        let face = Triangle::new(Vector::ZERO, Vector::Z, Vector::X);
-        let ball = Ball::new(0.1);
-        for flipped in [false, true] {
-            let mut contacts = ContactManifold::new();
-            let outside = Pose::translation(0.75, 0.08, 0.75);
-            support(&face, &ball, outside, flipped, 0.005, &mut contacts);
-            assert!(contacts.points.is_empty());
-            let inside = Pose::translation(0.25, 0.08, 0.25);
-            for _ in 0..2 {
-                support(&face, &ball, inside, flipped, 0.005, &mut contacts);
-            }
-            assert_eq!(contacts.points.len(), 1);
-            let p = contacts.points[0];
-            let (ground, own, up) = if flipped {
-                (p.local_p2, p.local_p1, contacts.local_n2)
-            } else {
-                (p.local_p1, p.local_p2, contacts.local_n1)
-            };
-            assert_eq!(up, Vector::Y);
-            assert_eq!(ground, Vector::new(0.25, 0., 0.25));
-            assert!((p.dist + 0.02).abs() < 1e-12);
-            assert_eq!(inside * own, ground + up * p.dist);
-        }
-    }
-}

@@ -28,15 +28,11 @@ free-surface height over arbitrary bathymetry, and updates bubbles and surface f
 - `Spinner` and `Section` (`Spinner::lay`) — turning-blade impulse and air deposition.
 - `Stirred` and `Work` (`follow`, `shown`) — background `oxel_ground::Ground` integration and `Churn` output.
 
-## Running tests and examples
+## Running tests
 
 ```sh
 cargo test -p oxel-boat
-cargo run --release -p oxel-boat --example whitewater_look -- speed=14 time=0.6 out=target/captures/race
-cargo run --release -p oxel-boat --example whitewater_water_bench -- speed
 ```
-
-`water_bench` accepts `speed`, `open`, or `calm`.
 
 ## Dependencies, data, and limits
 

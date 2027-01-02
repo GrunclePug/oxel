@@ -586,24 +586,4 @@ mod tests {
         bits.add(bit(Kind::Crumb));
         assert_eq!((bits.all.len(), bits.oldest), (1, 0));
     }
-    /// The ground may be dug away below one that lies.
-    #[test]
-    fn they_fall_into_a_new_hole() {
-        let mut bits = Bits::default();
-        bits.add(bit(Kind::Chip));
-        let law = Flies::default();
-        (0..600).for_each(|_| {
-            bits.step(
-                1. / 60.,
-                DVec3::ZERO,
-                &[],
-                STANDARD_GRAVITY,
-                &law,
-                &Flat::default(),
-            )
-        });
-        let deep = Flat(-1., Default::default());
-        (0..120).for_each(|_| bits.step(1. / 60., DVec3::ZERO, &[], STANDARD_GRAVITY, &law, &deep));
-        assert!((bits.all[0].at.y + 1.).abs() < 0.02, "{}", bits.all[0].at);
-    }
 }

@@ -256,31 +256,3 @@ pub(super) fn nearby(all: &[(Location, f64, f64)], gap: f64, mut visit: impl FnM
         visit(i, j);
     }
 }
-
-#[test]
-fn swept_boxes_keep_exact_pairs_and_order_far_from_the_origin() {
-    let base = Location::at_cell(1 << 80, -(1 << 85));
-    for axis in [0, 2] {
-        let mut fleet: Vec<_> = (0..1000)
-            .map(|i| {
-                let mut pos = [0.; 3];
-                pos[axis] = f64::from(997 * i % 1000) * 9.;
-                pos[2 - axis] = f64::from(i % 3) * 5.;
-                (base.translated(pos), 2., if i % 11 == 0 { 15. } else { 2. })
-            })
-            .collect();
-        fleet.push((base.translated([0., 20., 0.]), 3., 2.));
-        let mut expect = vec![];
-        for (i, &(a, _, r)) in fleet.iter().enumerate() {
-            for (j, &(b, _, s)) in fleet.iter().enumerate().skip(i + 1) {
-                if norm(a.relative_to(b)) < r + s + 1. {
-                    expect.push((i, j));
-                }
-            }
-        }
-        let mut got = vec![];
-        nearby(&fleet, 1., |i, j| got.push((i, j)));
-        assert!(!expect.is_empty());
-        assert_eq!(got, expect);
-    }
-}

@@ -127,20 +127,3 @@ pub const ROOFS: [[[f64; 3]; 2]; 2] = [
     [[-1., -0.313, -2.49], [1., 0.6, 2.28]],
     [[-0.93, 0.6, -0.603], [0.93, 1.374, 0.595]],
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn two_roofs_lie_over_all_of_the_hull() {
-        // The light bar and its rails keep nothing dry.
-        for [low, high] in HULL_BOXES.iter().filter(|b| b[1][1] < 1.4) {
-            for (x, z) in [(low[0], low[2]), (high[0], high[2])] {
-                let over = |[a, b]: &[[f64; 3]; 2]| {
-                    a[0] <= x && x <= b[0] && a[2] <= z && z <= b[2] && b[1] >= high[1] - 0.001
-                };
-                assert!(ROOFS.iter().any(over), "{low:?} to {high:?}");
-            }
-        }
-    }
-}

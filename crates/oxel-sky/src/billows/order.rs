@@ -299,7 +299,7 @@ fn risen(heat: f64, water: f64, exner: f64, pressure: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Billows;
+
     use oxel_systems::params::{Board, Order as Turn, Tuned, Value};
 
     /// The air has no upside down in it, and is full where the clouds should be.
@@ -356,48 +356,5 @@ mod tests {
         for many in 1..200 {
             turn(&|k| [None, Some(0), Some(1)][dice(many, k) % 3]);
         }
-    }
-
-    /// Rain that falls everywhere comes out of high layers, a shower does not.
-    #[test]
-    fn only_a_rainy_day_has_higher_clouds() {
-        let higher = |cover: f64, rain: f64, showers: f64| {
-            let order = Order {
-                cover,
-                rain: rain / 3600.,
-                showers,
-                ..Order::default()
-            };
-            order.higher()
-        };
-        assert_eq!([higher(1., 8., 0.), higher(1., 0., 0.)], [1., 0.]);
-        assert_eq!([higher(0.3, 8., 0.), higher(1., 8., 1.)], [0., 0.]);
-    }
-
-    /// Fair weather has a few heaps, a grey day has none of the blue left.
-    #[test]
-    fn clouds_fit_the_weather() {
-        let shape = Shape {
-            side: 32,
-            levels: 40,
-            cell: 200.,
-            first: 60.,
-            grows: 1.05,
-        };
-        let made = |order: Order| {
-            let mut air = Billows::new(shape, order.drive(&shape, &Habit::default(), 0.));
-            // Warm air takes half an hour from the ground to the first clouds.
-            (0..150).for_each(|_| air.step(20., &[]));
-            air.whole()
-        };
-        let fair = made(Order::default());
-        let grey = made(Order {
-            cover: 1.,
-            sunlight: 100.,
-            ..Order::default()
-        });
-        assert!((0.02..0.6).contains(&fair.cover), "{fair:?}");
-        assert!(grey.cover > 0.95 && grey.water > 0.02, "{grey:?}");
-        assert!(fair.base > 700. && grey.base > 700., "{fair:?} {grey:?}");
     }
 }

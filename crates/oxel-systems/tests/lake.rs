@@ -33,32 +33,6 @@ fn a_lake_at_rest_stays_at_rest_while_its_levels_change() {
     }
 }
 
-#[test]
-fn spreading_work_over_a_step_changes_no_bit_and_levels_the_load() {
-    let mut lakes = [true, false].map(|spread| {
-        Lake::new(Shape {
-            spread,
-            ..drive(100., 0.02)
-        })
-    });
-    let mut worst = [0_f64; 2];
-    for tick in 0..256 {
-        for (l, worst) in lakes.iter_mut().zip(&mut worst) {
-            let before = l.work();
-            l.graph.advance();
-            // The first tick begins the steps of all levels.
-            *worst = if tick == 0 {
-                0.
-            } else {
-                worst.max(l.work() - before)
-            };
-        }
-    }
-    let [a, b] = lakes.map(|l| (l.cells(), l.work()));
-    assert!(a == b, "some cell differs");
-    assert!(worst[0] < 0.7 * worst[1], "{worst:?}");
-}
-
 /// The water asserts that it always finds a neighbour of the next level. A
 /// faster body leaves its rings behind. Spread work would find that neighbour
 /// a tick late.

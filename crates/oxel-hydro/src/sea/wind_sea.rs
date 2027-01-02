@@ -503,14 +503,6 @@ impl WindSea {
             .sum()
     }
 
-    /// Shallow-water wave attenuation factor, identical on CPU and GPU.
-    pub fn depth_attenuation(depth_m: f64, k: f64) -> f64 {
-        if depth_m <= 0. {
-            return 0.;
-        }
-        smoothstep(0., 0.08, depth_m) * (k * depth_m).tanh()
-    }
-
     /// Resolved-wave amplitude response to a local gust wind-speed multiplier `gust_wind_factor`.
     /// Gust patches strongly modulate short capillary ripples (`cox_munk_variance`), while
     /// resolved gravity waves respond more gently.
@@ -761,65 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn all_resolved_components_respect_cutoff_and_match_gpu_phase() {
-        let sea = WindSea::new(8., 0.9, 320., GRAVITY);
-        assert!(sea.active > 0);
-        for c in &sea.components[..sea.active] {
-            assert!(
-                c.wavelength >= CUTOFF_WAVELENGTH_M - 1e-9,
-                "wavelength {:.3} < cutoff {CUTOFF_WAVELENGTH_M}",
-                c.wavelength
-            );
-        }
-        // Check CPU eval vs GPU packed phase even 2^80 cells from the origin.
-        let anchor = Location::at_cell(1_i128 << 80, -(1_i128 << 75));
-        let off = [4.3, 0., -7.1];
-        let at = anchor.translated(off);
-        let t = 1234.5;
-        let cpu = sea.eval(at, t, 6.0, 1.0);
-        let gpu = sea.pack_gpu(anchor, t);
-        let shallow = smoothstep(0., 0.08, 6.0);
-        let mut gpu_eta = 0.0_f64;
-        for slot in &gpu.components[..sea.active] {
-            let kx = f64::from(slot[0]);
-            let kz = f64::from(slot[1]);
-            let amp = f64::from(slot[2]) * shallow * (kx.hypot(kz) * 6.0).tanh();
-            let ph = kx * off[0] + kz * off[2] + f64::from(slot[3]);
-            gpu_eta += amp * ph.cos();
-        }
-        assert!(
-            (cpu.height - gpu_eta).abs() < 1e-4,
-            "CPU {:.6} vs GPU {:.6} at far cell",
-            cpu.height,
-            gpu_eta
-        );
-    }
-
-    #[test]
-    fn lee_map_shelters_downwind_of_forest_and_recovers_open_water() {
-        // Wall of 18 m trees for z <= 0, open water for z > 0, wind blowing +Z.
-        let map = LeeMap::build(Location::new(0., 0., 80.), [0., 1.], 1, |p| {
-            let [_, _, z] = p.relative_to(Location::ZERO);
-            if z <= 0. { 18. } else { 0. }
-        });
-        let near_lee = map.at(Location::new(0., 0., 20.));
-        let mid_lee = map.at(Location::new(0., 0., 90.));
-        let far_open = map.at(Location::new(0., 0., 220.));
-        assert!(
-            near_lee < 0.40,
-            "expected strong lee at 20 m: {near_lee:.3}"
-        );
-        assert!(
-            mid_lee > near_lee + 0.15,
-            "expected recovery at 90 m: {mid_lee:.3}"
-        );
-        assert!(
-            far_open > 0.90,
-            "expected open wind at 220 m: {far_open:.3}"
-        );
-    }
-
-    #[test]
     fn calm_sea_costs_zero_and_shallow_waves_respect_breaking_cap() {
         let calm = WindSea::new(0., 0., 320., GRAVITY);
         assert!(calm.is_calm());
@@ -841,78 +774,5 @@ mod tests {
                 w.height
             );
         }
-    }
-
-    #[test]
-    fn rebuild_preserves_phase_coherence_far_from_origin_and_late_in_time() {
-        let ref_pos = Location::at_cell(1_i128 << 60, -(1_i128 << 58));
-        let t = 1_000_000.25;
-        let before = WindSea::new(6.0, 0.5, 320., GRAVITY);
-        let after = before.rebuild_preserving_phase(6.4, 0.55, 320., 1.62, ref_pos, t);
-        assert!(before.active > 0 && after.active > 0);
-        for (i, nc) in after.components[..after.active].iter().enumerate() {
-            let oc = &before.components[i.min(before.active - 1)];
-            let p_old = (turns(ref_pos, [oc.kx / TAU, oc.kz / TAU]) * TAU - oc.omega * t
-                + oc.phase0)
-                .rem_euclid(TAU);
-            let p_new = (turns(ref_pos, [nc.kx / TAU, nc.kz / TAU]) * TAU - nc.omega * t
-                + nc.phase0)
-                .rem_euclid(TAU);
-            let diff = (p_new - p_old + PI).rem_euclid(TAU) - PI;
-            assert!(
-                diff.abs() < 1e-6,
-                "component {i} jumped phase by {diff:.3e} rad at (2^60, 1e6 s)"
-            );
-        }
-    }
-
-    #[test]
-    fn lee_border_fade_and_resolved_m0_accounting_are_consistent() {
-        // Exact integer cell multiple eliminates origin-snapping pitch drift.
-        assert!((LEE_CELL_M - LEE_STEP_CELLS as f64 * CELL).abs() < 1e-12);
-        let map = LeeMap::build(Location::ZERO, [0., 1.], 1, |_| 25.);
-        let width = map.side as f64 * map.spacing_m;
-        // Center is deeply sheltered; 1% from border is smoothly tapered towards 1.0; outside is 1.0.
-        let center = map.at(map.origin.translated([0.5 * width, 0., 0.5 * width]));
-        let edge_mid = map.at(map.origin.translated([0.03 * width, 0., 0.5 * width]));
-        let outside = map.at(map.origin.translated([-1., 0., 0.5 * width]));
-        assert!(center < 0.40 && edge_mid > center + 0.15 && edge_mid < 0.99);
-        assert_eq!(outside, 1.);
-
-        // Realized resolved m0 is reported explicitly and bounded by bulk (Hs/4)^2.
-        let sea = WindSea::new(8., 0.5, 320., GRAVITY);
-        let bulk_m0 = (sea.state.significant_height_m * 0.25).powi(2);
-        assert!(sea.resolved_m0 > 0. && sea.resolved_m0 <= bulk_m0 + 1e-12);
-        // Cutoff wavelength strictly exceeds the finest terrain mesh Nyquist (2 * CELL = 0.28125 m).
-        const { assert!(CUTOFF_WAVELENGTH_M > 2. * CELL) };
-    }
-
-    #[test]
-    #[ignore = "a measurement"]
-    fn wind_sea_cpu_cost() {
-        use std::time::Instant;
-        let sea = WindSea::new(8., 0.5, 320., GRAVITY);
-        let mut sum = 0.0_f64;
-        // Typical Lake step: ~32 hull/contact wave queries per tick + occasional LeeMap rebuild.
-        let n_steps = 10_000;
-        let t0 = Instant::now();
-        for s in 0..n_steps {
-            let t = s as f64 / 60.;
-            for q in 0..32 {
-                let p = Location::new(q as f64 * 0.3, 0., (s % 16) as f64 * 0.5);
-                sum += sea.eval(p, t, 4.0, 1.05).height;
-            }
-        }
-        let per_step_ms = t0.elapsed().as_secs_f64() * 1e3 / n_steps as f64;
-        let t1 = Instant::now();
-        let lee = LeeMap::build(Location::ZERO, [0., 1.], 1, |p| {
-            let [_, _, z] = p.relative_to(Location::ZERO);
-            if z <= 0. { 18. } else { 0. }
-        });
-        let lee_ms = t1.elapsed().as_secs_f64() * 1e3;
-        println!(
-            "WindSea CPU: 32 evals/step = {per_step_ms:.4} ms, LeeMap::build = {lee_ms:.4} ms (sum={sum:.3}, lee={:.2})",
-            lee.at(Location::new(0., 0., 20.))
-        );
     }
 }

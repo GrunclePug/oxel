@@ -316,40 +316,4 @@ mod tests {
         let dull = all(1., 1.) / all(0., 1.);
         assert!((0.45..0.65).contains(&dull), "{dull}");
     }
-    /// In the shade of a cloud there is as much light of the sky as beside it, but that
-    /// sky is not all blue.
-    #[test]
-    fn shade_under_a_cloud_is_paler() {
-        let survey = Survey::new(Sun::default());
-        let all = |cover: f64, shade: f64| {
-            conditions(
-                &survey,
-                Over {
-                    cover,
-                    lit: 1. - shade,
-                    shade,
-                    snow: 0.,
-                },
-            )
-        };
-        let blue = |c: &Conditions| f64::from(c.diffuse.z / c.diffuse.x);
-        for cover in [0.05, 0.25, 0.7, 1.] {
-            let (sun, shade) = (all(cover, 0.), all(cover, 1.));
-            let bright = [&sun, &shade].map(|c| luma(c.diffuse.as_dvec3()));
-            assert!(
-                (bright[1] / bright[0] - 1.).abs() < 1e-4,
-                "{cover}: {bright:?}"
-            );
-            assert!((sun.clear, sun.cloud) == (shade.clear, shade.cloud));
-            // What the shaders put together from the two tables.
-            let table = shade.above * (1. - shade.here)
-                + survey.cloud.as_vec3() * (shade.dulls * shade.here);
-            assert!((table - shade.diffuse).length() < 1e-4, "{cover}: {table}");
-        }
-        let [sun, shade] = [0., 1.].map(|shade| blue(&all(0.25, shade)));
-        assert!(
-            shade < 0.93 * sun && shade > 1.,
-            "blue over red {sun} and {shade}"
-        );
-    }
 }

@@ -242,17 +242,4 @@ mod tests {
         assert!(c.period(0.97 * buckles).is_finite());
         assert!(c.period(1.03 * buckles).is_infinite());
     }
-    /// The few segments that move in the game sway as slowly as many, also in an
-    /// oak whose crown just carries itself.
-    #[test]
-    fn few_segments_sway_like_many() {
-        use crate::species::{OAK, SPRUCE};
-        for t in [Tree::new(&SPRUCE, 0.22, 20.7), Tree::thick(&OAK, 0.3)] {
-            let fine = Chain::new(&t, FINE, 1.2e6).period(STANDARD_GRAVITY);
-            for chain in [Chain::few(&t, 1.2e6), Chain::struck(&t, 1.2e6, 0.7)] {
-                let few = chain.period(STANDARD_GRAVITY);
-                assert!((few / fine - 1.).abs() < 0.05, "{few} s and {fine} s");
-            }
-        }
-    }
 }

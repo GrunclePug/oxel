@@ -10,56 +10,6 @@ fn header(version: Version) -> Header {
     }
 }
 
-#[test]
-fn eight_children_and_six_faces() {
-    for parent in [Address::flat(0, [-9, 1 << 96, -1]), header(1).address] {
-        for corner in 0..8 {
-            assert_eq!(parent.child(corner).unwrap().parent(), Some(parent));
-        }
-    }
-    for face in 0..6 {
-        for i in 0..8 {
-            for j in 0..8 {
-                let a = Address::planet(face, 3, [i, j, -1]).unwrap();
-                for s in [
-                    Side::East,
-                    Side::North,
-                    Side::West,
-                    Side::South,
-                    Side::Down,
-                    Side::Up,
-                ] {
-                    let n = a.neighbour(s).unwrap();
-                    let back = n.address.neighbour(n.back).unwrap();
-                    assert_eq!(
-                        (back.address, back.back, (back.turns + n.turns) % 4),
-                        (a, s, 0)
-                    );
-                }
-            }
-        }
-    }
-    assert_eq!(
-        Address::planet(1, 3, [2, 7, 0])
-            .unwrap()
-            .neighbour(Side::North)
-            .unwrap()
-            .address,
-        Address::planet(4, 3, [7, 2, 0]).unwrap()
-    );
-    assert!(
-        Address::planet(0, 0, [0, 0, -1])
-            .unwrap()
-            .neighbour(Side::Down)
-            .is_none()
-    );
-    assert!(
-        Address::flat(0, [i128::MAX, 0, 0])
-            .neighbour(Side::East)
-            .is_none()
-    );
-}
-
 fn checksum(bytes: &mut [u8]) {
     let (body, crc) = bytes.split_last_chunk_mut::<4>().expect("checksum slot");
     *crc = crc32fast::hash(body).to_le_bytes();

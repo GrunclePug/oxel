@@ -67,12 +67,6 @@ impl Meter {
         self.cpu.clear();
         self.mark = self.queries.as_ref().map(|_| Instant::now());
     }
-    /// The desktop session log needs only the CPU laps, even on adapters
-    /// without timestamp queries.
-    pub fn record_cpu(&mut self) {
-        self.cpu.clear();
-        self.mark = Some(Instant::now());
-    }
     /// Record time since the previous mark, including any wait on the driver.
     pub fn lap(&mut self, label: &'static str) {
         if let Some(last) = &mut self.mark {
@@ -194,37 +188,5 @@ impl Meter {
             out.push(("All", ms(b - a)));
         }
         Ok(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ordinary_pictures_do_not_start_the_clock() {
-        let mut meter = Meter::default();
-        meter.begin_cpu();
-        meter.lap("scene");
-        assert!(meter.cpu_ms().is_empty());
-        assert_eq!(meter.cpu.capacity(), 0);
-    }
-
-    #[test]
-    fn the_gpu_passes_do_not_reset_the_scene_clock() {
-        let mut meter = Meter {
-            mark: Some(Instant::now()),
-            ..Meter::default()
-        };
-        meter.lap("scene");
-        meter.begin_frame();
-        meter.end_cpu("submit");
-        meter.lap("idle");
-        assert_eq!(
-            meter.cpu_ms().iter().map(|m| m.0).collect::<Vec<_>>(),
-            ["scene", "submit"]
-        );
-        meter.begin_cpu();
-        assert!(meter.cpu_ms().is_empty());
     }
 }

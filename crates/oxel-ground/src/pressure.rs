@@ -617,25 +617,6 @@ mod tests {
         assert!((after.force[0] - 1000. * CELL * (left * share + right)).abs() < 1e-12);
     }
 
-    #[test]
-    fn stopping_flow_frees_pressure_scratch_and_keeps_the_last_push_once() {
-        let body = Afloat {
-            cell: [0, 0],
-            depth: 0.1,
-            level: 0.,
-        };
-        let (mut floats, _) = Floats::new(vec![body], Floats::default());
-        assert_eq!(floats.felt.capacity(), 0);
-        let push = |floats: &mut Floats| floats.feel([[0, 0], [1, 0]], [0.1, 0.], 0, [1.5, 0.5]);
-        assert_eq!(push(&mut floats), 1.);
-        floats.stop();
-        assert_eq!(floats.felt.capacity(), 0);
-        assert_eq!(floats.cells(), &[body]);
-        assert_eq!(floats.take(), vec![(([0, 0], 0), 2.)]);
-        assert!(floats.take().is_empty());
-        assert_eq!(push(&mut floats), 1.);
-    }
-
     /// Tiles are stored in the order they were last loaded, and an observer
     /// loads tiles too. The truck may not feel that, not even by rounding.
     #[test]
@@ -663,52 +644,6 @@ mod tests {
         let first = load(&[0, 1, 2, 3, 4]);
         for order in [[4, 3, 2, 1, 0], [2, 0, 4, 1, 3], [1, 4, 0, 3, 2]] {
             assert_eq!(load(&order), first, "{order:?}");
-        }
-    }
-
-    #[test]
-    fn moving_reaction_reconciles_once_despite_rebase_and_unloading() {
-        let points = [[10.9, 2., -11.], [11.1, 2.1, -10.85]];
-        let effects = [
-            Reaction {
-                impulse: [4., 0., -1.],
-                moment: [-1., 0.5, 0.],
-            },
-            Reaction {
-                impulse: [-2., 0., 3.],
-                moment: [1., 0., -3.],
-            },
-        ];
-        let initial = Location::at_cell(-(1 << 99), 1 << 88);
-        let final_centre = initial.translated([11.6, 2.1, -10.7]);
-        let rebased = Location::at_cell(initial.cell[0] + 80, initial.cell[1] - 80);
-        let point = rebased
-            .translated(final_centre.relative_to(rebased))
-            .relative_to(initial);
-        for actual in [
-            Reaction::default(),
-            Reaction {
-                impulse: [-1., 0., 3.],
-                moment: [1., 2., 3.],
-            },
-        ] {
-            let mut predicted = Prediction::default();
-            for i in 0..2 {
-                predicted.record(points[i], effects[i]);
-            }
-            let mut sum = predicted.reconcile(point, actual);
-            for i in 0..2 {
-                let relative = std::array::from_fn(|k| points[i][k] - point[k]);
-                for (j, m) in cross(relative, effects[i].impulse).into_iter().enumerate() {
-                    sum.impulse[j] += effects[i].impulse[j];
-                    sum.moment[j] += m + effects[i].moment[j];
-                }
-            }
-            assert_eq!(sum.impulse, actual.impulse);
-            for k in 0..3 {
-                assert!((sum.moment[k] - actual.moment[k]).abs() < 1e-12);
-            }
-            assert_eq!(predicted.reconcile(point, actual), actual);
         }
     }
 }

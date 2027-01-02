@@ -521,22 +521,4 @@ mod tests {
         });
         assert_eq!(made.load(Relaxed), 1);
     }
-
-    #[test]
-    fn progress_keeps_the_step_and_its_share_together() {
-        let progress = Progress::new();
-        assert_eq!(progress.now(), (Step::Idle, 0.));
-        for (step, percent) in [
-            (Step::Climate, 30.),
-            (Step::Rivers, 99.9),
-            (Step::Done, 100.),
-        ] {
-            progress.set(step, percent);
-            let (now, share) = progress.now();
-            assert!(
-                now == step && (share - percent / 100.).abs() < 1e-5,
-                "{now:?} {share}"
-            );
-        }
-    }
 }

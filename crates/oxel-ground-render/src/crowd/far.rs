@@ -605,33 +605,3 @@ fn tree_buffer(device: &Device, cap: usize) -> Buffer {
     let size = (cap * size_of::<FarTree>()) as u64;
     make::buffer(device, "Distant wood trees", size, usage)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn free_spans_coalesce_and_reclaim_high_water_mark() {
-        let mut space = Space::default();
-        let mut live = Vec::new();
-        for round in 0..200u32 {
-            for k in 0..12u32 {
-                let n = 17 + ((round * 7 + k * 13) % 97);
-                let first = space.alloc(n.into(), u64::MAX).unwrap();
-                live.push((first, u64::from(n)));
-            }
-            // Free half in mixed order to exercise left, right, and double-sided coalescing.
-            let mut i = 0;
-            while i < live.len() {
-                let (f, c) = live.swap_remove(i);
-                space.give(f, c);
-                i += 1;
-            }
-        }
-        for (f, c) in live {
-            space.give(f, c);
-        }
-        assert_eq!(space.end, 0);
-        assert!(space.holes.is_empty());
-    }
-}

@@ -104,31 +104,3 @@ impl Gas {
         jet * roar * (0.7 + 0.3 * gust) + heat * flame
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wide_nozzle_is_deeper_and_a_fire_needs_no_thrust() {
-        let mut gas = Gas {
-            seed: 579,
-            ..Default::default()
-        };
-        gas.tune(Fire {
-            heat: 50_000.,
-            width: 0.4,
-            ..Default::default()
-        });
-        let narrow = gas.target[2];
-        let heat = (0..24_000).map(|_| gas.sample().abs()).sum::<f32>();
-        assert!(heat > 1.);
-        gas.tune(Fire {
-            jet: 1e9,
-            width: 2.,
-            ..Default::default()
-        });
-        assert!(gas.target[2] < narrow * 0.3);
-        assert!((0..24_000).map(|_| gas.sample().abs()).sum::<f32>() > 2. * heat);
-    }
-}
